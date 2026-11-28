@@ -29,7 +29,7 @@
 .monaco-workbench .part.auxiliarybar > .title {
 	display: none !important;
 }
-/* The top row and the panel have the Agent panel's own color (Project Mode's: #121212 dark, white light), so they
+/* The top row and the panel have the Agent panel's own color (Project Mode's: #121212 dark, #fbfbf8 light since 2026-11-29), so they
    look like one piece */
 .monaco-workbench.vs-dark .part.auxiliarybar,
 .monaco-workbench.vs-dark .part.auxiliarybar > .title,
@@ -39,7 +39,7 @@
 .monaco-workbench.vs .part.auxiliarybar,
 .monaco-workbench.vs .part.auxiliarybar > .title,
 .monaco-workbench.vs .part.auxiliarybar > .content {
-	background-color: #ffffff !important;
+	background-color: #fbfbf8 !important;
 }
 .monaco-workbench .part.auxiliarybar > .title {
 	border-bottom: none !important;
