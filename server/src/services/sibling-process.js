@@ -38,7 +38,13 @@ export function forwardToSibling(req, res) {
     // The body was already read and parsed here (express.json); it goes on as JSON again
     const hasBody = req.method !== "GET" && req.method !== "HEAD" && req.body !== undefined;
     const body = hasBody ? Buffer.from(JSON.stringify(req.body ?? {})) : null;
-    if (body) headers["content-type"] = "application/json";
+    if (body) {
+        headers["content-type"] = "application/json";
+        // (the app sends its chat request gzipped; passed on with that header the other copy tried to unzip plain
+        // JSON, failed with "incorrect header check" and refused the message with 400: owner, 2026-11-29, every
+        // message of a chat with helpers answered "Unable to answer right now")
+        delete headers["content-encoding"];
+    }
     return new Promise((resolve) => {
         let settled = false;
         const done = (sent) => { if (!settled) { settled = true; resolve(sent); } };

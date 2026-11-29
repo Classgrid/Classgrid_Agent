@@ -28,6 +28,11 @@ export const HELPER_OWN_COPY_SKIPS = new Set(["write_project_file_from_spec", "n
 // Groups whose rules in the main AI's prompt are about the main AI's own project work (a helper has its own)
 const NO_RULES_GROUPS = new Set(["code_project", "terminal"]);
 
+// The main AI's tools a helper has from the start though no group lists them: the desktop app's file reader, which
+// shows a picture or a video on the user's computer (owner, 2026-11-29: a helper could not see the frames the main AI
+// had taken from a video, guessed the sizes and built from the guess; the tool was the main AI's only)
+export const HELPER_ALWAYS_TOOLS = new Set(["read_local_file"]);
+
 const nameOf = (t) => t?.function?.name;
 
 /**
@@ -54,7 +59,7 @@ export function sharedHelperTools({ mainTools = [], ownNames = [], hasHandler = 
         return true;
     });
     const plan = planToolsForMessage({ allTools: shared, text: task, role, email, hasOrg });
-    const loaded = orderTools(shared.filter((t) => plan.loadedNames.has(nameOf(t))));
+    const loaded = orderTools(shared.filter((t) => plan.loadedNames.has(nameOf(t)) || HELPER_ALWAYS_TOOLS.has(nameOf(t))));
     const loadedNames = new Set(loaded.map(nameOf));
     // (a group is offered while one of its tools is still to load)
     const groups = plan.allowedGroups

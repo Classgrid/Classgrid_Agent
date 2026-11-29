@@ -10,6 +10,8 @@
 //   - a read-only helper gets no tool that changes files; one in its own copy of the project gets none that work in
 //     the main folder
 //   - staff tools stay with staff
+//   - the desktop app's file reader (read_local_file, the way to look at a picture on the computer) is a helper's
+//     from the start (owner, 2026-11-29: a helper could not see the frames the main AI took from a video)
 // Run: node --test tests/helper-tools.test.mjs
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +30,7 @@ const MAIN = [
     "load_tools", "internal_thought_process", "update_plan_step", "sleep_until", "end_task", "end_conversation", "warn_user", "open_integration_panel",
     "generate_image", "edit_image", "analyze_image", "parse_document", "generate_pdf", "make_office_file",
     "google_workspace_connector", "github_workspace_connector", "custom_mcp_connector", "run_code", "send_email", "send_whatsapp_message",
-    "read_server_logs", "get_server_status", "computer",
+    "read_server_logs", "get_server_status", "computer", "read_local_file",
 ].map(tool);
 const OWN_READ_ONLY = ["list_project_files", "view_project_file", "search_project", "find_project_files", "execute_terminal_command", "start_background_command", "tell_main"];
 const names = (list) => list.map((t) => t.function.name);
@@ -81,6 +83,17 @@ test("a helper's own tools stay its own, and a tool with no handler is left out"
     for (const n of OWN_READ_ONLY) assert.equal(all.includes(n), false, n);
     assert.equal(all.includes("make_office_file"), false);
     assert.ok(all.includes("generate_pdf"));
+});
+
+test("the desktop app's file reader is a helper's from the start, so it can look at a picture on the computer", () => {
+    const { loaded, shared } = pick();
+    assert.ok(names(shared).includes("read_local_file"));
+    assert.ok(names(loaded).includes("read_local_file"), "listed for the helper without load_tools");
+    // (the website has no such tool: the main AI has no handler for it there, and the helper gets none)
+    assert.equal(names(pick({ hasHandler: (n) => n !== "read_local_file" }).loaded).includes("read_local_file"), false);
+    assert.equal(names(pick({ mainTools: MAIN.filter((t) => t.function.name !== "read_local_file") }).loaded).includes("read_local_file"), false);
+    // (a helper working on the computer itself already has it as its own tool: no second copy)
+    assert.equal(names(pick({ ownNames: [...OWN_READ_ONLY, "read_local_file"] }).shared).includes("read_local_file"), false);
 });
 
 test("a read-only helper gets no tool that changes files; one that may edit gets them", () => {
