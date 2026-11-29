@@ -245,7 +245,9 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
               <DialogTitle className="text-lg font-semibold">Add to {album.name}</DialogTitle>
               <DialogDescription>Pick the files to put in this album.</DialogDescription>
             </DialogHeader>
-            <div className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-1 overflow-y-auto">
+            {/* (content-start + auto-rows-max: the rows keep the tiles' square size; before, the rows stretched to fill
+                the box, tiles grew tall, each picture was painted at that size and the rows ran over each other) */}
+            <div className="grid min-h-0 flex-1 grid-cols-[repeat(auto-fill,minmax(110px,1fr))] content-start auto-rows-max gap-1 overflow-y-auto p-0.5">
               {candidates.length === 0 && <p className="col-span-full py-10 text-center text-[13px] text-muted-foreground">No more files to add.</p>}
               {candidates.map((f) => {
                 const on = picked.includes(f._id);
