@@ -7,6 +7,7 @@ const aiLibraryAlbumSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 100 },
   file_ids: [{ type: mongoose.Schema.Types.ObjectId, ref: 'AiLibraryFile' }],
   cover: { type: mongoose.Schema.Types.ObjectId, ref: 'AiLibraryFile', default: null }, // null = the newest file in it
+  icon: { type: String, default: '', maxlength: 40 }, // the album's icon, picked when it is made ('' = none)
   created_at: { type: Date, default: Date.now },
   updated_at: { type: Date, default: Date.now }
 });

@@ -378,6 +378,11 @@ function cleanAlbumName(v) {
   return name || null;
 }
 
+// The album's icon: a short name from the app's icon list ('' = none)
+function cleanAlbumIcon(v) {
+  return typeof v === 'string' && /^[a-z0-9-]{1,40}$/.test(v) ? v : '';
+}
+
 // ids from a request body ({ file_ids: [...] }): valid, unique ObjectIds
 function idsFromBody(body) {
   const raw = Array.isArray(body?.file_ids) ? body.file_ids : [];
@@ -406,6 +411,10 @@ async function albumsView(userId, albums) {
     return {
       _id: a._id,
       name: a.name,
+      icon: a.icon || '',
+      // (the ids of the files in it that are still in the Library, so the app can show them: before, only the count
+      // was sent and an opened album always looked empty)
+      file_ids: live.map((f) => f._id),
       file_count: live.length,
       cover_id: cover ? cover._id : null,
       cover_url: cover ? (cover.thumbnail_url || cover.cdn_url) : null,
@@ -423,7 +432,7 @@ export const createAlbum = async (req, res) => {
     if (!name) return res.status(400).json({ error: 'Album name is required' });
     const ids = idsFromBody(req.body);
     const owned = ids.length ? await AiLibraryFile.find(liveFiles(userId, ids)).select('_id').lean() : [];
-    const album = await AiLibraryAlbum.create({ user_id: userId, name, file_ids: owned.map((f) => f._id) });
+    const album = await AiLibraryAlbum.create({ user_id: userId, name, icon: cleanAlbumIcon(req.body?.icon), file_ids: owned.map((f) => f._id) });
     return res.status(201).json({ album: (await albumsView(userId, [album]))[0] });
   } catch (error) {
     console.error('Error in createAlbum:', error);
@@ -468,6 +477,7 @@ export const renameAlbum = async (req, res) => {
       if (!name) return res.status(400).json({ error: 'Album name is required' });
       album.name = name;
     }
+    if (req.body && 'icon' in req.body) album.icon = cleanAlbumIcon(req.body.icon);
     if (req.body && 'cover' in req.body) {
       const c = req.body.cover;
       if (c === null) album.cover = null;
