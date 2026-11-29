@@ -29,6 +29,8 @@
  */
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import AiLibraryFile from '../models/AiLibraryFile.js';
+import AiLibraryAlbum from '../models/AiLibraryAlbum.js';
+import mongoose from 'mongoose';
 import UserStorageQuota from '../models/UserStorageQuota.js';
 import { libraryStorageFor } from '../services/plan-limits.service.js';
 import { uploadBufferToR2, deleteFromR2 } from '../config/r2Client.js';
@@ -47,6 +49,12 @@ function getFileType(mimeType) {
   if (mimeType.includes('presentation') || mimeType.includes('powerpoint')) return 'pptx';
   if (mimeType.includes('word') || mimeType.includes('document')) return 'doc';
   return 'other';
+}
+
+// A pixel size sent by the client (form fields width / height): a whole number from 1 to 100000, else null
+function cleanDimension(v) {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) && n >= 1 && n <= 100000 ? n : null;
 }
 
 export const uploadToLibrary = async (req, res) => {
@@ -97,7 +105,10 @@ export const uploadToLibrary = async (req, res) => {
       mime_type: file.mimetype,
       file_type: fileType,
       size_bytes: fileSizeBytes,
-      source: 'uploaded'
+      source: 'uploaded',
+      // image size, measured by the client (no image library on the server)
+      width: fileType === 'image' ? cleanDimension(req.body?.width) : null,
+      height: fileType === 'image' ? cleanDimension(req.body?.height) : null
     });
 
     await libraryFile.save();
@@ -152,6 +163,7 @@ async function deleteTrashed(filter) {
   if (!rows.length) return 0;
   const ids = rows.map((r) => r._id);
   const { deletedCount } = await AiLibraryFile.deleteMany({ ...filter, _id: { $in: ids } });
+  AiLibraryAlbum.updateMany({}, { $pull: { file_ids: { $in: ids } } }).catch(() => {});
   AiLibraryFile.find({ _id: { $in: ids } }).select('_id').lean()
     .then((left) => {
       const stillThere = new Set(left.map((r) => String(r._id)));
@@ -180,6 +192,8 @@ export const getLibrary = async (req, res) => {
     if (type && type !== 'all') {
       query.file_type = type;
     }
+    // ?favorites=1: only the starred files
+    if (req.query.favorites === '1') query.is_favorite = true;
 
     let sortQuery = { created_at: -1 }; // newest by default
     if (sort === 'oldest') sortQuery = { created_at: 1 };
@@ -223,6 +237,7 @@ export const deleteFromLibrary = async (req, res) => {
       }
     }
     await AiLibraryFile.deleteOne({ _id: id });
+    await AiLibraryAlbum.updateMany({ user_id: userId }, { $pull: { file_ids: file._id } }).catch(() => {});
     // (a file in the Trash deleted for good: the AI-made file's own object on the CDN bucket goes too, once its
     // record is gone)
     await deleteAiMadeObjects([file]);
@@ -270,6 +285,194 @@ export const emptyTrash = async (req, res) => {
     return res.status(200).json({ success: true, deleted: deletedCount || 0, quota: await libraryStorageFor(req.user) });
   } catch (error) {
     console.error('Error in emptyTrash:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// POST /api/ai/library/:id/favorite: star / unstar a file. Body is optional ({ is_favorite: true|false } sets it; without it
+// the star is toggled). Responds { is_favorite }.
+export const toggleFavorite = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'File not found' });
+    const file = await AiLibraryFile.findOne({ _id: req.params.id, user_id: userId, deleted_at: null });
+    if (!file) return res.status(404).json({ error: 'File not found' });
+    file.is_favorite = typeof req.body?.is_favorite === 'boolean' ? req.body.is_favorite : !file.is_favorite;
+    await file.save();
+    libraryChanged(userId);
+    return res.status(200).json({ is_favorite: file.is_favorite });
+  } catch (error) {
+    console.error('Error in toggleFavorite:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// ───────────── Albums ─────────────
+const liveFiles = (userId, ids) => ({ _id: { $in: ids }, user_id: userId, deleted_at: null });
+
+function cleanAlbumName(v) {
+  const name = typeof v === 'string' ? v.trim().slice(0, 100) : '';
+  return name || null;
+}
+
+// ids from a request body ({ file_ids: [...] }): valid, unique ObjectIds
+function idsFromBody(body) {
+  const raw = Array.isArray(body?.file_ids) ? body.file_ids : [];
+  return [...new Set(raw.map(String).filter((x) => mongoose.isValidObjectId(x)))];
+}
+
+async function findAlbum(req) {
+  if (!mongoose.isValidObjectId(req.params.albumId)) return null;
+  return AiLibraryAlbum.findOne({ _id: req.params.albumId, user_id: req.user._id });
+}
+
+// The album as the client sees it: file_count (files still in the Library, not in the Trash) and cover_url
+async function albumsView(userId, albums) {
+  const allIds = albums.flatMap((a) => a.file_ids);
+  const files = allIds.length
+    ? await AiLibraryFile.find(liveFiles(userId, allIds)).select('cdn_url thumbnail_url file_type created_at').lean()
+    : [];
+  const byId = new Map(files.map((f) => [String(f._id), f]));
+  return albums.map((a) => {
+    const live = a.file_ids.map((i) => byId.get(String(i))).filter(Boolean);
+    let cover = a.cover ? byId.get(String(a.cover)) : null;
+    if (!cover) {
+      const newest = (list) => list.reduce((best, f) => (!best || f.created_at > best.created_at ? f : best), null);
+      cover = newest(live.filter((f) => f.file_type === 'image')) || newest(live);
+    }
+    return {
+      _id: a._id,
+      name: a.name,
+      file_count: live.length,
+      cover_id: cover ? cover._id : null,
+      cover_url: cover ? (cover.thumbnail_url || cover.cdn_url) : null,
+      created_at: a.created_at,
+      updated_at: a.updated_at
+    };
+  });
+}
+
+// POST /api/ai/library/albums  { name, file_ids? }  ->  201 { album }
+export const createAlbum = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const name = cleanAlbumName(req.body?.name);
+    if (!name) return res.status(400).json({ error: 'Album name is required' });
+    const ids = idsFromBody(req.body);
+    const owned = ids.length ? await AiLibraryFile.find(liveFiles(userId, ids)).select('_id').lean() : [];
+    const album = await AiLibraryAlbum.create({ user_id: userId, name, file_ids: owned.map((f) => f._id) });
+    return res.status(201).json({ album: (await albumsView(userId, [album]))[0] });
+  } catch (error) {
+    console.error('Error in createAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// GET /api/ai/library/albums  ->  { albums: [{ _id, name, file_count, cover_url, cover_id, created_at, updated_at }] }
+export const listAlbums = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const albums = await AiLibraryAlbum.find({ user_id: userId }).sort({ updated_at: -1 }).lean();
+    return res.status(200).json({ albums: await albumsView(userId, albums) });
+  } catch (error) {
+    console.error('Error in listAlbums:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// GET /api/ai/library/albums/:albumId  ->  { album, files }  (files: same shape as the list endpoint, newest first)
+export const getAlbum = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const album = await findAlbum(req);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    const files = await AiLibraryFile.find(liveFiles(userId, album.file_ids)).sort({ created_at: -1 });
+    return res.status(200).json({ album: (await albumsView(userId, [album]))[0], files });
+  } catch (error) {
+    console.error('Error in getAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// PATCH /api/ai/library/albums/:albumId  { name?, cover? (a file id in the album, or null) }  ->  { album }
+export const renameAlbum = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const album = await findAlbum(req);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    if (req.body && 'name' in req.body) {
+      const name = cleanAlbumName(req.body.name);
+      if (!name) return res.status(400).json({ error: 'Album name is required' });
+      album.name = name;
+    }
+    if (req.body && 'cover' in req.body) {
+      const c = req.body.cover;
+      if (c === null) album.cover = null;
+      else if (mongoose.isValidObjectId(c) && album.file_ids.some((i) => String(i) === String(c))) album.cover = c;
+      else return res.status(400).json({ error: 'Cover must be a file in the album' });
+    }
+    album.updated_at = new Date();
+    await album.save();
+    return res.status(200).json({ album: (await albumsView(userId, [album]))[0] });
+  } catch (error) {
+    console.error('Error in renameAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// DELETE /api/ai/library/albums/:albumId  ->  { success: true }  (the files stay in the Library)
+export const deleteAlbum = async (req, res) => {
+  try {
+    const album = await findAlbum(req);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    await AiLibraryAlbum.deleteOne({ _id: album._id });
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    console.error('Error in deleteAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// POST /api/ai/library/albums/:albumId/files  { file_ids: [...] }  ->  { album, added }
+export const addFilesToAlbum = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const album = await findAlbum(req);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    const ids = idsFromBody(req.body);
+    if (!ids.length) return res.status(400).json({ error: 'file_ids is required' });
+    const owned = await AiLibraryFile.find(liveFiles(userId, ids)).select('_id').lean();
+    const have = new Set(album.file_ids.map(String));
+    const fresh = owned.map((f) => f._id).filter((i) => !have.has(String(i)));
+    if (fresh.length) {
+      album.file_ids.push(...fresh);
+      album.updated_at = new Date();
+      await album.save();
+    }
+    return res.status(200).json({ album: (await albumsView(userId, [album]))[0], added: fresh.length });
+  } catch (error) {
+    console.error('Error in addFilesToAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// DELETE /api/ai/library/albums/:albumId/files  { file_ids: [...] }  ->  { album, removed }  (the files stay in the Library)
+export const removeFilesFromAlbum = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const album = await findAlbum(req);
+    if (!album) return res.status(404).json({ error: 'Album not found' });
+    const ids = idsFromBody(req.body);
+    if (!ids.length) return res.status(400).json({ error: 'file_ids is required' });
+    const drop = new Set(ids);
+    const before = album.file_ids.length;
+    album.file_ids = album.file_ids.filter((i) => !drop.has(String(i)));
+    if (album.cover && drop.has(String(album.cover))) album.cover = null;
+    album.updated_at = new Date();
+    await album.save();
+    return res.status(200).json({ album: (await albumsView(userId, [album]))[0], removed: before - album.file_ids.length });
+  } catch (error) {
+    console.error('Error in removeFilesFromAlbum:', error);
     return res.status(500).json({ error: 'Internal server error' });
   }
 };

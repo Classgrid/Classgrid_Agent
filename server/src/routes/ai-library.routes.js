@@ -31,17 +31,25 @@
 import express from 'express';
 import { isAuthenticated } from '../middleware/auth.middleware.js';
 import multer from 'multer';
-import { uploadToLibrary, getLibrary, deleteFromLibrary, getQuota, restoreFromTrash, emptyTrash } from '../controllers/ai-library.controller.js';
+import { uploadToLibrary, getLibrary, deleteFromLibrary, getQuota, restoreFromTrash, emptyTrash, toggleFavorite, createAlbum, listAlbums, getAlbum, renameAlbum, deleteAlbum, addFilesToAlbum, removeFilesFromAlbum } from '../controllers/ai-library.controller.js';
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } }); // 200MB per file
 const router = express.Router();
 
 router.post('/upload', isAuthenticated, upload.single('file'), uploadToLibrary);
 router.get('/', isAuthenticated, getLibrary);
-// (before /:id, so "trash" is never taken for a file id)
+// (before /:id, so "trash", "albums" and "quota" are never taken for a file id)
 router.delete('/trash', isAuthenticated, emptyTrash);
+router.get('/quota', isAuthenticated, getQuota);
+router.get('/albums', isAuthenticated, listAlbums);
+router.post('/albums', isAuthenticated, createAlbum);
+router.get('/albums/:albumId', isAuthenticated, getAlbum);
+router.patch('/albums/:albumId', isAuthenticated, renameAlbum);
+router.delete('/albums/:albumId', isAuthenticated, deleteAlbum);
+router.post('/albums/:albumId/files', isAuthenticated, addFilesToAlbum);
+router.delete('/albums/:albumId/files', isAuthenticated, removeFilesFromAlbum);
+router.post('/:id/favorite', isAuthenticated, toggleFavorite);
 router.post('/:id/restore', isAuthenticated, restoreFromTrash);
 router.delete('/:id', isAuthenticated, deleteFromLibrary);
-router.get('/quota', isAuthenticated, getQuota);
 
 export default router;

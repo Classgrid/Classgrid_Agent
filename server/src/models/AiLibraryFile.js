@@ -45,7 +45,11 @@ const aiLibraryFileSchema = new mongoose.Schema({
   created_at: { type: Date, default: Date.now },
   // In the Trash since (an AI-generated file only: owner, 2026-11-19, "trash only for AI-generated files; a file you
   // uploaded is deleted right away"). It can be restored for 30 days, then it is deleted for good. null = not deleted.
-  deleted_at: { type: Date, default: null }
+  deleted_at: { type: Date, default: null },
+  // Photos-style Library: starred files, and the image's pixel size (saved at upload; older files have none)
+  is_favorite: { type: Boolean, default: false },
+  width: { type: Number, default: null },
+  height: { type: Number, default: null }
 });
 
 export default mongoose.model('AiLibraryFile', aiLibraryFileSchema);

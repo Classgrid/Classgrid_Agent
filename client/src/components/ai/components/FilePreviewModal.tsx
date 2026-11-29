@@ -34,6 +34,8 @@ import {
   RotateCw,
   Video,
   Music,
+  ChevronLeft,
+  ChevronRight,
 } from "lucide-react";
 
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
@@ -58,6 +60,11 @@ interface FilePreviewModalProps {
   onClose: () => void;
   /** Optional: show a delete button and call this when clicked */
   onDelete?: () => void;
+  /** Optional: replaces the default header bar (e.g. the Library's Photos-style ViewerTopBar) */
+  topBar?: React.ReactNode;
+  /** Optional: side arrows (and Left/Right keys) to go to the previous / next file */
+  onPrev?: () => void;
+  onNext?: () => void;
 }
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -111,7 +118,7 @@ function formatSize(bytes: number) {
 
 // ─── Main Component ───────────────────────────────────────────────────────────
 
-export default function FilePreviewModal({ file, onClose, onDelete }: FilePreviewModalProps) {
+export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPrev, onNext }: FilePreviewModalProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
@@ -148,7 +155,9 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
     if (e.key === "Escape") { e.stopPropagation(); onClose(); }
     if (e.key === "+" || e.key === "=") setZoom(z => Math.min(z + 0.25, 3));
     if (e.key === "-") setZoom(z => Math.max(z - 0.25, 0.25));
-  }, [onClose]);
+    if (e.key === "ArrowLeft" && onPrev) onPrev();
+    if (e.key === "ArrowRight" && onNext) onNext();
+  }, [onClose, onPrev, onNext]);
 
   useEffect(() => {
     if (!file) return;
@@ -190,8 +199,10 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
         className="fixed inset-0 z-[10050] flex flex-col bg-white/95 dark:bg-black backdrop-blur-md"
         onClick={onClose}
       >
-        {/* ── Header bar ── */}
+        {/* ── Header bar (a custom top bar replaces it) ── */}
+        {topBar}
         <div
+          style={topBar ? { display: "none" } : undefined}
           className="relative z-10 flex items-center justify-between px-5 py-3 bg-white/90 dark:bg-zinc-900/90 backdrop-blur-sm border-b border-zinc-200 dark:border-zinc-800 shrink-0"
           onClick={(e) => e.stopPropagation()}
         >
@@ -382,6 +393,22 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
             </div>
           )}
         </div>
+
+        {/* ── Side arrows (frame g16: 64px circles at 1918 wide = 42px, 40px from the edges, vertically centred) ── */}
+        {onPrev && (
+          <button type="button" title="Previous" aria-label="Previous"
+            onClick={(e) => { e.stopPropagation(); onPrev(); }}
+            className="absolute left-6 top-1/2 -translate-y-1/2 z-20 size-[42px] rounded-full bg-background/70 hover:bg-accent text-foreground backdrop-blur-md border border-border/50 flex items-center justify-center cursor-pointer transition-colors">
+            <ChevronLeft className="size-5" />
+          </button>
+        )}
+        {onNext && (
+          <button type="button" title="Next" aria-label="Next"
+            onClick={(e) => { e.stopPropagation(); onNext(); }}
+            className="absolute right-6 top-1/2 -translate-y-1/2 z-20 size-[42px] rounded-full bg-background/70 hover:bg-accent text-foreground backdrop-blur-md border border-border/50 flex items-center justify-center cursor-pointer transition-colors">
+            <ChevronRight className="size-5" />
+          </button>
+        )}
 
         {/* ── Keyboard hint ── */}
         <div className="shrink-0 text-center py-2 text-[10px] text-zinc-500 dark:text-zinc-400 select-none">
