@@ -1,11 +1,13 @@
 import React from 'react';
-import { Plus, ImageUp, FolderUp, FolderPlus } from 'lucide-react';
+import { Plus, ImageUp, FolderUp, FolderPlus, HardDriveDownload } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
 
 interface Props {
   onUploadFiles: () => void;
   onUploadFolder: () => void;
   onNewAlbum: () => void;
+  /** Import photos: pictures and videos from a drive */
+  onImport?: () => void;
   compact?: boolean;
 }
 
@@ -34,7 +36,7 @@ export function IconTile({ icon: Icon, tone = 'neutral' }: { icon: React.Compone
   return <Icon className={`size-4 shrink-0 ${TONE[tone]}`} strokeWidth={2} />;
 }
 
-export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewAlbum, compact = false }: Props) {
+export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewAlbum, onImport, compact = false }: Props) {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
@@ -44,11 +46,11 @@ export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewA
           aria-label="Create or upload"
           className={
             compact
-              ? 'flex size-9 items-center justify-center rounded-full bg-foreground text-background hover:opacity-90 cursor-pointer'
-              : 'flex h-9 items-center gap-2 rounded-full bg-foreground px-4 text-sm font-medium text-background hover:opacity-90 cursor-pointer whitespace-nowrap'
+              ? 'flex size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer'
+              : 'flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap'
           }
         >
-          <Plus className="size-4" />
+          <Plus className="size-5" />
           {!compact && <span>Create or upload</span>}
         </button>
       </DropdownMenuTrigger>
@@ -56,6 +58,7 @@ export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewA
         <DropdownMenuItem onClick={onUploadFiles} className={menuItem}><IconTile icon={ImageUp} />Upload photos and videos</DropdownMenuItem>
         <DropdownMenuItem onClick={onUploadFolder} className={menuItem}><IconTile icon={FolderUp} />Upload folder</DropdownMenuItem>
         <DropdownMenuItem onClick={onNewAlbum} className={menuItem}><IconTile icon={FolderPlus} />New album</DropdownMenuItem>
+        {onImport && <DropdownMenuItem onClick={onImport} className={menuItem}><IconTile icon={HardDriveDownload} />Import photos</DropdownMenuItem>}
       </DropdownMenuContent>
     </DropdownMenu>
   );

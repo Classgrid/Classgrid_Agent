@@ -8,7 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ChevronRight, FileText, FileUp, Film, Folder, Images, ImageIcon, Music, Sparkles, File as FileIcon,
+  ChevronRight, FileText, FileUp, Film, Folder, FolderPlus, Images, ImageIcon, Music, Sparkles, File as FileIcon,
 } from 'lucide-react';
 import { LibraryTileContent } from './GalleryGrid';
 import type { LibraryFile } from './types';
@@ -22,6 +22,8 @@ interface Props {
   files: LibraryFile[];
   onOpenSource: (s: Source) => void;
   onOpenFile: (f: LibraryFile) => void;
+  /** This PC: Add a folder (its files are uploaded to the Library) */
+  onAddFolder?: () => void;
 }
 
 // "This PC" in the desktop app, "Sources" on the website
@@ -162,7 +164,7 @@ function FileTile({ file, onOpen }: { file: LibraryFile; onOpen: () => void }) {
 
 type Level = { source: null; bucket: null } | { source: Source; bucket: null } | { source: Source; bucket: Bucket };
 
-export default function SourcesPage({ files, onOpenSource, onOpenFile }: Props) {
+export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFolder }: Props) {
   const [level, setLevel] = useState<Level>({ source: null, bucket: null });
   const [dir, setDir] = useState(1);
 
@@ -191,7 +193,8 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile }: Props) 
   );
 
   const key = `${level.source ?? 'root'}/${level.bucket ?? ''}`;
-  const title = 'truncate text-[32px] font-semibold leading-tight tracking-tight';
+  // (Photos: 40px bold titles, the breadcrumb's earlier parts grey)
+  const title = 'cg-photos-title truncate';
   const crumbLink = `${title} shrink-0 cursor-pointer text-muted-foreground transition-colors hover:text-foreground`;
   const CurIco = bucketMeta?.icon ?? sourceMeta?.icon;
 
@@ -201,7 +204,14 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile }: Props) 
       {/* Title row: "This PC", or the breadcrumb with Show in Gallery right next to it (like Photos' Open in File Explorer) */}
       <div className="flex min-h-[72px] items-center gap-4 pb-4 pt-4">
         {!level.source ? (
-          <h2 className={`[font-family:inherit] ${title} text-foreground`}>{ROOT_TITLE}</h2>
+          <>
+            <h2 className={`[font-family:inherit] ${title} min-w-0 flex-1 text-foreground`}>{ROOT_TITLE}</h2>
+            {onAddFolder && (
+              <button type="button" onClick={onAddFolder} className="flex h-11 shrink-0 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap">
+                <FolderPlus className="size-5" />Add a folder
+              </button>
+            )}
+          </>
         ) : (
           <>
             <nav aria-label="Breadcrumb" className="min-w-0">

@@ -34,7 +34,7 @@ function Chip({ checked, label, onClick }: { checked: boolean; label: string; on
       aria-pressed={checked}
       onClick={onClick}
       className={`h-8 rounded-full border px-3 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-        checked ? 'border-primary bg-primary text-primary-foreground hover:opacity-90' : 'border-border bg-muted text-foreground hover:bg-accent hover:text-accent-foreground'
+        checked ? 'border-primary bg-primary text-primary-foreground hover:opacity-90' : 'border-transparent bg-accent text-foreground hover:bg-white/[0.12] dark:hover:bg-white/[0.12] hover:text-foreground'
       }`}
     >
       <span className="inline-flex items-center gap-1.5">{checked && <Check className="size-3.5" />}{label}</span>
@@ -58,7 +58,7 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
       animate={{ x: 0, opacity: 1 }}
       exit={{ x: 40, opacity: 0 }}
       transition={{ type: 'spring', stiffness: 420, damping: 36 }}
-      className="absolute bottom-[18px] right-[52px] top-3 z-30 flex w-[320px] max-w-[calc(100%-4rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
+      className="absolute bottom-[18px] right-[52px] top-3 z-30 flex w-[320px] max-w-[calc(100%-4rem)] flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-popover text-popover-foreground shadow-2xl"
     >
       <div className="flex h-16 shrink-0 items-center justify-between px-4 pt-2">
         <h2 className="[font-family:inherit] flex items-center gap-2 text-lg font-semibold text-foreground">
@@ -81,7 +81,7 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
           ))}
         </Section>
         <div className="px-4 pt-5">
-          <div className="flex items-center justify-between gap-4 rounded-[10px] border border-border bg-card p-3.5">
+          <div className="flex items-center justify-between gap-4 rounded-[10px] border border-transparent bg-accent p-3.5">
             <div className="text-sm font-medium text-foreground">Only favorites</div>
             <Switch checked={value.onlyFavorites} onCheckedChange={(c) => set({ onlyFavorites: c })} aria-label="Only favorites" />
           </div>

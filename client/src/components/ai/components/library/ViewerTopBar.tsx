@@ -2,10 +2,9 @@
 // full screen and the X (close) on the right. Buttons are round like the platform's; the menus use the shared Library menu look
 // (theme popover card, accent highlight, coloured icon tiles). Menu items use onClick (the Base UI menu has no onSelect).
 import React, { useState } from 'react';
-import { X, Trash2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Pencil, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
-import { IS_DESKTOP, pcFile, downloadLibraryFile, openInNewTab } from './fileActions';
-import { fetchWithRescue } from '@/lib/rescue';
-import { toast } from 'sonner';
+import { ArrowLeft, Share, Trash2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Pencil, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
+import { IS_DESKTOP, pcFile, downloadLibraryFile, openInNewTab, shareLibraryFile } from './fileActions';
+import { AddToAlbumButton } from './SelectionBar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
 import { IconTile, menuCard, menuItem } from './CreateUploadMenu';
 import type { LibraryFile } from './types';
@@ -23,7 +22,6 @@ interface Props {
   endpointPrefix?: string;
 }
 
-type AlbumLite = { _id: string; name: string };
 
 const btn = 'size-9 shrink-0 rounded-full flex items-center justify-center text-sidebar-accent-foreground hover:bg-foreground/[0.08] transition-colors cursor-pointer';
 
@@ -46,36 +44,20 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
     if (save && name && name !== base) onRename(name);
   };
   const download = (f: LibraryFile) => { void downloadLibraryFile(f, endpointPrefix); };
-  // More > Add to album: the album list loads each time the menu opens
-  const albumsUrl = `${endpointPrefix}/api/ai/library/albums`;
-  const [albums, setAlbums] = useState<AlbumLite[] | null>(null);
-  const loadAlbums = async () => {
-    setAlbums(null);
-    try {
-      const res = await fetchWithRescue(albumsUrl, { credentials: 'include' });
-      if (!res.ok) throw new Error();
-      const d = await res.json();
-      setAlbums(Array.isArray(d) ? d : d.albums || d.data || []);
-    } catch { setAlbums([]); }
-  };
-  const addToAlbum = async (a: AlbumLite) => {
-    const res = await fetchWithRescue(`${albumsUrl}/${a._id}/files`, {
-      method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ file_ids: [file._id] }),
-    }).catch(() => null);
-    if (!res || !res.ok) { toast.error('Could not add to the album'); return; }
-    toast.success(`Added to ${a.name}`);
-  };
   return (
     <div
-      className="h-11 shrink-0 w-full flex items-center justify-between pl-3 pr-3 bg-sidebar-accent text-sidebar-accent-foreground border-b border-border"
+      className="h-14 shrink-0 w-full flex items-center justify-between pl-3 pr-3 bg-accent text-foreground"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center gap-0.5">
+        <button type="button" className={btn} title="Back (Esc)" aria-label="Back" onClick={onClose}><ArrowLeft className="size-5" /></button>
         <button type="button" className={btn} title="Delete" aria-label="Delete" onClick={onDelete}><Trash2 className="size-[18px]" /></button>
+        <button type="button" className={btn} title="Share" aria-label="Share" onClick={() => { void shareLibraryFile(file, endpointPrefix); }}><Share className="size-[18px]" /></button>
         <button type="button" className={btn} title={fav ? 'Remove from favorites' : 'Add to favorites'} aria-label="Favorite" aria-pressed={fav} onClick={onToggleFavorite}>
           <Star className={`size-[18px] ${fav ? 'fill-current' : ''}`} />
         </button>
-        <DropdownMenu onOpenChange={(o: boolean) => { if (o) loadAlbums(); }}>
+        <AddToAlbumButton endpointPrefix={endpointPrefix} fileIds={[file._id]} trigger={<button type="button" className={btn} title="Add to album" aria-label="Add to album"><FolderPlus className="size-[18px]" /></button>} />
+        <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={btn} title="More" aria-label="More"><MoreHorizontal className="size-[18px]" /></button>
           </DropdownMenuTrigger>
@@ -83,20 +65,8 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
             <DropdownMenuItem className={menuItem} onClick={() => download(file)}><IconTile icon={Download} />Download</DropdownMenuItem>
             <DropdownMenuItem className={menuItem} onClick={startRename}><IconTile icon={Pencil} />Rename</DropdownMenuItem>
             <DropdownMenuItem className={menuItem} onClick={onInfo}><IconTile icon={Info} />Info</DropdownMenuItem>
+            {IS_DESKTOP && <DropdownMenuItem className={menuItem} onClick={() => pcFile(file, 'show')}><IconTile icon={FolderOpen} />Open in File Explorer</DropdownMenuItem>}
             <DropdownMenuItem className={`${menuItem} text-[#ef4444]! focus:text-[#ef4444]! focus:bg-red-50 dark:focus:bg-red-500/10`} onClick={onDelete}><IconTile icon={Trash2} tone="danger" />Delete</DropdownMenuItem>
-            <div className="my-1 h-px bg-border" />
-            <div className="px-2.5 pb-1 pt-1.5 text-[12px] font-medium text-muted-foreground">Add to album</div>
-            <div className="max-h-[200px] overflow-y-auto">
-              {albums === null ? (
-                <div className="px-2.5 py-2 text-[13px] text-muted-foreground">Loading...</div>
-              ) : !albums.length ? (
-                <div className="px-2.5 py-2 text-[13px] text-muted-foreground">No albums yet. Make one in Albums.</div>
-              ) : albums.map((a) => (
-                <DropdownMenuItem key={a._id} className={menuItem} onClick={() => addToAlbum(a)}>
-                  <IconTile icon={FolderPlus} /><span className="truncate">{a.name}</span>
-                </DropdownMenuItem>
-              ))}
-            </div>
           </DropdownMenuContent>
         </DropdownMenu>
       </div>
@@ -150,7 +120,6 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
         </DropdownMenu>
         <button type="button" className={btn} title="Info" aria-label="Info" onClick={onInfo}><Info className="size-[18px]" /></button>
         <button type="button" className={btn} title="Full screen" aria-label="Full screen" onClick={onFullscreen}><Maximize2 className="size-[18px]" /></button>
-        <button type="button" className={btn} title="Close (Esc)" aria-label="Close" onClick={onClose}><X className="size-5" /></button>
       </div>
     </div>
   );

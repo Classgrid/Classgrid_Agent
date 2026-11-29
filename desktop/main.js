@@ -334,6 +334,16 @@ ipcMain.handle("cg:libraryFile", async (_e, req) => {
     const url = String(req?.url || "");
     if (!/^https:\/\//i.test(url)) return { error: "bad link" };
     const safe = String(req?.name || "file").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "").slice(0, 150) || "file";
+    // Download: Windows' own Save as window, starting in Downloads with the file's name; the file goes where picked
+    if (String(req?.action) === "saveAs") {
+      const ext = path.extname(safe).replace(".", "");
+      const r = await dialog.showSaveDialog(win, { title: `Download ${safe}`, buttonLabel: "Download", defaultPath: path.join(app.getPath("downloads"), safe), filters: ext ? [{ name: `${ext.toUpperCase()} file`, extensions: [ext] }, { name: "All files", extensions: ["*"] }] : [] });
+      if (r.canceled || !r.filePath) return { canceled: true };
+      const res = await fetch(url, { redirect: "follow" });
+      if (!res.ok) return { error: `download failed (${res.status})` };
+      fs.writeFileSync(r.filePath, Buffer.from(await res.arrayBuffer()));
+      return { file: r.filePath };
+    }
     const dir = path.join(app.getPath("downloads"), "Classgrid Library");
     fs.mkdirSync(dir, { recursive: true });
     let full = path.join(dir, safe);
@@ -352,6 +362,16 @@ ipcMain.handle("cg:libraryFile", async (_e, req) => {
     else if (action === "photos" && openable) await shell.openExternal(`ms-photos:viewer?fileName=${encodeURIComponent(full)}`);
     else if (action === "paint" && /\.(png|jpe?g|gif|bmp)$/i.test(full)) require("node:child_process").spawn("mspaint.exe", [full], { detached: true, stdio: "ignore" }).unref();
     else if (action === "openWith" && openable) require("node:child_process").spawn("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", full], { detached: true, stdio: "ignore" }).unref();
+    // Share, like Photos: Windows' own Share window for the file (the "Share" of its right-click menu, run by Windows'
+    // shell; the name differs by language, so the canonical Windows.ModernShare is the fallback). The helper stays a
+    // minute so the window it owns stays open while the person picks where to send it.
+    else if (action === "share") {
+      const q = (v) => String(v).replace(/'/g, "''");
+      const ps = `$i=(New-Object -ComObject Shell.Application).Namespace('${q(path.dirname(full))}').ParseName('${q(path.basename(full))}'); ` +
+        `$v=$i.Verbs() | Where-Object { ($_.Name -replace '&','') -eq 'Share' } | Select-Object -First 1; ` +
+        `if ($v) { $v.DoIt() } else { $i.InvokeVerb('Windows.ModernShare') }; Start-Sleep -Seconds 60`;
+      require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-Command", ps], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    }
     return { file: full };
   } catch (err) { return { error: String(err?.message || err) }; }
 });

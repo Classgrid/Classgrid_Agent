@@ -2,11 +2,10 @@
 // Left: a pill with the actions; right: a pill with "N selected" and an X that clears the selection.
 // Neutral theme tokens only: pill = --popover with --border, buttons hover --accent, count --muted-foreground.
 import React, { useState } from 'react';
-import { X, FolderPlus } from 'lucide-react';
+import { X, FolderPlus, Plus, ArrowLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import { fetchWithRescue } from '@/lib/rescue';
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
-import { IconTile, menuCard, menuItem, menuLabel } from './CreateUploadMenu';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/marketing_ui/popover';
 import type { Album } from './types';
 
 export const selPill = 'pointer-events-auto flex h-11 items-center gap-0.5 rounded-full border border-border bg-popover px-2 text-popover-foreground shadow-sm';
@@ -45,11 +44,19 @@ export async function runLimited<T>(items: T[], fn: (x: T) => Promise<boolean>, 
 
 const J = { 'Content-Type': 'application/json' };
 
-/** "Add to album": lists the albums when opened (GET /albums) and adds the files with POST /albums/:id/files. */
+/** "Add to album", as Photos draws it (owner, 2026-11-29, from his recording): a "Choose album" card with a back arrow,
+ *  "Create new album" first (it opens a name box right in the card, with Create and Cancel), then the albums with their
+ *  covers. The files go into the album picked, or into the new album as it is made. */
 export function AddToAlbumButton({ endpointPrefix, fileIds, onDone, trigger }: { endpointPrefix: string; fileIds: string[]; onDone?: () => void; trigger?: React.ReactElement }) {
   const base = `${endpointPrefix}/api/ai/library/albums`;
+  const [open, setOpen] = useState(false);
   const [albums, setAlbums] = useState<Album[] | null>(null);
+  const [naming, setNaming] = useState(false);
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const n = fileIds.length;
   const load = async () => {
+    setAlbums(null);
     try {
       const res = await fetchWithRescue(base, { credentials: 'include' });
       if (!res.ok) throw new Error();
@@ -60,32 +67,78 @@ export function AddToAlbumButton({ endpointPrefix, fileIds, onDone, trigger }: {
       toast.error('Could not load albums');
     }
   };
-  const add = async (a: Album) => {
-    const n = fileIds.length;
-    const res = await fetchWithRescue(`${base}/${a._id}/files`, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ file_ids: fileIds }) }).catch(() => null);
-    if (!res || !res.ok) { toast.error('Could not add to the album'); return; }
-    toast.success(n === 1 ? `Added to ${a.name}` : `Added ${n} files to ${a.name}`);
+  const finish = (albumName: string) => {
+    toast.success(n === 1 ? `Added to ${albumName}` : `Added ${n} files to ${albumName}`);
+    setOpen(false);
     onDone?.();
   };
+  const add = async (a: Album) => {
+    if (busy) return;
+    setBusy(true);
+    const res = await fetchWithRescue(`${base}/${a._id}/files`, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ file_ids: fileIds }) }).catch(() => null);
+    setBusy(false);
+    if (!res || !res.ok) { toast.error('Could not add to the album'); return; }
+    finish(a.name);
+  };
+  const create = async () => {
+    const albumName = name.trim();
+    if (!albumName || busy) return;
+    setBusy(true);
+    const res = await fetchWithRescue(base, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ name: albumName, file_ids: fileIds }) }).catch(() => null);
+    setBusy(false);
+    if (!res || !res.ok) { toast.error('Could not create the album'); return; }
+    finish(albumName);
+  };
+  const row = 'flex w-full items-center gap-3 rounded-xl p-2 text-left transition-colors hover:bg-accent cursor-pointer disabled:cursor-default';
+  const tile = 'flex size-12 shrink-0 items-center justify-center overflow-hidden rounded-lg bg-accent';
   return (
-    <DropdownMenu onOpenChange={(o: boolean) => { if (o) load(); }}>
-      <DropdownMenuTrigger asChild>
+    <Popover open={open} onOpenChange={(o: boolean) => { setOpen(o); if (o) { setNaming(false); setName(''); load(); } }}>
+      <PopoverTrigger asChild>
         {trigger ?? <button type="button" className={selBtn} title="Add to album"><FolderPlus className="size-4" />Add to album</button>}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" sideOffset={6} className={`max-h-[320px] w-[240px] overflow-y-auto ${menuCard}`}>
-        <div className={menuLabel}>{fileIds.length > 1 ? `Add ${fileIds.length} files to` : 'Add to album'}</div>
-        {albums === null ? (
-          <div className="px-2.5 py-2 text-[13px] text-muted-foreground">Loading...</div>
-        ) : !albums.length ? (
-          <div className="px-2.5 py-2 text-[13px] text-muted-foreground">No albums yet. Make one in Albums.</div>
-        ) : albums.map((a) => (
-          <DropdownMenuItem key={a._id} className={menuItem} onClick={() => add(a)}>
-            <IconTile icon={FolderPlus} />
-            <span className="truncate">{a.name}</span>
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </PopoverTrigger>
+      <PopoverContent align="start" sideOffset={8} className="cg-photos w-[320px] gap-1 rounded-2xl border border-white/[0.06] bg-popover p-3 text-popover-foreground shadow-2xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2 pb-2">
+          <button type="button" onClick={() => setOpen(false)} aria-label="Back" title="Back" className="flex size-8 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent cursor-pointer"><ArrowLeft className="size-4" /></button>
+          <p className="text-[17px] font-semibold">{n > 1 ? `Choose album for ${n} files` : 'Choose album'}</p>
+        </div>
+        <button type="button" className={`${row} ${naming ? 'bg-accent' : ''}`} onClick={() => setNaming(true)}>
+          <span className={tile}><Plus className="size-5" /></span>
+          <span className="text-[14px] font-medium">Create new album</span>
+        </button>
+        {naming && (
+          <form onSubmit={(e) => { e.preventDefault(); void create(); }} className="px-1 pb-2 pt-3">
+            <label className="text-[13px] font-medium text-muted-foreground" htmlFor="cg-new-album-name">Create new album</label>
+            <input
+              id="cg-new-album-name"
+              autoFocus
+              value={name}
+              maxLength={80}
+              onChange={(e) => setName(e.target.value)}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') setNaming(false); }}
+              placeholder="Album name"
+              className="mt-1.5 h-9 w-full rounded-md border border-white/10 bg-background px-3 text-[14px] text-foreground outline-none placeholder:text-muted-foreground focus:border-[var(--photos-blue-soft)]"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <button type="submit" disabled={!name.trim() || busy} className="h-8 rounded-md bg-primary px-4 text-[13px] font-semibold text-primary-foreground transition-[filter] hover:brightness-110 disabled:bg-accent disabled:text-muted-foreground cursor-pointer disabled:cursor-default">Create</button>
+              <button type="button" onClick={() => setNaming(false)} className="h-8 rounded-md bg-accent px-4 text-[13px] font-medium text-foreground transition-colors hover:bg-white/[0.12] cursor-pointer">Cancel</button>
+            </div>
+          </form>
+        )}
+        <div className="max-h-[280px] overflow-y-auto">
+          {albums === null ? (
+            <p className="px-2 py-3 text-[13px] text-muted-foreground">Loading albums...</p>
+          ) : albums.map((a) => (
+            <button key={a._id} type="button" className={row} disabled={busy} onClick={() => add(a)}>
+              <span className={tile}>{a.cover_url ? <img src={a.cover_url} alt="" draggable={false} className="size-full object-cover" /> : <FolderPlus className="size-5 text-muted-foreground" />}</span>
+              <span className="min-w-0">
+                <span className="block truncate text-[14px] font-medium">{a.name}</span>
+                <span className="block text-[12px] text-muted-foreground">{a.file_count ?? a.file_ids?.length ?? 0} {(a.file_count ?? a.file_ids?.length ?? 0) === 1 ? 'item' : 'items'}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
   );
 }
 

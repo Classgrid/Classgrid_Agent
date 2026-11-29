@@ -212,7 +212,7 @@ export default function LibraryTrash({ endpointPrefix, formatBytes }: Props) {
         ) : (
         <div className="flex items-start justify-between gap-4 pb-5 pt-4">
           <div className="min-w-0">
-            <h2 className="[font-family:inherit] truncate text-xl font-semibold text-foreground">Recycle bin</h2>
+            <h2 className="cg-photos-title truncate text-foreground">Recycle bin</h2>
             <p className="mt-1 text-[13px] text-muted-foreground">
               AI-generated files you delete stay here for {TRASH_DAYS} days, then they're deleted for good. Files you uploaded are deleted right away.
             </p>

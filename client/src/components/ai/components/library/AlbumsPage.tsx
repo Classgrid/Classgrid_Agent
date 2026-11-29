@@ -9,8 +9,9 @@ import { DangerConfirmDialog } from '@/components/marketing_ui/danger-confirm-di
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/marketing_ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
 // The platform's own button and field looks (Settings > Account > Emails, Settings > Billing dialogs)
-import { btnGrey, btnWhite, field, input } from '@/features/shared/components/settings/AddEmailForm';
+import { btnGrey } from '@/features/shared/components/settings/AddEmailForm';
 import type { Album, LibraryFile } from './types';
+import AlbumNameDialog, { AlbumArt } from './AlbumNameDialog';
 
 interface Props {
   files: LibraryFile[];
@@ -21,40 +22,13 @@ interface Props {
 const J = { 'Content-Type': 'application/json' };
 
 // Same dialog look as Settings > Billing (Buy credits) and Settings > Emails (Add an email)
-const dialogCls = 'sm:max-w-[440px] p-6';
 const overlayCls = 'supports-backdrop-filter:backdrop-blur-none !backdrop-blur-none !bg-black/40';
 // Theme tokens per surface: primary action = --primary; icon buttons hover --accent; buttons over a picture =
 // --popover/90 with --border; album cards = --card with --border, hover --accent; menus = the shared Library menu.
-const primaryBtn = 'inline-flex h-9 items-center gap-2 rounded-full bg-primary px-4 text-sm font-medium text-primary-foreground hover:opacity-90 cursor-pointer whitespace-nowrap';
+const primaryBtn = 'inline-flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap';
 const iconBtn = 'flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
 const tileBtn = 'flex size-8 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
 
-function NameDialog({ open, title, initial, cta, onSubmit, onClose }: { open: boolean; title: string; initial: string; cta: string; onSubmit: (n: string) => void; onClose: () => void }) {
-  const [name, setName] = useState(initial);
-  useEffect(() => { if (open) setName(initial); }, [open, initial]);
-  const ok = name.trim().length > 0;
-  return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className={dialogCls} overlayClassName={overlayCls}>
-        <form onSubmit={(e) => { e.preventDefault(); if (ok) onSubmit(name.trim()); }} className="grid gap-4">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-semibold">{title}</DialogTitle>
-          </DialogHeader>
-          <div>
-            <div className="text-[13px] font-medium">Album name</div>
-            <div className={`${field} mt-2`}>
-              <input data-no-ring="true" className={input} autoFocus value={name} maxLength={80} onChange={(e) => setName(e.target.value)} placeholder="Album name" />
-            </div>
-          </div>
-          <DialogFooter className="mt-2">
-            <button type="button" className={btnGrey} onClick={onClose}>Cancel</button>
-            <button type="submit" className={btnWhite} disabled={!ok}>{cta}</button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
 
 // Album cover: the cover file itself through LibraryTileContent when we have it, else the server's cover_url as a small
 // lazy <img>, else a plain icon.
@@ -166,11 +140,11 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
 
   const dialogs = (
     <>
-      <NameDialog
+      <AlbumNameDialog
         open={!!dialog}
-        title={dialog?.kind === 'rename' ? 'Rename album' : 'New album'}
+        title={dialog?.kind === 'rename' ? 'Rename album' : 'Name your album'}
         initial={dialog?.kind === 'rename' ? dialog.album.name : ''}
-        cta={dialog?.kind === 'rename' ? 'Save' : 'Create'}
+        cta={dialog?.kind === 'rename' ? 'Save' : 'Create album'}
         onSubmit={(n) => { if (dialog?.kind === 'rename') rename(dialog.album, n); else create(n); }}
         onClose={() => setDialog(null)}
       />
@@ -222,7 +196,7 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
           </div>
         )}
         <Dialog open={picking} onOpenChange={(o) => { if (!o) setPicking(false); }}>
-          <DialogContent className="sm:max-w-[640px] p-6 flex max-h-[80vh] flex-col" overlayClassName={overlayCls}>
+          <DialogContent className="cg-photos sm:max-w-[640px] p-6 flex max-h-[80vh] flex-col rounded-[28px] bg-popover" overlayClassName={overlayCls}>
             <DialogHeader>
               <DialogTitle className="text-lg font-semibold">Add to {album.name}</DialogTitle>
               <DialogDescription>Pick the files to put in this album.</DialogDescription>
@@ -241,7 +215,7 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
             </div>
             <DialogFooter className="mt-2">
               <button type="button" className={btnGrey} onClick={() => setPicking(false)}>Cancel</button>
-              <button type="button" className={btnWhite} disabled={!picked.length} onClick={addFiles}>Add{picked.length ? ` (${picked.length})` : ''}</button>
+              <button type="button" className={`${primaryBtn} disabled:opacity-40`} disabled={!picked.length} onClick={addFiles}>Add{picked.length ? ` (${picked.length})` : ''}</button>
             </DialogFooter>
           </DialogContent>
         </Dialog>
@@ -263,10 +237,10 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
           {[0, 1, 2, 3].map((i) => <Skeleton key={i} className="aspect-[4/3] rounded-xl" />)}
         </div>
       ) : albums.length === 0 ? (
-        <div className="rounded-xl border border-border bg-card flex flex-col items-center justify-center px-5 py-12 text-center">
-          <span className="flex size-10 items-center justify-center rounded-lg bg-muted"><FolderPlus className="size-5 text-foreground" /></span>
-          <h3 className="[font-family:inherit] mt-4 text-[15px] font-medium text-foreground">Collect your best moments</h3>
-          <p className="mt-1 max-w-[520px] text-[13px] text-muted-foreground">Save and share your photos in albums.</p>
+        <div className="flex flex-col items-center justify-center px-5 pb-12 pt-16 text-center">
+          <AlbumArt size={200} />
+          <h3 className="mt-6 text-[28px] font-semibold text-foreground">Collect your best moments</h3>
+          <p className="mt-2 max-w-[560px] text-[16px] text-muted-foreground">Keep the photos, videos and files that belong together in albums, and find them again in one place.</p>
           <button type="button" onClick={() => setDialog({ kind: 'create' })} className={`${primaryBtn} mt-5`}>
             <FolderPlus className="size-4" />Create album
           </button>

@@ -13,6 +13,7 @@ interface Props {
   onUploadFiles: () => void;
   onUploadFolder: () => void;
   onNewAlbum: () => void;
+  onImport?: () => void;
   showFilter?: boolean;
 }
 
@@ -64,21 +65,21 @@ function LayoutPanel({ p, onChange }: { p: GridPrefs; onChange: (p: GridPrefs) =
   );
 }
 // Settings > Archived chats' sort/filter pill on theme tokens: at rest --secondary, hover --accent
-const pill = 'relative flex h-9 items-center gap-2 rounded-full border border-border bg-secondary px-3.5 text-sm text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer whitespace-nowrap';
-const pillIcon = 'relative flex size-9 items-center justify-center rounded-full border border-border bg-secondary text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
+const pill = 'relative flex h-11 items-center gap-2.5 rounded-full border border-transparent bg-secondary px-5 text-[15px] font-semibold text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer whitespace-nowrap';
+const pillIcon = 'relative flex size-11 items-center justify-center rounded-full border border-transparent bg-secondary text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
 const plainIcon = 'relative flex size-9 items-center justify-center rounded-full text-popover-foreground transition-colors hover:bg-accent cursor-pointer';
 // Filter on: --accent with a stronger border
-const pillOn = 'relative flex h-9 items-center gap-2 rounded-full border border-foreground/35 bg-accent px-3.5 text-sm font-medium text-accent-foreground transition-colors hover:bg-secondary cursor-pointer whitespace-nowrap';
+const pillOn = 'relative flex h-11 items-center gap-2.5 rounded-full border border-foreground/35 bg-accent px-5 text-[15px] font-semibold text-accent-foreground transition-colors hover:bg-secondary cursor-pointer whitespace-nowrap';
 const plainIconOn = 'relative flex size-9 items-center justify-center rounded-full bg-accent text-accent-foreground ring-1 ring-foreground/25 transition-colors cursor-pointer';
 
-export default function FloatingToolbar({ compact, filterCount, onFilter, layout, onLayout, onUploadFiles, onUploadFolder, onNewAlbum, showFilter = true }: Props) {
+export default function FloatingToolbar({ compact, filterCount, onFilter, layout, onLayout, onUploadFiles, onUploadFolder, onNewAlbum, onImport, showFilter = true }: Props) {
   return (
     <div
       className={`pointer-events-auto flex items-center rounded-full transition-shadow ${compact ? 'gap-0.5 border border-border bg-popover p-1 shadow-lg' : 'gap-2'}`}
     >
       {showFilter && (
         <button type="button" onClick={onFilter} title="Filter" aria-label="Filter" className={filterCount > 0 ? (compact ? plainIconOn : pillOn) : (compact ? plainIcon : pill)}>
-          <ListFilter className="size-4" />
+          <ListFilter className="size-[18px]" />
           {!compact && <span>Filter</span>}
           {filterCount > 0 && <span className={`flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-medium text-primary-foreground ${compact ? 'absolute -right-0.5 -top-0.5' : ''}`}>{filterCount}</span>}
         </button>
@@ -86,14 +87,14 @@ export default function FloatingToolbar({ compact, filterCount, onFilter, layout
       <Popover>
         <PopoverTrigger asChild>
           <button type="button" title="Layout" aria-label="Layout" className={compact ? plainIcon : pillIcon}>
-            <SlidersHorizontal className="size-4" />
+            <SlidersHorizontal className="size-[18px]" />
           </button>
         </PopoverTrigger>
-        <PopoverContent align="center" sideOffset={8} className="w-[220px] rounded-2xl border border-border bg-popover p-4 text-popover-foreground shadow-2xl">
+        <PopoverContent align="center" sideOffset={8} className="cg-photos w-[220px] rounded-2xl border border-border bg-popover p-4 text-popover-foreground shadow-2xl">
           <LayoutPanel p={layout} onChange={onLayout} />
         </PopoverContent>
       </Popover>
-      <CreateUploadMenu compact={compact} onUploadFiles={onUploadFiles} onUploadFolder={onUploadFolder} onNewAlbum={onNewAlbum} />
+      <CreateUploadMenu compact={compact} onUploadFiles={onUploadFiles} onUploadFolder={onUploadFolder} onNewAlbum={onNewAlbum} onImport={onImport} />
     </div>
   );
 }

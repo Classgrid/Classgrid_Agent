@@ -47,6 +47,8 @@ import ViewerTopBar from './library/ViewerTopBar';
 import CreateUploadMenu from './library/CreateUploadMenu';
 import LibraryTrash from './library/LibraryTrash';
 import SelectionBar, { SelectionButton, AddToAlbumButton, runLimited } from './library/SelectionBar';
+import UploadProgress, { type UploadState } from './library/UploadProgress';
+import { keptFromFolder } from './library/uploadKinds';
 
 interface Quota {
   used_bytes: number;
@@ -96,8 +98,9 @@ export function LibraryPage() {
     return DEFAULT_GRID;
   });
   const [isLoading, setIsLoading] = useState(() => !readPageCache(CACHE_KEY));
-  const [isUploading, setIsUploading] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState(0);
+  // The upload card (library/UploadProgress.tsx): null = no upload
+  const [upload, setUpload] = useState<UploadState | null>(null);
+  const uploadHide = useRef<number | undefined>(undefined);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -112,6 +115,8 @@ export function LibraryPage() {
   const [progress, setProgress] = useState(0);
   const [activeDate, setActiveDate] = useState<string>('');
   const folderInputRef = useRef<HTMLInputElement>(null);
+  const importInputRef = useRef<HTMLInputElement>(null);
+  const openImportPicker = () => importInputRef.current?.click();
   const viewerRef = useRef<HTMLDivElement>(null);
   // Multi-select (Photos style): the selected ids, the last clicked tile (Shift+click range), the batch delete dialog
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -185,9 +190,14 @@ export function LibraryPage() {
     return () => { socket.off('ai_library_updated', handleLibraryUpdate); };
   }, [fetchLibrary]);
 
-  // Upload one or many files (the quota is checked against the running total)
-  const onDrop = useCallback(async (acceptedFiles: File[]) => {
-    if (acceptedFiles.length === 0) return;
+  // Upload one or many files (the quota is checked against the running total). From a folder (Add a folder, Upload
+  // folder, Import photos, a dropped folder) only photos, videos, audio and documents are kept (library/uploadKinds.ts).
+  const onDrop = useCallback(async (picked: File[], opts: { fromFolder?: boolean } = {}) => {
+    if (picked.length === 0) return;
+    const fromFolder = opts.fromFolder || picked.some(f => !!(f as File & { webkitRelativePath?: string }).webkitRelativePath || /[\\/]/.test((f as File & { path?: string }).path || ''));
+    const { kept, skipped } = fromFolder ? keptFromFolder(picked) : { kept: picked, skipped: 0 };
+    if (!kept.length) { toast.error('That folder has no photos, videos or documents to add.'); return; }
+    const acceptedFiles = kept;
     let used = quota.used_bytes;
     const list: File[] = [];
     for (const file of acceptedFiles) {
@@ -199,10 +209,13 @@ export function LibraryPage() {
       list.push(file);
     }
     if (!list.length) return;
-    setIsUploading(true);
-    setUploadProgress(10);
-    let failed = false;
+    window.clearTimeout(uploadHide.current);
+    const bytesTotal = list.reduce((n, f) => n + f.size, 0);
+    let bytesDone = 0;
+    let failedCount = 0;
+    setUpload({ total: list.length, done: 0, failed: 0, skipped, current: list[0]?.name || '', bytesTotal, bytesDone: 0, finished: false });
     for (let i = 0; i < list.length; i++) {
+      setUpload(u => (u ? { ...u, current: (list[i] as File).name } : u));
       const formData = new FormData();
       formData.append('file', list[i] as File);
       // Image size, so the Orientation and Resolution filters work on new uploads
@@ -219,22 +232,27 @@ export function LibraryPage() {
       try {
         const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/upload`, { method: 'POST', body: formData, credentials: 'include' });
         if (!res.ok) {
-          failed = true;
+          failedCount++;
           const err = await res.json().catch(() => ({}));
-          toast.error(err.error || 'Failed to upload file');
+          toast.error(err.error || `Could not upload ${(list[i] as File).name}`);
         }
       } catch (err) {
-        failed = true;
+        failedCount++;
         console.error('Upload error', err);
-        toast.error('An error occurred during upload.');
+        toast.error(`Could not upload ${(list[i] as File).name}`);
       }
-      setUploadProgress(Math.round(10 + ((i + 1) / list.length) * 90));
+      bytesDone += (list[i] as File).size;
+      const doneNow = i + 1, failedNow = failedCount, bytesNow = bytesDone;
+      setUpload(u => (u ? { ...u, done: doneNow, failed: failedNow, bytesDone: bytesNow } : u));
+      // (the new files show up as they arrive, not only at the end)
+      if (doneNow % 5 === 0) fetchLibrary();
     }
-    setTimeout(() => { setIsUploading(false); setUploadProgress(0); }, failed ? 0 : 500);
+    setUpload(u => (u ? { ...u, finished: true, current: '' } : u));
+    uploadHide.current = window.setTimeout(() => setUpload(null), failedCount ? 9000 : 4000);
     fetchLibrary();
   }, [endpointPrefix, quota, fetchLibrary]);
 
-  const { getRootProps, getInputProps, isDragActive, open: openFilePicker } = useDropzone({ onDrop, noClick: true, noKeyboard: true });
+  const { getRootProps, getInputProps, isDragActive, open: openFilePicker } = useDropzone({ onDrop: (dropped: File[]) => { void onDrop(dropped); }, noClick: true, noKeyboard: true });
 
   // The file leaves the list at once; the server deletes it behind (it comes back if that fails)
   const handleDelete = async (id: string) => {
@@ -567,7 +585,7 @@ export function LibraryPage() {
 
   if (view === 'trash') {
     return (
-      <div className="flex h-full bg-background text-foreground">
+      <div className="cg-photos flex h-full bg-background text-foreground">
         <LibraryRail view="trash" onChange={changeView} quota={quota} formatBytes={formatBytes} />
         <div className="flex-1 min-w-0 h-full">
           <LibraryTrash endpointPrefix={endpointPrefix} formatBytes={formatBytes} onBack={() => navigate(`${baseAgentPath}/library`)} />
@@ -580,8 +598,17 @@ export function LibraryPage() {
   const fCount = activeFilterCount(filter);
 
   return (
-    <div {...getRootProps()} className="relative flex h-full bg-background text-foreground outline-none">
+    <div {...getRootProps()} className="cg-photos relative flex h-full bg-background text-foreground outline-none">
       <input {...getInputProps()} />
+      {/* Import photos: only pictures and videos, from any drive (a phone or a camera card shows up as a drive) */}
+      <input
+        ref={importInputRef}
+        type="file"
+        multiple
+        accept="image/*,video/*"
+        className="hidden"
+        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; onDrop(list, { fromFolder: true }); }}
+      />
       <input
         ref={folderInputRef}
         type="file"
@@ -589,7 +616,7 @@ export function LibraryPage() {
         className="hidden"
         // @ts-expect-error webkitdirectory is not in the React types
         webkitdirectory=""
-        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; onDrop(list); }}
+        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; onDrop(list, { fromFolder: true }); }}
       />
       <LibraryRail view={view} onChange={changeView} quota={quota} formatBytes={formatBytes} />
 
@@ -603,7 +630,7 @@ export function LibraryPage() {
         >
           {/* Title row: big title on the left, search and the floating toolbar on the right (sticky, compact when scrolled).
               This PC (sources) draws its own title row and breadcrumb, so this one is hidden there. */}
-          <div style={view === 'sources' ? { display: 'none' } : undefined} className="sticky top-0 z-30 flex h-[72px] items-center justify-between gap-3 pb-3 pt-4 pointer-events-none">
+          <div style={view === 'sources' ? { display: 'none' } : undefined} className="sticky top-0 z-30 flex h-[88px] items-center justify-between gap-3 pb-3 pt-4 pointer-events-none">
             {showGrid && selecting ? (
               <SelectionBar count={selected.size} onClear={clearSelection}>
                 <SelectionButton icon={Trash2} label="Delete" onClick={requestBatchDelete} disabled={batchBusy} />
@@ -617,7 +644,7 @@ export function LibraryPage() {
               </SelectionBar>
             ) : (<>
             <div className="pointer-events-none flex min-w-0 items-center gap-3">
-              <h1 style={scrolled ? { display: 'none' } : undefined} className="[font-family:inherit] truncate text-[26px] font-semibold text-foreground">
+              <h1 style={scrolled ? { display: 'none' } : undefined} className="cg-photos-title truncate text-foreground">
                 {VIEW_TITLES[view]}
               </h1>
               {showGrid && activeMonth && (
@@ -635,7 +662,7 @@ export function LibraryPage() {
                     placeholder="Search files..."
                     value={search}
                     onChange={e => setSearch(e.target.value)}
-                    className={`h-11 rounded-full border border-border/60 bg-background/95 pl-9 pr-8 text-sm backdrop-blur transition-[width] focus:outline-none focus:ring-1 focus:ring-ring ${scrolled ? 'w-[160px]' : 'w-[220px]'}`}
+                    className={`h-11 rounded-full border border-transparent bg-secondary pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground transition-[width] focus:outline-none focus:ring-1 focus:ring-ring ${scrolled ? 'w-[160px] shadow-lg' : 'w-[220px]'}`}
                   />
                   {search && (
                     <button type="button" onClick={() => setSearch('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"><X className="h-4 w-4" /></button>
@@ -654,6 +681,7 @@ export function LibraryPage() {
                   onUploadFiles={openFilePicker}
                   onUploadFolder={() => folderInputRef.current?.click()}
                   onNewAlbum={newAlbum}
+                  onImport={openImportPicker}
                 />
               ) : view === 'albums' ? null : (
                 <CreateUploadMenu
@@ -661,26 +689,13 @@ export function LibraryPage() {
                   onUploadFiles={openFilePicker}
                   onUploadFolder={() => folderInputRef.current?.click()}
                   onNewAlbum={newAlbum}
+                  onImport={openImportPicker}
                 />
               )}
             </div>
             </>)}
           </div>
 
-          {isUploading && (
-            <div className="mb-4 flex items-center gap-3 rounded-xl border border-border bg-card p-3">
-              <Spinner className="size-5 text-muted-foreground" />
-              <div className="flex-1">
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="text-xs font-medium">Uploading...</span>
-                  <span className="text-xs">{uploadProgress}%</span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.1]">
-                  <div className="h-full bg-foreground transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
-                </div>
-              </div>
-            </div>
-          )}
 
           {showGrid && (
             isLoading ? (
@@ -729,6 +744,7 @@ export function LibraryPage() {
           )}
           {view === 'sources' && (
             <SourcesPage
+              onAddFolder={() => folderInputRef.current?.click()}
               files={withDims}
               onOpenSource={s => { setFilter({ ...EMPTY_FILTER, sources: [s] }); changeView('gallery'); }}
               onOpenFile={f => setOpenId(f._id)}
@@ -738,6 +754,7 @@ export function LibraryPage() {
 
         {showGrid && !isLoading && shownFiles.length > 0 && <YearScrubber marks={scrollMarks} progress={progress} onSeek={seek} />}
         <FilterPanel open={filterOpen} onClose={() => setFilterOpen(false)} value={filter} onChange={setFilter} />
+        <UploadProgress state={upload} formatBytes={formatBytes} onClose={() => { window.clearTimeout(uploadHide.current); setUpload(null); }} />
       </div>
 
       {isDragActive && (
@@ -806,7 +823,7 @@ export function LibraryPage() {
 
       {/* Videos, PDFs and other files: the same info panel, docked on the right above the preview */}
       {openFile && openFile.file_type !== 'image' && infoOpen && createPortal(
-        <InfoPanel file={openFile} formatBytes={formatBytes} onSave={(b) => saveDetails(openFile, b)} onClose={() => setInfoOpen(false)} className={`fixed bottom-4 right-4 z-[10060] ${DESKTOP_APP ? 'top-[100px]' : 'top-[60px]'}`} />,
+        <InfoPanel file={openFile} formatBytes={formatBytes} onSave={(b) => saveDetails(openFile, b)} onClose={() => setInfoOpen(false)} className={`cg-photos fixed bottom-4 right-4 z-[10060] ${DESKTOP_APP ? 'top-[100px]' : 'top-[60px]'}`} />,
         document.body
       )}
 
@@ -820,7 +837,7 @@ export function LibraryPage() {
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className={`fixed inset-x-0 bottom-0 z-[100] flex flex-col bg-background text-foreground ${DESKTOP_APP ? 'top-10' : 'top-0'}`}
+          className={`cg-photos fixed inset-x-0 bottom-0 z-[100] flex flex-col bg-[var(--photos-viewer)] text-foreground ${DESKTOP_APP ? 'top-10' : 'top-0'}`}
         >
           <ViewerTopBar
               endpointPrefix={endpointPrefix}

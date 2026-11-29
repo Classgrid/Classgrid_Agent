@@ -5410,6 +5410,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       // Error responses (403 ban, 429 rate-limit) are still JSON
       if (!response.ok) {
         const payload = await response.json().catch(() => ({}));
+        // Signed out on this device (it was removed in Devices or on the "too many devices" screen, or the sign-in
+        // ended): say so, instead of "Unable to answer right now" (owner, 2026-11-29)
+        if (response.status === 401) throw new Error("You're signed out on this device. Sign in again to keep chatting.");
         if (response.status === 403) {
           setIsTerminated(true);
           wasTerminated = true;
@@ -7640,7 +7643,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {/* The same top bar on the website too (owner, 2026-11-09): inside one item it reads "Schedule / <name>".
                 Solid, not see-through: the blue icons scrolling under it used to tint it blue (owner, 2026-11-19) */}
             {isToolPage(sessionId) && (
-              <header className="flex h-14 shrink-0 items-center justify-center border-b border-border/50 px-4 bg-background relative z-20">
+              <header className={`flex h-14 shrink-0 items-center justify-center px-4 bg-background relative z-20 ${sessionId === "library" ? "cg-photos" : "border-b border-border/50"}`}>
                 <div className="absolute left-4 flex items-center gap-2">
                   <SidebarTrigger />
                   <Separator orientation="vertical" className="h-4" />
