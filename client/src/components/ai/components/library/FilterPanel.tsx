@@ -61,7 +61,7 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
       className="absolute bottom-[18px] right-[52px] top-3 z-30 flex w-[320px] max-w-[calc(100%-4rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
     >
       <div className="flex h-16 shrink-0 items-center justify-between px-4 pt-2">
-        <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+        <h2 className="[font-family:inherit] flex items-center gap-2 text-lg font-semibold text-foreground">
           Filters
           {count > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground">{count}</span>}
         </h2>

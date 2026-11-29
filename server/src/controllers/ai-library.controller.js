@@ -39,6 +39,7 @@ import { aiMadeFileKey } from '../utils/library-file-key.js';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { getIO } from '../services/socket.service.js';
+import { renamedFileName } from '../utils/library-file-name.js';
 
 function getFileType(mimeType) {
   if (!mimeType) return 'other';
@@ -337,14 +338,20 @@ export const getFileContent = async (req, res) => {
   }
 };
 
-// PATCH /api/ai/library/:id: the viewer's Info panel saves a file's description and tags.
-// Body: { description?: string, tags?: string[] }. Responds { description, tags }.
+// PATCH /api/ai/library/:id: the viewer's Info panel saves a file's description and tags, and Rename its name.
+// Body: { description?: string, tags?: string[], name?: string }. Responds { description, tags, original_name }.
+// A name keeps the file's own ending (utils/library-file-name.js); a name with nothing usable in it is refused.
 export const updateFileDetails = async (req, res) => {
   try {
     const userId = req.user._id;
     if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'File not found' });
     const file = await AiLibraryFile.findOne({ _id: req.params.id, user_id: userId, deleted_at: null });
     if (!file) return res.status(404).json({ error: 'File not found' });
+    if (req.body?.name !== undefined) {
+      const name = renamedFileName(req.body.name, file.original_name);
+      if (!name) return res.status(400).json({ error: 'Type a name for the file' });
+      file.original_name = name;
+    }
     if (typeof req.body?.description === 'string') file.description = req.body.description.slice(0, 2000);
     if (Array.isArray(req.body?.tags)) {
       const seen = new Set();
@@ -356,7 +363,7 @@ export const updateFileDetails = async (req, res) => {
     }
     await file.save();
     libraryChanged(userId);
-    return res.status(200).json({ description: file.description, tags: file.tags });
+    return res.status(200).json({ description: file.description, tags: file.tags, original_name: file.original_name });
   } catch (error) {
     console.error('Error in updateFileDetails:', error);
     return res.status(500).json({ error: 'Internal server error' });

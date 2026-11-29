@@ -5,7 +5,7 @@
 // Description and tags are saved through onSave. Colours: global.css neutral tokens only.
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import gsap from 'gsap';
-import { X, Plus, Upload, Sparkles, FileImage, Film, FileText, Music, File as FileIcon, History, ExternalLink, Copy, FolderOpen } from 'lucide-react';
+import { X, Plus, Upload, Sparkles, FileImage, Film, FileText, Music, File as FileIcon, History, ExternalLink, Pencil, FolderOpen } from 'lucide-react';
 import { IS_DESKTOP, pcFile, openInNewTab } from './fileActions';
 import { toast } from 'sonner';
 import type { LibraryFile } from './types';
@@ -14,7 +14,7 @@ interface Props {
   file: LibraryFile;
   formatBytes: (n: number) => string;
   onClose: () => void;
-  onSave: (body: { description?: string; tags?: string[] }) => void;
+  onSave: (body: { description?: string; tags?: string[]; name?: string }) => void;
   className?: string;
 }
 
@@ -55,7 +55,16 @@ export default function InfoPanel({ file, formatBytes, onClose, onSave, classNam
     gsap.to(el, { x: 40, opacity: 0, duration: 0.2, ease: 'power2.in', onComplete: onClose });
   };
 
-  const copyLink = () => navigator.clipboard?.writeText(file.cdn_url).then(() => toast.success('Link copied')).catch(() => toast.error('Could not copy the link'));
+  // Rename, in place (the ending stays as it is)
+  const ext = (file.original_name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
+  const base = ext ? file.original_name.slice(0, -ext.length) : file.original_name;
+  const [naming, setNaming] = useState(false);
+  const [nameText, setNameText] = useState(base);
+  const finishName = (save: boolean) => {
+    setNaming(false);
+    const n = nameText.trim();
+    if (save && n && n !== base) onSave({ name: n });
+  };
   const saveDesc = () => { if (desc.trim() !== (file.description ?? '').trim()) onSave({ description: desc.trim() }); };
   const addTag = () => {
     const t = tagText.trim();
@@ -75,7 +84,7 @@ export default function InfoPanel({ file, formatBytes, onClose, onSave, classNam
       className={`flex w-[320px] shrink-0 flex-col overflow-y-auto rounded-2xl border border-border bg-sidebar-accent text-sidebar-accent-foreground shadow-2xl ${className}`}
     >
       <div className="flex items-start justify-between gap-3 px-4 pt-5">
-        <h2 className="text-[18px] font-semibold leading-tight">{titleDate(file.created_at)}</h2>
+        <h2 className="[font-family:inherit] text-[18px] font-semibold leading-tight">{titleDate(file.created_at)}</h2>
         <button type="button" aria-label="Close info" title="Close" onClick={close} className="-mr-1 -mt-1 flex size-8 shrink-0 items-center justify-center rounded-md text-foreground hover:bg-foreground/[0.08] cursor-pointer">
           <X className="size-[18px]" />
         </button>
@@ -99,14 +108,33 @@ export default function InfoPanel({ file, formatBytes, onClose, onSave, classNam
             <p className="text-foreground">{generated ? 'Made by Classgrid AI' : 'In your Library'}</p>
             <p className={sub}>Library › {generated ? 'AI-generated' : 'Uploaded'}</p>
           </div>
-          <button type="button" title="Copy link" aria-label="Copy link" onClick={copyLink} className="-mr-1 flex size-8 shrink-0 items-center justify-center rounded-md text-foreground hover:bg-foreground/[0.08] cursor-pointer">
-            <Copy className="size-[18px]" />
-          </button>
         </div>
         <div className="flex gap-3">
           <TypeIco className={iconCls} />
-          <div className="min-w-0">
-            <p className="break-all text-foreground">{file.original_name}</p>
+          <div className="min-w-0 flex-1">
+            {naming ? (
+              <span className="flex items-center rounded-md border border-border bg-background px-2 py-1">
+                <input
+                  autoFocus
+                  value={nameText}
+                  maxLength={190}
+                  onChange={(e) => setNameText(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onBlur={() => finishName(true)}
+                  onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') finishName(true); else if (e.key === 'Escape') finishName(false); }}
+                  aria-label="File name"
+                  className="min-w-0 flex-1 bg-transparent text-foreground outline-none"
+                />
+                {ext && <span className="shrink-0 text-muted-foreground">{ext}</span>}
+              </span>
+            ) : (
+              <p className="flex items-start gap-1 break-all text-foreground">
+                <span className="min-w-0 flex-1">{file.original_name}</span>
+                <button type="button" title="Rename" aria-label="Rename" onClick={() => { setNameText(base); setNaming(true); }} className="-mr-1 -mt-1 flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-foreground/[0.08] hover:text-foreground cursor-pointer">
+                  <Pencil className="size-[15px]" />
+                </button>
+              </p>
+            )}
             <p className={sub}>{formatBytes(file.size_bytes)}{dims}</p>
           </div>
         </div>

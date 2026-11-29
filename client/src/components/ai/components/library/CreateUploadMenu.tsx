@@ -13,26 +13,25 @@ interface Props {
 // card = --popover with --border, row hover / keyboard highlight = --accent, chosen row = --secondary, icon tile =
 // --muted with a --border ring, group label = --muted-foreground. Base UI marks the hovered item with data-highlighted
 // and focuses it. Items use onClick: Base UI has no onSelect.
-export const menuCard = 'rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl data-closed:animate-none';
+// (owner, 2026-11-29: "our dropdown has different colours": the same card, rows and icons as the chat's ⋮ menu,
+// StudioChatMenu: white / #202123, hover #f1f5f9 / #343541)
+export const menuCard = 'bg-white dark:bg-[#202123] text-slate-700 dark:text-[#ececf1] border border-slate-200 dark:border-white/10 rounded-2xl p-2 shadow-2xl data-closed:animate-none';
 export const menuItem =
-  'gap-3 rounded-xl px-2.5 py-1.5 text-[14px] text-popover-foreground cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground data-highlighted:bg-accent data-highlighted:text-accent-foreground';
-export const menuLabel = 'px-2.5 pt-1.5 pb-1 text-[12px] font-medium text-muted-foreground';
-export const menuItemOn = 'bg-secondary text-secondary-foreground font-medium';
+  'gap-3 rounded-xl px-3 py-2 text-[14px] text-slate-700 dark:text-[#ececf1] cursor-pointer transition-colors hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] focus:text-slate-900 dark:focus:text-[#ececf1] data-highlighted:bg-slate-100 dark:data-highlighted:bg-[#343541]';
+export const menuLabel = 'px-3 pt-1.5 pb-1 text-[12px] font-medium text-slate-500 dark:text-white/50';
+export const menuItemOn = 'bg-slate-100 dark:bg-[#343541] text-slate-900 dark:text-[#ececf1] font-medium';
 
 // Icon tiles for menu rows: --muted with a --border ring, or the theme's destructive tint for delete rows. The trailing
 // ! keeps them while the row is highlighted (the dropdown item paints every child with accent-foreground on focus).
 export type Tone = 'neutral' | 'danger';
+// (plain icons, as the chat's menu draws them)
 export const TONE: Record<Tone, string> = {
-  neutral: 'bg-muted! text-foreground! ring-1 ring-border',
-  danger: 'bg-destructive/12! text-destructive!',
+  neutral: 'text-slate-500! dark:text-white/70!',
+  danger: 'text-[#ef4444]!',
 };
 
-export function IconTile({ icon: Icon, tone = 'neutral' }: { icon: React.ComponentType<{ className?: string }>; tone?: Tone }) {
-  return (
-    <span className={`flex size-7 shrink-0 items-center justify-center rounded-lg ${TONE[tone]}`}>
-      <Icon className="size-4" />
-    </span>
-  );
+export function IconTile({ icon: Icon, tone = 'neutral' }: { icon: React.ComponentType<{ className?: string; strokeWidth?: number }>; tone?: Tone }) {
+  return <Icon className={`size-4 shrink-0 ${TONE[tone]}`} strokeWidth={2} />;
 }
 
 export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewAlbum, compact = false }: Props) {

@@ -2,7 +2,7 @@
 // full screen and the X (close) on the right. Buttons are round like the platform's; the menus use the shared Library menu look
 // (theme popover card, accent highlight, coloured icon tiles). Menu items use onClick (the Base UI menu has no onSelect).
 import React, { useState } from 'react';
-import { X, Trash2, Share2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Link2, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
+import { X, Trash2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Pencil, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
 import { IS_DESKTOP, pcFile, downloadLibraryFile, openInNewTab } from './fileActions';
 import { fetchWithRescue } from '@/lib/rescue';
 import { toast } from 'sonner';
@@ -14,7 +14,8 @@ interface Props {
   file: LibraryFile;
   onClose(): void;
   onDelete(): void;
-  onShare(): void;
+  /** The new name, without the file's ending */
+  onRename(name: string): void;
   onToggleFavorite(): void;
   onInfo(): void;
   onFullscreen(): void;
@@ -30,12 +31,20 @@ const isPic = (f: LibraryFile) => f.file_type === 'image' || (f.mime_type || '')
 const paintable = (f: LibraryFile) => isPic(f) && /\.(png|jpe?g|gif|bmp)$/i.test(f.original_name);
 const photosOk = (f: LibraryFile) => isPic(f) || f.file_type === 'video';
 
-const copyLink = (file: LibraryFile) => {
-  navigator.clipboard?.writeText(file.cdn_url).then(() => toast.success('Link copied')).catch(() => toast.error('Could not copy the link'));
-};
 
-export default function ViewerTopBar({ file, onClose, onDelete, onShare, onToggleFavorite, onInfo, onFullscreen, endpointPrefix = '' }: Props) {
+export default function ViewerTopBar({ file, onClose, onDelete, onRename, onToggleFavorite, onInfo, onFullscreen, endpointPrefix = '' }: Props) {
   const fav = !!file.is_favorite;
+  // Rename: the name is edited in place in the bar (the ending stays as it is)
+  const ext = (file.original_name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
+  const base = ext ? file.original_name.slice(0, -ext.length) : file.original_name;
+  const [renaming, setRenaming] = useState(false);
+  const [draft, setDraft] = useState(base);
+  const startRename = () => { setDraft(base); setRenaming(true); };
+  const finishRename = (save: boolean) => {
+    setRenaming(false);
+    const name = draft.trim();
+    if (save && name && name !== base) onRename(name);
+  };
   const download = (f: LibraryFile) => { void downloadLibraryFile(f, endpointPrefix); };
   // More > Add to album: the album list loads each time the menu opens
   const albumsUrl = `${endpointPrefix}/api/ai/library/albums`;
@@ -63,7 +72,6 @@ export default function ViewerTopBar({ file, onClose, onDelete, onShare, onToggl
     >
       <div className="flex items-center gap-0.5">
         <button type="button" className={btn} title="Delete" aria-label="Delete" onClick={onDelete}><Trash2 className="size-[18px]" /></button>
-        <button type="button" className={btn} title="Share" aria-label="Share" onClick={onShare}><Share2 className="size-[18px]" /></button>
         <button type="button" className={btn} title={fav ? 'Remove from favorites' : 'Add to favorites'} aria-label="Favorite" aria-pressed={fav} onClick={onToggleFavorite}>
           <Star className={`size-[18px] ${fav ? 'fill-current' : ''}`} />
         </button>
@@ -73,9 +81,9 @@ export default function ViewerTopBar({ file, onClose, onDelete, onShare, onToggl
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" sideOffset={6} className={`z-[10100] w-[210px] ${menuCard}`}>
             <DropdownMenuItem className={menuItem} onClick={() => download(file)}><IconTile icon={Download} />Download</DropdownMenuItem>
-            <DropdownMenuItem className={menuItem} onClick={() => copyLink(file)}><IconTile icon={Link2} />Copy link</DropdownMenuItem>
+            <DropdownMenuItem className={menuItem} onClick={startRename}><IconTile icon={Pencil} />Rename</DropdownMenuItem>
             <DropdownMenuItem className={menuItem} onClick={onInfo}><IconTile icon={Info} />Info</DropdownMenuItem>
-            <DropdownMenuItem className={menuItem} onClick={onDelete}><IconTile icon={Trash2} />Delete</DropdownMenuItem>
+            <DropdownMenuItem className={`${menuItem} text-[#ef4444]! focus:text-[#ef4444]! focus:bg-red-50 dark:focus:bg-red-500/10`} onClick={onDelete}><IconTile icon={Trash2} tone="danger" />Delete</DropdownMenuItem>
             <div className="my-1 h-px bg-border" />
             <div className="px-2.5 pb-1 pt-1.5 text-[12px] font-medium text-muted-foreground">Add to album</div>
             <div className="max-h-[200px] overflow-y-auto">
@@ -91,6 +99,27 @@ export default function ViewerTopBar({ file, onClose, onDelete, onShare, onToggl
             </div>
           </DropdownMenuContent>
         </DropdownMenu>
+      </div>
+
+      <div className="mx-3 flex min-w-0 flex-1 justify-center">
+        {renaming ? (
+          <span className="flex h-8 min-w-0 max-w-[420px] flex-1 items-center rounded-lg border border-border bg-background px-2 text-[13px]">
+            <input
+              autoFocus
+              value={draft}
+              maxLength={190}
+              onChange={(e) => setDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => finishRename(true)}
+              onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') finishRename(true); else if (e.key === 'Escape') finishRename(false); }}
+              aria-label="File name"
+              className="min-w-0 flex-1 bg-transparent text-foreground outline-none"
+            />
+            {ext && <span className="shrink-0 text-muted-foreground">{ext}</span>}
+          </span>
+        ) : (
+          <button type="button" onClick={startRename} title="Rename" className="min-w-0 truncate rounded-lg px-2 py-1 text-[13px] text-muted-foreground transition-colors hover:bg-foreground/[0.08] hover:text-foreground cursor-text">{file.original_name}</button>
+        )}
       </div>
 
       <div className="flex items-center gap-1">

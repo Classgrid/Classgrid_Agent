@@ -212,7 +212,7 @@ export default function LibraryTrash({ endpointPrefix, formatBytes }: Props) {
         ) : (
         <div className="flex items-start justify-between gap-4 pb-5 pt-4">
           <div className="min-w-0">
-            <h2 className="truncate text-xl font-semibold text-foreground">Recycle bin</h2>
+            <h2 className="[font-family:inherit] truncate text-xl font-semibold text-foreground">Recycle bin</h2>
             <p className="mt-1 text-[13px] text-muted-foreground">
               AI-generated files you delete stay here for {TRASH_DAYS} days, then they're deleted for good. Files you uploaded are deleted right away.
             </p>
@@ -237,7 +237,7 @@ export default function LibraryTrash({ endpointPrefix, formatBytes }: Props) {
         ) : !items.length ? (
           <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-card px-5 py-12 text-center">
             <span className="flex size-10 items-center justify-center rounded-lg bg-muted"><Trash2 className="size-5 text-foreground" /></span>
-            <h3 className="mt-4 text-[15px] font-medium text-foreground">The Recycle bin is empty</h3>
+            <h3 className="[font-family:inherit] mt-4 text-[15px] font-medium text-foreground">The Recycle bin is empty</h3>
             <p className="mt-1 max-w-sm text-[13px] text-muted-foreground">AI-generated files you delete show up here for {TRASH_DAYS} days.</p>
           </div>
         ) : (

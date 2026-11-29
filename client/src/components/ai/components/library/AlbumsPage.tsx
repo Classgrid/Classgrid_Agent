@@ -197,7 +197,7 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
             <ArrowLeft className="size-5" />
           </button>
           <div className="min-w-0 flex-1">
-            <h2 className="truncate text-xl font-semibold text-foreground">{album.name}</h2>
+            <h2 className="[font-family:inherit] truncate text-xl font-semibold text-foreground">{album.name}</h2>
             <p className="text-[13px] text-muted-foreground">{album.file_ids.length} {album.file_ids.length === 1 ? 'item' : 'items'}</p>
           </div>
           <button type="button" className={`${btnGrey} gap-1.5`} onClick={() => { setPicked([]); setPicking(true); }}><Plus className="size-4" />Add files</button>
@@ -265,7 +265,7 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
       ) : albums.length === 0 ? (
         <div className="rounded-xl border border-border bg-card flex flex-col items-center justify-center px-5 py-12 text-center">
           <span className="flex size-10 items-center justify-center rounded-lg bg-muted"><FolderPlus className="size-5 text-foreground" /></span>
-          <h3 className="mt-4 text-[15px] font-medium text-foreground">Collect your best moments</h3>
+          <h3 className="[font-family:inherit] mt-4 text-[15px] font-medium text-foreground">Collect your best moments</h3>
           <p className="mt-1 max-w-[520px] text-[13px] text-muted-foreground">Save and share your photos in albums.</p>
           <button type="button" onClick={() => setDialog({ kind: 'create' })} className={`${primaryBtn} mt-5`}>
             <FolderPlus className="size-4" />Create album

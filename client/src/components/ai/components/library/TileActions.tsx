@@ -1,16 +1,18 @@
 import React from 'react';
-import { Info, Trash2, Link2, Star } from 'lucide-react';
+import { Info, Trash2, FolderPlus, Star } from 'lucide-react';
 import type { LibraryFile } from './types';
+import { AddToAlbumButton } from './SelectionBar';
 
 interface Props {
   file: LibraryFile;
   onInfo: () => void;
   onDelete: () => void;
-  onShare: () => void;
+  /** API base, for Add to album */
+  endpointPrefix: string;
   onToggleFavorite: () => void;
 }
 
-export default function TileActions({ file, onInfo, onDelete, onShare, onToggleFavorite }: Props) {
+export default function TileActions({ file, onInfo, onDelete, endpointPrefix, onToggleFavorite }: Props) {
   const stop = (fn: () => void) => (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
@@ -25,7 +27,9 @@ export default function TileActions({ file, onInfo, onDelete, onShare, onToggleF
       <div className="pointer-events-auto absolute bottom-[10px] right-[10px] flex items-center gap-1">
         <button type="button" className={btn} aria-label="Info" title="Info" onClick={stop(onInfo)}><Info className="size-3.5" /></button>
         <button type="button" className={btn} aria-label="Delete" title="Delete" onClick={stop(onDelete)}><Trash2 className="size-3.5" /></button>
-        <button type="button" className={btn} aria-label="Copy link" title="Copy link" onClick={stop(onShare)}><Link2 className="size-3.5" /></button>
+        <span onClick={(e) => { e.stopPropagation(); e.preventDefault(); }} className="contents">
+          <AddToAlbumButton endpointPrefix={endpointPrefix} fileIds={[file._id]} trigger={<button type="button" className={btn} aria-label="Add to album" title="Add to album"><FolderPlus className="size-3.5" /></button>} />
+        </span>
         <button type="button" className={btn} aria-label={fav ? 'Remove from favorites' : 'Add to favorites'} title={fav ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={fav} onClick={stop(onToggleFavorite)}>
           <Star className={`size-3.5 ${fav ? 'fill-current' : ''}`} />
         </button>

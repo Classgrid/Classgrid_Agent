@@ -201,11 +201,11 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile }: Props) 
       {/* Title row: "This PC", or the breadcrumb with Show in Gallery right next to it (like Photos' Open in File Explorer) */}
       <div className="flex min-h-[72px] items-center gap-4 pb-4 pt-4">
         {!level.source ? (
-          <h2 className={`${title} text-foreground`}>{ROOT_TITLE}</h2>
+          <h2 className={`[font-family:inherit] ${title} text-foreground`}>{ROOT_TITLE}</h2>
         ) : (
           <>
             <nav aria-label="Breadcrumb" className="min-w-0">
-              <h2 className="flex min-w-0 items-center gap-2">
+              <h2 className="[font-family:inherit] flex min-w-0 items-center gap-2">
                 <button type="button" onClick={() => go({ source: null, bucket: null }, 0)} className={crumbLink}>{ROOT_TITLE}</button>
                 <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
                 {level.bucket && (
@@ -284,7 +284,7 @@ function EmptyState({ text }: { text: string }) {
   return (
     <div className="flex flex-col items-center justify-center rounded-xl border border-border bg-card px-5 py-12 text-center">
       <span className="flex size-10 items-center justify-center rounded-lg bg-muted"><Folder className="size-5 text-foreground" /></span>
-      <h3 className="mt-4 text-[15px] font-medium text-foreground">This folder is empty</h3>
+      <h3 className="[font-family:inherit] mt-4 text-[15px] font-medium text-foreground">This folder is empty</h3>
       <p className="mt-1 max-w-sm text-[13px] text-muted-foreground">{text}</p>
     </div>
   );

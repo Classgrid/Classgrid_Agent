@@ -299,23 +299,24 @@ export function LibraryPage() {
   };
 
   // Info panel: save a file's description and/or tags (optimistic, rolled back on failure)
-  const saveDetails = async (f: LibraryFile, body: { description?: string; tags?: string[] }) => {
-    const before = { description: f.description, tags: f.tags };
-    setFiles(l => l.map(x => (x._id === f._id ? { ...x, ...body } : x)));
+  // (and Rename: { name } is the new name without the ending; the server keeps the file's ending and says the result)
+  const saveDetails = async (f: LibraryFile, body: { description?: string; tags?: string[]; name?: string }) => {
+    const before = { description: f.description, tags: f.tags, original_name: f.original_name };
+    const { name, ...rest } = body;
+    const ext = (f.original_name.match(/.[A-Za-z0-9]{1,8}$/) || [''])[0];
+    const shown = name !== undefined ? { ...rest, original_name: `${name.trim()}${ext}` } : rest;
+    setFiles(l => l.map(x => (x._id === f._id ? { ...x, ...shown } : x)));
     try {
       const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/${f._id}`, {
         method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
       });
-      if (!res.ok) throw new Error('fail');
-    } catch {
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'fail');
+      if (data?.original_name) setFiles(l => l.map(x => (x._id === f._id ? { ...x, original_name: data.original_name } : x)));
+    } catch (e) {
       setFiles(l => l.map(x => (x._id === f._id ? { ...x, ...before } : x)));
-      toast.error('Could not save the changes.');
+      toast.error(name !== undefined && e instanceof Error && e.message !== 'fail' ? e.message : name !== undefined ? 'Could not rename the file.' : 'Could not save the changes.');
     }
-  };
-
-  const shareFile = async (f: LibraryFile) => {
-    try { await navigator.clipboard.writeText(f.cdn_url); toast.success('Link copied'); }
-    catch { toast.error('Could not copy the link.'); }
   };
 
   // Sizes measured as thumbnails load are collected and applied at most every 800ms: one re-render for many
@@ -616,7 +617,7 @@ export function LibraryPage() {
               </SelectionBar>
             ) : (<>
             <div className="pointer-events-none flex min-w-0 items-center gap-3">
-              <h1 style={scrolled ? { display: 'none' } : undefined} className="truncate text-[26px] font-semibold text-foreground">
+              <h1 style={scrolled ? { display: 'none' } : undefined} className="[font-family:inherit] truncate text-[26px] font-semibold text-foreground">
                 {VIEW_TITLES[view]}
               </h1>
               {showGrid && activeMonth && (
@@ -689,7 +690,7 @@ export function LibraryPage() {
             ) : shownFiles.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
                 <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted"><FileIcon className="h-8 w-8 text-muted-foreground" /></div>
-                <h3 className="mb-2 text-lg font-medium">{view === 'favorites' ? 'No favorites yet' : 'No files found'}</h3>
+                <h3 className="[font-family:inherit] mb-2 text-lg font-medium">{view === 'favorites' ? 'No favorites yet' : 'No files found'}</h3>
                 <p className="max-w-sm text-sm text-muted-foreground">
                   {search || fCount
                     ? "We couldn't find any files matching your search or filters."
@@ -714,7 +715,7 @@ export function LibraryPage() {
                     file={f}
                     onInfo={() => { setOpenId(f._id); setInfoOpen(true); }}
                     onDelete={() => requestDelete(f)}
-                    onShare={() => shareFile(f)}
+                    endpointPrefix={endpointPrefix}
                     onToggleFavorite={() => toggleFavorite(f)}
                   />
                 )}
@@ -789,7 +790,7 @@ export function LibraryPage() {
               file={openFile}
               onClose={() => setOpenId(null)}
               onDelete={() => requestDelete(openFile)}
-              onShare={() => shareFile(openFile)}
+              onRename={(name) => saveDetails(openFile, { name })}
               onToggleFavorite={() => toggleFavorite(openFile)}
               onInfo={() => setInfoOpen(o => !o)}
               onFullscreen={() => {
@@ -826,7 +827,7 @@ export function LibraryPage() {
             file={openFile}
             onClose={() => setOpenId(null)}
             onDelete={() => requestDelete(openFile)}
-            onShare={() => shareFile(openFile)}
+            onRename={(name) => saveDetails(openFile, { name })}
             onToggleFavorite={() => toggleFavorite(openFile)}
             onInfo={() => setInfoOpen(o => !o)}
             onFullscreen={() => {

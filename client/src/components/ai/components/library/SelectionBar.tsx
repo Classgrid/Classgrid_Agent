@@ -46,7 +46,7 @@ export async function runLimited<T>(items: T[], fn: (x: T) => Promise<boolean>, 
 const J = { 'Content-Type': 'application/json' };
 
 /** "Add to album": lists the albums when opened (GET /albums) and adds the files with POST /albums/:id/files. */
-export function AddToAlbumButton({ endpointPrefix, fileIds, onDone }: { endpointPrefix: string; fileIds: string[]; onDone?: () => void }) {
+export function AddToAlbumButton({ endpointPrefix, fileIds, onDone, trigger }: { endpointPrefix: string; fileIds: string[]; onDone?: () => void; trigger?: React.ReactElement }) {
   const base = `${endpointPrefix}/api/ai/library/albums`;
   const [albums, setAlbums] = useState<Album[] | null>(null);
   const load = async () => {
@@ -64,16 +64,16 @@ export function AddToAlbumButton({ endpointPrefix, fileIds, onDone }: { endpoint
     const n = fileIds.length;
     const res = await fetchWithRescue(`${base}/${a._id}/files`, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ file_ids: fileIds }) }).catch(() => null);
     if (!res || !res.ok) { toast.error('Could not add to the album'); return; }
-    toast.success(`Added ${n} file${n === 1 ? '' : 's'} to ${a.name}`);
+    toast.success(n === 1 ? `Added to ${a.name}` : `Added ${n} files to ${a.name}`);
     onDone?.();
   };
   return (
     <DropdownMenu onOpenChange={(o: boolean) => { if (o) load(); }}>
       <DropdownMenuTrigger asChild>
-        <button type="button" className={selBtn} title="Add to album"><FolderPlus className="size-4" />Add to album</button>
+        {trigger ?? <button type="button" className={selBtn} title="Add to album"><FolderPlus className="size-4" />Add to album</button>}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" sideOffset={6} className={`max-h-[320px] w-[240px] overflow-y-auto ${menuCard}`}>
-        <div className={menuLabel}>Add to album</div>
+        <div className={menuLabel}>{fileIds.length > 1 ? `Add ${fileIds.length} files to` : 'Add to album'}</div>
         {albums === null ? (
           <div className="px-2.5 py-2 text-[13px] text-muted-foreground">Loading...</div>
         ) : !albums.length ? (
