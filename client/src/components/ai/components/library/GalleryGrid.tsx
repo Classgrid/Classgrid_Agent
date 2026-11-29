@@ -370,8 +370,10 @@ function buildRows(groups: MonthGroup[], layout: GridPrefs, width: number): { ro
   };
   for (const g of groups) {
     months.push({ key: g.key, year: g.year, top: y });
-    // Date: Inline puts the month's name above its tiles (Dynamic shows it only in the floating date pill)
-    if (layout.date === 'inline') {
+    // Date: Inline puts the month's name above its tiles. Dynamic shows the first month in the date box at the top and
+    // puts each later month's name above its tiles too, so the empty end of a month's last row reads as the month's end
+    // (owner, 2026-11-30: "explain this gap", then "fix it")
+    if (layout.date === 'inline' || months.length > 1) {
       rows.push({ top: y, h: HEADER_H, cells: [], month: g.key, date: g.files[0]?.created_at || '', header: g.label });
       y += HEADER_H;
     }
