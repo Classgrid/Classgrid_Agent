@@ -196,7 +196,7 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
         animate={{ opacity: 1 }}
         exit={{ opacity: 0 }}
         transition={{ duration: 0.15 }}
-        className="fixed inset-0 z-[10050] flex flex-col bg-white/95 dark:bg-black backdrop-blur-md"
+        className="fixed inset-0 z-[10050] flex flex-col bg-background text-foreground backdrop-blur-md"
         onClick={onClose}
       >
         {/* ── Header bar (a custom top bar replaces it) ── */}
@@ -355,7 +355,7 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
 
           {/* Video viewer */}
           {isVideo(mime) && srcUrl && (
-            <div className="w-full max-w-4xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 overflow-hidden bg-black flex items-center justify-center shadow-xl">
+            <div className="w-full max-w-4xl h-[80vh] rounded-xl border border-border overflow-hidden bg-card flex items-center justify-center shadow-xl">
               <CustomVideoPlayer url={srcUrl} title={file.name} />
             </div>
           )}

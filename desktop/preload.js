@@ -23,6 +23,8 @@ contextBridge.exposeInMainWorld("classgridDesktop", {
   fileInfo: (file) => ipcRenderer.invoke("cg:fileInfo", file),
   openPath: (file) => ipcRenderer.invoke("cg:openPath", file),
   showInFolder: (file) => ipcRenderer.invoke("cg:showInFolder", file),
+  // Library: save a Library file to Downloads\Classgrid Library, then open / open with / show it ({ url, name, size, action })
+  libraryFile: (req) => ipcRenderer.invoke("cg:libraryFile", req),
   openRecordings: () => ipcRenderer.invoke("cg:openRecordings"),
   pickFolder: () => ipcRenderer.invoke("cg:pickFolder"),
   // A code or text file: { file, folder }, { error } for a picture, video, sound or archive, or null when cancelled

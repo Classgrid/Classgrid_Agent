@@ -49,7 +49,10 @@ const aiLibraryFileSchema = new mongoose.Schema({
   // Photos-style Library: starred files, and the image's pixel size (saved at upload; older files have none)
   is_favorite: { type: Boolean, default: false },
   width: { type: Number, default: null },
-  height: { type: Number, default: null }
+  height: { type: Number, default: null },
+  // Info panel: the file's description and tags (set by the user)
+  description: { type: String, default: '', maxlength: 2000 },
+  tags: { type: [String], default: [] }
 });
 
 export default mongoose.model('AiLibraryFile', aiLibraryFileSchema);

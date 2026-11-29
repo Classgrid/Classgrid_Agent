@@ -13,7 +13,7 @@
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Search, File as FileIcon, X, MessageSquare, Download } from 'lucide-react';
+import { Search, File as FileIcon, X, MessageSquare, Download, Trash2, Star, StarOff } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { DangerConfirmDialog } from '@/components/marketing_ui/danger-confirm-dialog';
 import { Skeleton } from '@/components/marketing_ui/skeleton';
@@ -25,11 +25,15 @@ import FilePreviewModal from './FilePreviewModal';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { toast } from 'sonner';
 import { createPortal } from 'react-dom';
+import { AnimatePresence, motion } from 'framer-motion';
+import gsap from 'gsap';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { EMPTY_FILTER } from './library/types';
-import type { LibraryFile, LayoutMode, LibraryView, FilterState } from './library/types';
+import type { LibraryFile, GridPrefs, LibraryView, FilterState } from './library/types';
+import { DEFAULT_GRID } from './library/types';
 import LibraryRail from './library/LibraryRail';
-import GalleryGrid, { groupByMonth } from './library/GalleryGrid';
+import GalleryGrid, { groupByMonth, type GridLayoutInfo } from './library/GalleryGrid';
+import MonthPicker from './library/MonthPicker';
 import FloatingToolbar from './library/FloatingToolbar';
 import YearScrubber from './library/YearScrubber';
 import FilterPanel from './library/FilterPanel';
@@ -37,8 +41,12 @@ import { applyFilters, activeFilterCount } from './library/filters';
 import TileActions from './library/TileActions';
 import AlbumsPage from './library/AlbumsPage';
 import SourcesPage from './library/SourcesPage';
+import InfoPanel from './library/InfoPanel';
+import { downloadLibraryFile, SOURCES_TITLE } from './library/fileActions';
 import ViewerTopBar from './library/ViewerTopBar';
+import CreateUploadMenu from './library/CreateUploadMenu';
 import LibraryTrash from './library/LibraryTrash';
+import SelectionBar, { SelectionButton, AddToAlbumButton, runLimited } from './library/SelectionBar';
 
 interface Quota {
   used_bytes: number;
@@ -52,7 +60,10 @@ interface Quota {
 const isGenerated = (f: LibraryFile) => f.source === 'generated';
 const pctOf = (q: Quota) => (q.unlimited || !q.max_bytes ? 0 : Math.min(100, (q.used_bytes / q.max_bytes) * 100));
 const CACHE_KEY = 'library:newest:all';
-const LAYOUT_KEY = 'library:layout';
+const LAYOUT_KEY = 'library:grid';
+// (no custom font: the Library uses the platform's own fonts from global.css, like Settings)
+// (the desktop app draws its own 40px title bar above #root: a full-window overlay starts below it)
+const DESKTOP_APP = import.meta.env.VITE_DESKTOP === '1';
 
 const formatBytes = (bytes: number, decimals = 2) => {
   if (!+bytes) return '0 Bytes';
@@ -63,7 +74,7 @@ const formatBytes = (bytes: number, decimals = 2) => {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 };
 
-const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: 'Sources', trash: 'Recycle bin' };
+const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: SOURCES_TITLE, trash: 'Recycle bin' };
 
 export function LibraryPage() {
   const [files, setFiles] = useState<LibraryFile[]>(() => readPageCache<{ files: LibraryFile[] }>(CACHE_KEY)?.files || []);
@@ -77,9 +88,12 @@ export function LibraryPage() {
     return q === 'uploaded' || q === 'generated' ? { ...EMPTY_FILTER, sources: [q] } : EMPTY_FILTER;
   });
   const [filterOpen, setFilterOpen] = useState(false);
-  const [layout, setLayoutState] = useState<LayoutMode>(() => {
-    try { const v = localStorage.getItem(LAYOUT_KEY); if (v === 'river' || v === 'square' || v === 'roomy' || v === 'compact') return v; } catch { /* ignore */ }
-    return 'river';
+  const [layout, setLayoutState] = useState<GridPrefs>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(LAYOUT_KEY) || 'null');
+      if (v && typeof v === 'object') return { ...DEFAULT_GRID, ...v };
+    } catch { /* ignore */ }
+    return DEFAULT_GRID;
   });
   const [isLoading, setIsLoading] = useState(() => !readPageCache(CACHE_KEY));
   const [isUploading, setIsUploading] = useState(false);
@@ -90,11 +104,21 @@ export function LibraryPage() {
   const [infoOpen, setInfoOpen] = useState(false);
   const [dims, setDims] = useState<Record<string, { w: number; h: number }>>({});
   const [scrolled, setScrolled] = useState(false);
-  const [activeYear, setActiveYear] = useState<number | null>(null);
   const [activeKey, setActiveKey] = useState<string | null>(null);
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const gridWrapRef = useRef<HTMLDivElement>(null);
+  const [gridInfo, setGridInfo] = useState<GridLayoutInfo>({ total: 0, months: [], rows: [] });
+  const [progress, setProgress] = useState(0);
+  const [activeDate, setActiveDate] = useState<string>('');
   const folderInputRef = useRef<HTMLInputElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
+  // Multi-select (Photos style): the selected ids, the last clicked tile (Shift+click range), the batch delete dialog
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const selAnchor = useRef<string | null>(null);
+  const [batchConfirm, setBatchConfirm] = useState(false);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const clearSelection = useCallback(() => { selAnchor.current = null; setSelected(s => (s.size ? new Set() : s)); }, []);
 
   const navigate = useNavigate();
   const location = useLocation();
@@ -116,13 +140,14 @@ export function LibraryPage() {
     ? (import.meta.env.VITE_API_URL || 'https://api.classgrid.in')
     : '';
 
-  const setLayout = (l: LayoutMode) => {
+  const setLayout = (l: GridPrefs) => {
     setLayoutState(l);
-    try { localStorage.setItem(LAYOUT_KEY, l); } catch { /* ignore */ }
+    try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(l)); } catch { /* ignore */ }
   };
 
   const changeView = (v: LibraryView) => {
     setOpenId(null);
+    clearSelection();
     if (v === 'trash') { navigate(`${baseAgentPath}/library/trash`); return; }
     if (onTrashRoute) navigate(`${baseAgentPath}/library`);
     setViewState(v);
@@ -273,14 +298,41 @@ export function LibraryPage() {
     }
   };
 
+  // Info panel: save a file's description and/or tags (optimistic, rolled back on failure)
+  const saveDetails = async (f: LibraryFile, body: { description?: string; tags?: string[] }) => {
+    const before = { description: f.description, tags: f.tags };
+    setFiles(l => l.map(x => (x._id === f._id ? { ...x, ...body } : x)));
+    try {
+      const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/${f._id}`, {
+        method: 'PATCH', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+      });
+      if (!res.ok) throw new Error('fail');
+    } catch {
+      setFiles(l => l.map(x => (x._id === f._id ? { ...x, ...before } : x)));
+      toast.error('Could not save the changes.');
+    }
+  };
+
   const shareFile = async (f: LibraryFile) => {
     try { await navigator.clipboard.writeText(f.cdn_url); toast.success('Link copied'); }
     catch { toast.error('Could not copy the link.'); }
   };
 
+  // Sizes measured as thumbnails load are collected and applied at most every 800ms: one re-render for many
+  // images instead of one per image (that was a big part of the lag)
+  const pendingDims = useRef<Record<string, { w: number; h: number }>>({});
+  const dimsTimer = useRef<number | null>(null);
   const onMeasure = useCallback((id: string, w: number, h: number) => {
-    setDims(d => (d[id] ? d : { ...d, [id]: { w, h } }));
+    pendingDims.current[id] = { w, h };
+    if (dimsTimer.current) return;
+    dimsTimer.current = window.setTimeout(() => {
+      dimsTimer.current = null;
+      const add = pendingDims.current;
+      pendingDims.current = {};
+      setDims(d => ({ ...d, ...add }));
+    }, 800);
   }, []);
+  useEffect(() => () => { if (dimsTimer.current) window.clearTimeout(dimsTimer.current); }, []);
 
   // files with measured sizes merged in (older files have no width/height from the server)
   const withDims = useMemo(() => files.map(f => { const d = dims[f._id]; return !f.width && d ? { ...f, width: d.w, height: d.h } : f; }), [files, dims]);
@@ -297,31 +349,58 @@ export function LibraryPage() {
   const activeMonth = useMemo(() => {
     const g = groups.find(x => x.key === activeKey) || groups[0];
     if (!g) return '';
-    const d = new Date(g.year, Number(g.key.slice(5)) - 1, 1);
-    // Scrolled: the full date of that month (like the Photos app); at the top: just the month
-    return scrolled
-      ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-      : d.toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
-  }, [groups, activeKey, scrolled]);
-  const years = useMemo(() => Array.from(new Set(groups.map(g => g.year))), [groups]);
+    // Scrolled: the date of the first row on screen (like the Photos app, "Nov 24, 2026"); at the top: the month
+    if (scrolled && activeDate) return new Date(activeDate).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+    return new Date(g.year, Number(g.key.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+  }, [groups, activeKey, scrolled, activeDate]);
+  const monthKeys = useMemo(() => groups.map(g => g.key), [groups]);
 
+  // Timeline marks: where each month starts, as a share (0..1) of the whole scroll
+  const scrollMarks = useMemo(() => {
+    const el = scrollEl;
+    const gridTop = gridWrapRef.current?.offsetTop ?? 72;
+    const max = el ? Math.max(1, el.scrollHeight - el.clientHeight) : Math.max(1, gridInfo.total);
+    return gridInfo.months.map(m => ({
+      key: m.key,
+      year: m.year,
+      label: new Date(m.year, Number(m.key.slice(5)) - 1, 1).toLocaleDateString(undefined, { month: 'short', year: 'numeric' }),
+      frac: Math.min(1, Math.max(0, (m.top + gridTop - 72) / max)),
+    }));
+  }, [gridInfo, scrollEl]);
+
+  const scrollRaf = useRef(0);
   const onScroll = () => {
+    if (scrollRaf.current) return;
+    scrollRaf.current = requestAnimationFrame(() => {
+      scrollRaf.current = 0;
+      const el = scrollRef.current;
+      if (!el) return;
+      setScrolled(el.scrollTop > 56);
+      setProgress(el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight));
+      const y = el.scrollTop - (gridWrapRef.current?.offsetTop ?? 72) + 90;
+      let k: string | null = gridInfo.months[0]?.key ?? null;
+      for (const m of gridInfo.months) { if (m.top <= y) k = m.key; else break; }
+      setActiveKey(k);
+      let lo = 0, hi = gridInfo.rows.length - 1, d = gridInfo.rows[0]?.date || '';
+      while (lo <= hi) { const mid = (lo + hi) >> 1; const r = gridInfo.rows[mid]!; if (r.top <= y) { d = r.date; lo = mid + 1; } else hi = mid - 1; }
+      setActiveDate(d);
+    });
+  };
+  const scrollToY = (target: number, smooth = true) => {
     const el = scrollRef.current;
     if (!el) return;
-    setScrolled(el.scrollTop > 56);
-    const top = el.getBoundingClientRect().top + 80;
-    let y: number | null = null;
-    let k: string | null = null;
-    el.querySelectorAll<HTMLElement>('section[data-year]').forEach(s => {
-      if (s.getBoundingClientRect().top <= top) { y = Number(s.dataset.year); k = s.id.replace('lib-month-', ''); }
-    });
-    setActiveYear(y ?? years[0] ?? null);
-    setActiveKey(k);
+    if (smooth) gsap.to(el, { scrollTop: Math.max(0, target), duration: 0.6, ease: 'power3.out', overwrite: true });
+    else { gsap.killTweensOf(el); el.scrollTop = Math.max(0, target); }
   };
-  const jumpYear = (year: number) => {
-    const g = groups.find(x => x.year === year);
-    if (!g) return;
-    document.getElementById(`lib-month-${g.key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const jumpMonth = (key: string) => {
+    const m = gridInfo.months.find(x => x.key === key);
+    if (!m) return;
+    scrollToY(m.top + (gridWrapRef.current?.offsetTop ?? 72) - 72);
+  };
+  const seek = (frac: number) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    scrollToY(frac * (el.scrollHeight - el.clientHeight), false);
   };
 
   const deleteIsGenerated = !!deleteId && !!files.find(f => f._id === deleteId && isGenerated(f));
@@ -335,6 +414,13 @@ export function LibraryPage() {
     const n = viewerImages[openIdx + d];
     if (n) setOpenId(n._id);
   }, [openIdx, viewerImages]);
+  // (the preview modal shows every kind of file, so its arrows walk the whole list, not only the images)
+  const openAllIdx = openFile ? shownFiles.findIndex(f => f._id === openFile._id) : -1;
+  const goRelAll = useCallback((d: number) => {
+    if (openAllIdx < 0) return;
+    const n = shownFiles[openAllIdx + d];
+    if (n) setOpenId(n._id);
+  }, [openAllIdx, shownFiles]);
   useEffect(() => {
     if (!openFile || openFile.file_type !== 'image') return;
     const key = (e: KeyboardEvent) => {
@@ -346,6 +432,130 @@ export function LibraryPage() {
     return () => window.removeEventListener('keydown', key);
   }, [openFile, goRel]);
   useEffect(() => { setInfoOpen(false); }, [openId]);
+
+  // ---- Multi-select ----
+  // (grid order: newest month first, the same order the tiles are drawn in, for Shift+click ranges)
+  const orderedIds = useMemo(() => groups.flatMap(g => g.files.map(f => f._id)), [groups]);
+  const toggleSelect = useCallback((f: LibraryFile, e: React.MouseEvent | React.KeyboardEvent) => {
+    const anchor = selAnchor.current;
+    setSelected(prev => {
+      const next = new Set(prev);
+      if (e.shiftKey && anchor && anchor !== f._id) {
+        const a = orderedIds.indexOf(anchor);
+        const b = orderedIds.indexOf(f._id);
+        if (a >= 0 && b >= 0) {
+          for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(orderedIds[i]!);
+          return next;
+        }
+      }
+      if (next.has(f._id)) next.delete(f._id); else next.add(f._id);
+      return next;
+    });
+    selAnchor.current = f._id;
+  }, [orderedIds]);
+  // files that leave the list (search, filters, deleted) leave the selection too
+  useEffect(() => {
+    setSelected(prev => {
+      if (!prev.size) return prev;
+      const shown = new Set(shownFiles.map(f => f._id));
+      let changed = false;
+      const next = new Set<string>();
+      prev.forEach(id => { if (shown.has(id)) next.add(id); else changed = true; });
+      return changed ? next : prev;
+    });
+  }, [shownFiles]);
+  const selectedFiles = useMemo(() => shownFiles.filter(f => selected.has(f._id)), [shownFiles, selected]);
+  const selecting = selected.size > 0;
+  const showGridView = view === 'gallery' || view === 'favorites';
+  // Ctrl+A selects every file shown, Esc clears (not while typing, the viewer is open or a dialog is up)
+  useEffect(() => {
+    if (!showGridView || openId || batchConfirm || deleteId) return;
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (e.key === 'Escape' && selecting) { e.preventDefault(); clearSelection(); }
+      else if ((e.ctrlKey || e.metaKey) && (e.key === 'a' || e.key === 'A') && orderedIds.length) {
+        e.preventDefault();
+        setSelected(new Set(orderedIds));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showGridView, openId, batchConfirm, deleteId, selecting, orderedIds, clearSelection]);
+
+  // Delete the selection: the same server call as one file (AI-generated -> Recycle bin, uploaded -> gone for good),
+  // 4 at a time, one toast. Uploaded files in the selection ask once first (the batch dialog).
+  const requestBatchDelete = () => {
+    if (!selectedFiles.length) return;
+    // always ask first (owner, 2026-11-29: the selection was deleted with no card)
+    setBatchConfirm(true);
+  };
+  const runBatchDelete = async () => {
+    const list = selectedFiles;
+    if (!list.length) return;
+    const ids = new Set(list.map(f => f._id));
+    setBatchBusy(true);
+    setBatchConfirm(false);
+    setFiles(l => l.filter(f => !ids.has(f._id)));
+    clearSelection();
+    let lastQuota = null as Quota | null;
+    const failed = await runLimited(list, async (f) => {
+      const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/${f._id}`, { method: 'DELETE', credentials: 'include' });
+      if (!res.ok) return false;
+      const data = await res.json().catch(() => null);
+      if (data?.quota) lastQuota = data.quota;
+      return true;
+    });
+    setBatchBusy(false);
+    if (lastQuota) { const q = lastQuota; setQuota({ ...q, percentage: pctOf(q) }); }
+    if (failed.length) setFiles(l => [...l, ...failed.filter(f => !l.some(x => x._id === f._id))]);
+    const done = list.filter(f => !failed.includes(f));
+    const trashed = done.filter(isGenerated);
+    const n = done.length;
+    if (failed.length) toast.error(`Deleted ${n} of ${list.length} files. ${failed.length} could not be deleted.`);
+    else if (trashed.length === n) {
+      toast.success(`Moved ${n} file${n === 1 ? '' : 's'} to the Recycle bin`, {
+        description: 'They stay there for 30 days.',
+        action: { label: 'Undo', onClick: async () => {
+          const back = await runLimited(trashed, async (f) => (await fetchWithRescue(`${endpointPrefix}/api/ai/library/${f._id}/restore`, { method: 'POST', credentials: 'include' })).ok);
+          if (back.length) toast.error(`${back.length} file${back.length === 1 ? '' : 's'} could not be restored.`);
+          else toast.success('Restored to your Library');
+          fetchLibrary();
+        } },
+      });
+    } else {
+      toast.success(`Deleted ${n} file${n === 1 ? '' : 's'}`, trashed.length ? { description: `${trashed.length} AI-generated file${trashed.length === 1 ? '' : 's'} went to the Recycle bin.` } : undefined);
+    }
+  };
+
+  // Favorites for the selection: only the files that need the change are sent (so a toggle-only server still ends right)
+  const batchFavorite = async (on: boolean) => {
+    const list = selectedFiles.filter(f => !!f.is_favorite !== on);
+    if (!list.length) { toast.success(on ? 'Already in Favorites' : 'Not in Favorites'); return; }
+    const ids = new Set(list.map(f => f._id));
+    const patch = (set: Set<string>, v: boolean) => setFiles(l => l.map(x => (set.has(x._id) ? { ...x, is_favorite: v } : x)));
+    patch(ids, on);
+    if (!on && view === 'favorites') clearSelection();
+    const failed = await runLimited(list, async (f) => {
+      const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/${f._id}/favorite`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ is_favorite: on }),
+      });
+      return res.ok;
+    });
+    if (failed.length) patch(new Set(failed.map(f => f._id)), !on);
+    const n = list.length - failed.length;
+    if (failed.length) toast.error(`Updated ${n} of ${list.length} files. ${failed.length} could not be updated.`);
+    else toast.success(on ? `Added ${n} file${n === 1 ? '' : 's'} to Favorites` : `Removed ${n} file${n === 1 ? '' : 's'} from Favorites`);
+  };
+
+  // Download the selection one by one (the same link download as the viewer's Download, a short pause between)
+  const batchDownload = async () => {
+    const list = selectedFiles;
+    let ok = 0;
+    for (const f of list) { if (await downloadLibraryFile(f, endpointPrefix, { quiet: true })) ok++; }
+    if (ok === list.length) toast.success(DESKTOP_APP ? `Saved ${ok} file${ok === 1 ? '' : 's'} to Downloads` : `Downloaded ${ok} file${ok === 1 ? '' : 's'}`);
+    else toast.error(`Downloaded ${ok} of ${list.length} files.`);
+  };
 
   const requestDelete = (f: LibraryFile) => { setDeleteId(f._id); };
 
@@ -383,18 +593,39 @@ export function LibraryPage() {
       <LibraryRail view={view} onChange={changeView} quota={quota} formatBytes={formatBytes} />
 
       <div className="relative flex-1 min-w-0 h-full">
-        <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-y-auto pl-2 pr-[60px]">
-          {/* Title row: big title on the left, search and the floating toolbar on the right (sticky, compact when scrolled) */}
-          <div className="sticky top-0 z-30 flex h-[72px] items-center justify-between gap-3 pb-3 pt-3 pointer-events-none">
+        {/* (no native scrollbar: the year scrubber on the right is the scroll indicator; the filter panel is docked,
+            so the tiles reflow into the room left of it instead of being covered) */}
+        <div
+          ref={(el) => { scrollRef.current = el; setScrollEl(el); }}
+          onScroll={onScroll}
+          className={`h-full overflow-y-auto pl-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden transition-[padding] duration-300 ${filterOpen && showGrid ? 'pr-[384px]' : 'pr-[84px]'}`}
+        >
+          {/* Title row: big title on the left, search and the floating toolbar on the right (sticky, compact when scrolled).
+              This PC (sources) draws its own title row and breadcrumb, so this one is hidden there. */}
+          <div style={view === 'sources' ? { display: 'none' } : undefined} className="sticky top-0 z-30 flex h-[72px] items-center justify-between gap-3 pb-3 pt-4 pointer-events-none">
+            {showGrid && selecting ? (
+              <SelectionBar count={selected.size} onClear={clearSelection}>
+                <SelectionButton icon={Trash2} label="Delete" onClick={requestBatchDelete} disabled={batchBusy} />
+                {view === 'favorites' ? (
+                  <SelectionButton icon={StarOff} label="Remove from favorites" onClick={() => batchFavorite(false)} />
+                ) : (
+                  <SelectionButton icon={Star} label="Add to favorites" onClick={() => batchFavorite(true)} />
+                )}
+                <AddToAlbumButton endpointPrefix={endpointPrefix} fileIds={selectedFiles.map(f => f._id)} />
+                <SelectionButton icon={Download} label="Download" onClick={batchDownload} />
+              </SelectionBar>
+            ) : (<>
             <div className="pointer-events-none flex min-w-0 items-center gap-3">
-              <h1 className={`truncate text-[40px] font-bold leading-[48px] tracking-tight transition-opacity ${scrolled ? 'hidden' : ''}`}>
+              <h1 style={scrolled ? { display: 'none' } : undefined} className="truncate text-[26px] font-semibold text-foreground">
                 {VIEW_TITLES[view]}
               </h1>
               {showGrid && activeMonth && (
-                <span className="pointer-events-auto flex h-[37px] shrink-0 items-center rounded-full bg-accent px-4 text-[17px] font-semibold leading-none">{activeMonth}</span>
+                <motion.div layout transition={{ type: 'spring', stiffness: 500, damping: 40 }} className="pointer-events-auto">
+                  <MonthPicker label={activeMonth} months={monthKeys} active={activeKey ?? monthKeys[0] ?? null} onPick={jumpMonth} floating={scrolled} />
+                </motion.div>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2 [&>*]:shrink-0">
               {showGrid && (
                 <div className="pointer-events-auto relative">
                   <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
@@ -410,29 +641,40 @@ export function LibraryPage() {
                   )}
                 </div>
               )}
-              <FloatingToolbar
-                compact={scrolled}
-                showFilter={showGrid}
-                filterCount={fCount}
-                onFilter={() => setFilterOpen(o => !o)}
-                layout={layout}
-                onLayout={setLayout}
-                onUploadFiles={openFilePicker}
-                onUploadFolder={() => folderInputRef.current?.click()}
-                onNewAlbum={newAlbum}
-              />
+              {/* (Filter and Layout belong to the grid: Albums and Sources keep only Create or upload) */}
+              {showGrid ? (
+                <FloatingToolbar
+                  compact={scrolled}
+                  showFilter
+                  filterCount={fCount}
+                  onFilter={() => setFilterOpen(o => !o)}
+                  layout={layout}
+                  onLayout={setLayout}
+                  onUploadFiles={openFilePicker}
+                  onUploadFolder={() => folderInputRef.current?.click()}
+                  onNewAlbum={newAlbum}
+                />
+              ) : view === 'albums' ? null : (
+                <CreateUploadMenu
+                  compact={scrolled}
+                  onUploadFiles={openFilePicker}
+                  onUploadFolder={() => folderInputRef.current?.click()}
+                  onNewAlbum={newAlbum}
+                />
+              )}
             </div>
+            </>)}
           </div>
 
           {isUploading && (
-            <div className="mb-4 flex items-center gap-3 rounded-xl border border-border/50 bg-accent/50 p-3">
+            <div className="mb-4 flex items-center gap-3 rounded-xl border border-border bg-card p-3">
               <Spinner className="size-5 text-muted-foreground" />
               <div className="flex-1">
                 <div className="mb-1 flex items-center justify-between">
                   <span className="text-xs font-medium">Uploading...</span>
                   <span className="text-xs">{uploadProgress}%</span>
                 </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-accent">
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/[0.07] dark:bg-white/[0.1]">
                   <div className="h-full bg-foreground transition-all duration-300" style={{ width: `${uploadProgress}%` }} />
                 </div>
               </div>
@@ -446,7 +688,7 @@ export function LibraryPage() {
               </div>
             ) : shownFiles.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
-                <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-accent"><FileIcon className="h-8 w-8 text-muted-foreground" /></div>
+                <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted"><FileIcon className="h-8 w-8 text-muted-foreground" /></div>
                 <h3 className="mb-2 text-lg font-medium">{view === 'favorites' ? 'No favorites yet' : 'No files found'}</h3>
                 <p className="max-w-sm text-sm text-muted-foreground">
                   {search || fCount
@@ -457,11 +699,16 @@ export function LibraryPage() {
                 </p>
               </div>
             ) : (
+              <div ref={gridWrapRef}>
               <GalleryGrid
                 files={shownFiles}
                 layout={layout}
+                scrollEl={scrollEl}
+                onLayoutInfo={setGridInfo}
                 onOpen={f => setOpenId(f._id)}
                 onMeasure={onMeasure}
+                selectedIds={selected}
+                onToggleSelect={toggleSelect}
                 renderActions={f => (
                   <TileActions
                     file={f}
@@ -472,6 +719,7 @@ export function LibraryPage() {
                   />
                 )}
               />
+              </div>
             )
           )}
 
@@ -482,11 +730,12 @@ export function LibraryPage() {
             <SourcesPage
               files={withDims}
               onOpenSource={s => { setFilter({ ...EMPTY_FILTER, sources: [s] }); changeView('gallery'); }}
+              onOpenFile={f => setOpenId(f._id)}
             />
           )}
         </div>
 
-        {showGrid && !isLoading && shownFiles.length > 0 && <YearScrubber years={years} active={activeYear ?? years[0] ?? null} onJump={jumpYear} />}
+        {showGrid && !isLoading && shownFiles.length > 0 && <YearScrubber marks={scrollMarks} progress={progress} onSeek={seek} />}
         <FilterPanel open={filterOpen} onClose={() => setFilterOpen(false)} value={filter} onChange={setFilter} />
       </div>
 
@@ -511,18 +760,69 @@ export function LibraryPage() {
         onConfirm={() => { if (deleteId) { if (openId === deleteId) setOpenId(null); handleDelete(deleteId); } }}
       />
 
-      {/* File previews: other files in the modal, images in the Photos-style viewer */}
+      {/* Batch delete: asked once when the selection has files you uploaded (those are deleted for good) */}
+      <DangerConfirmDialog
+        open={batchConfirm}
+        onOpenChange={(open) => { if (!open && !batchBusy) setBatchConfirm(false); }}
+        title={`Delete ${selectedFiles.length} file${selectedFiles.length === 1 ? '' : 's'}?`}
+        description={(() => {
+          const up = selectedFiles.filter(f => !isGenerated(f)).length;
+          const gen = selectedFiles.length - up;
+          if (!up) return `${gen} AI-generated file${gen === 1 ? '' : 's'} will go to the Recycle bin. You can restore ${gen === 1 ? 'it' : 'them'} for 30 days.`;
+          return `${up} file${up === 1 ? '' : 's'} you uploaded will be deleted for good.${gen ? ` ${gen} AI-generated file${gen === 1 ? '' : 's'} will go to the Recycle bin for 30 days.` : ''}`;
+        })()}
+        warningMessage={selectedFiles.some(f => !isGenerated(f)) ? "Files you uploaded are permanently removed from your library and storage quota. This can't be undone." : undefined}
+        actionLabel="Delete"
+        isLoading={batchBusy}
+        onConfirm={runBatchDelete}
+      />
+
+      {/* File previews: other files in the modal (with the same top bar and arrows), images in the Photos-style viewer */}
       {openFile && openFile.file_type !== 'image' && (
         <FilePreviewModal
           file={{ name: openFile.original_name, src: openFile.cdn_url, mimeType: openFile.mime_type }}
           onClose={() => setOpenId(null)}
           onDelete={() => { setDeleteId(openFile._id); setOpenId(null); }}
+          topBar={
+            <ViewerTopBar
+              endpointPrefix={endpointPrefix}
+              file={openFile}
+              onClose={() => setOpenId(null)}
+              onDelete={() => requestDelete(openFile)}
+              onShare={() => shareFile(openFile)}
+              onToggleFavorite={() => toggleFavorite(openFile)}
+              onInfo={() => setInfoOpen(o => !o)}
+              onFullscreen={() => {
+                if (document.fullscreenElement) document.exitFullscreen();
+                else viewerRef.current?.requestFullscreen?.().catch(() => {});
+              }}
+            />
+          }
+          onPrev={openAllIdx > 0 ? () => goRelAll(-1) : undefined}
+          onNext={openAllIdx >= 0 && openAllIdx < shownFiles.length - 1 ? () => goRelAll(1) : undefined}
         />
       )}
 
-      {openFile && openFile.file_type === 'image' && createPortal(
-        <div ref={viewerRef} className="fixed inset-0 z-[100] flex flex-col bg-background text-foreground">
+      {/* Videos, PDFs and other files: the same info panel, docked on the right above the preview */}
+      {openFile && openFile.file_type !== 'image' && infoOpen && createPortal(
+        <InfoPanel file={openFile} formatBytes={formatBytes} onSave={(b) => saveDetails(openFile, b)} onClose={() => setInfoOpen(false)} className={`fixed bottom-4 right-4 z-[10060] ${DESKTOP_APP ? 'top-[100px]' : 'top-[60px]'}`} />,
+        document.body
+      )}
+
+      {createPortal(
+        <AnimatePresence>
+        {openFile && openFile.file_type === 'image' && (
+        <motion.div
+          key="lib-viewer"
+          ref={viewerRef}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className={`fixed inset-x-0 bottom-0 z-[100] flex flex-col bg-background text-foreground ${DESKTOP_APP ? 'top-10' : 'top-0'}`}
+        >
           <ViewerTopBar
+              endpointPrefix={endpointPrefix}
             file={openFile}
             onClose={() => setOpenId(null)}
             onDelete={() => requestDelete(openFile)}
@@ -534,35 +834,38 @@ export function LibraryPage() {
               else viewerRef.current?.requestFullscreen?.().catch(() => {});
             }}
           />
-          <div className="relative flex min-h-0 flex-1 items-center justify-center">
-            <img src={openFile.cdn_url} alt={openFile.original_name} className="max-h-full max-w-full object-contain" draggable={false} />
+          <div className="flex min-h-0 flex-1">
+          <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.img
+                key={openFile._id}
+                src={openFile.cdn_url}
+                alt={openFile.original_name}
+                initial={{ opacity: 0, scale: 0.97 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.97 }}
+                transition={{ duration: 0.2, ease: 'easeOut' }}
+                className="max-h-full max-w-full object-contain"
+                draggable={false}
+              />
+            </AnimatePresence>
             {openIdx > 0 && (
-              <button type="button" aria-label="Previous" onClick={() => goRel(-1)} className="absolute left-4 top-1/2 flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-background/80 shadow hover:bg-accent cursor-pointer"><ChevronLeft className="h-6 w-6" /></button>
+              <button type="button" aria-label="Previous" onClick={() => goRel(-1)} className="absolute left-10 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronLeft className="h-6 w-6" /></button>
             )}
             {openIdx >= 0 && openIdx < viewerImages.length - 1 && (
-              <button type="button" aria-label="Next" onClick={() => goRel(1)} className="absolute right-4 top-1/2 flex h-12 w-12 -translate-y-1/2 items-center justify-center rounded-full bg-background/80 shadow hover:bg-accent cursor-pointer"><ChevronRight className="h-6 w-6" /></button>
+              <button type="button" aria-label="Next" onClick={() => goRel(1)} className="absolute right-10 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronRight className="h-6 w-6" /></button>
             )}
-            <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border/60 bg-background/95 p-1 shadow">
-              <button type="button" onClick={() => handleAskAI(openFile.cdn_url, openFile.original_name)} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent cursor-pointer"><MessageSquare className="h-4 w-4" />Ask Agent</button>
-              <button type="button" onClick={() => window.open(openFile.cdn_url, '_blank')} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-accent cursor-pointer"><Download className="h-4 w-4" />Download</button>
+            <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-md backdrop-blur-md [&_button]:hover:bg-accent">
+              <button type="button" onClick={() => handleAskAI(openFile.cdn_url, openFile.original_name)} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-white/10 cursor-pointer"><MessageSquare className="h-4 w-4" />Ask Agent</button>
+              <button type="button" onClick={() => downloadLibraryFile(openFile, endpointPrefix)} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-white/10 cursor-pointer"><Download className="h-4 w-4" />Download</button>
             </div>
-            {infoOpen && (
-              <div className="absolute right-4 top-4 w-72 rounded-xl border border-border/60 bg-background p-4 shadow-lg">
-                <div className="mb-3 flex items-center justify-between">
-                  <span className="text-sm font-semibold">Info</span>
-                  <button type="button" aria-label="Close info" onClick={() => setInfoOpen(false)} className="text-muted-foreground hover:text-foreground cursor-pointer"><X className="h-4 w-4" /></button>
-                </div>
-                <dl className="space-y-2 text-xs">
-                  <div><dt className="text-muted-foreground">Name</dt><dd className="break-all">{openFile.original_name}</dd></div>
-                  <div><dt className="text-muted-foreground">Date</dt><dd>{new Date(openFile.created_at).toLocaleString()}</dd></div>
-                  <div><dt className="text-muted-foreground">Size</dt><dd>{formatBytes(openFile.size_bytes)}</dd></div>
-                  {openFile.width && openFile.height ? <div><dt className="text-muted-foreground">Dimensions</dt><dd>{openFile.width} x {openFile.height}</dd></div> : null}
-                  <div><dt className="text-muted-foreground">Source</dt><dd>{isGenerated(openFile) ? 'AI-generated' : 'Uploaded'}</dd></div>
-                </dl>
-              </div>
-            )}
           </div>
-        </div>,
+          {/* Info docks on the right like Photos: the picture gets narrower instead of being covered */}
+          {infoOpen && <InfoPanel file={openFile} formatBytes={formatBytes} onSave={(b) => saveDetails(openFile, b)} onClose={() => setInfoOpen(false)} className="my-4 mr-4" />}
+          </div>
+        </motion.div>
+        )}
+        </AnimatePresence>,
         document.body
       )}
     </div>

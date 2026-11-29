@@ -13,9 +13,20 @@ export interface LibraryFile {
   is_favorite?: boolean;
   width?: number;
   height?: number;
+  description?: string;
+  tags?: string[];
 }
 
 export type LayoutMode = 'river' | 'square' | 'roomy' | 'compact';
+
+/** The Layout menu, like Photos: shape, density, how dates show, and zoom (0 = smallest tiles, 1 = biggest). */
+export interface GridPrefs {
+  shape: 'river' | 'square';
+  density: 'roomy' | 'compact';
+  date: 'dynamic' | 'inline';
+  zoom: number;
+}
+export const DEFAULT_GRID: GridPrefs = { shape: 'square', density: 'compact', date: 'dynamic', zoom: 0.4 };
 export type Orientation = 'landscape' | 'portrait' | 'square';
 export type Resolution = 'low' | 'medium' | 'high'; // <1MP, 1-8MP, >8MP
 

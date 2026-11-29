@@ -1,7 +1,9 @@
-﻿import React from 'react';
-import { X } from 'lucide-react';
+import React from 'react';
+import { Check, X } from 'lucide-react';
+import { AnimatePresence, motion } from 'framer-motion';
 import { Switch } from '@/components/marketing_ui/switch';
-import { Button } from '@/components/marketing_ui/button';
+// Settings > Account > Emails' grey button
+import { btnGrey } from '@/features/shared/components/settings/AddEmailForm';
 import { EMPTY_FILTER, type FilterState } from './types';
 import { activeFilterCount } from './filters';
 
@@ -18,9 +20,9 @@ function toggle<T>(arr: T[], v: T): T[] {
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
-    <div className="px-6 pt-5">
-      <div className="mb-3 text-[15px] text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-2.5">{children}</div>
+    <div className="px-4 pt-5">
+      <div className="mb-2 text-[12px] font-medium uppercase tracking-wide text-muted-foreground">{title}</div>
+      <div className="flex flex-wrap gap-2">{children}</div>
     </div>
   );
 }
@@ -31,11 +33,11 @@ function Chip({ checked, label, onClick }: { checked: boolean; label: string; on
       type="button"
       aria-pressed={checked}
       onClick={onClick}
-      className={`h-10 rounded-full border px-4 text-[15px] transition-colors ${
-        checked ? 'border-foreground bg-foreground text-background' : 'border-border bg-transparent text-foreground hover:bg-accent'
+      className={`h-8 rounded-full border px-3 text-[13px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+        checked ? 'border-primary bg-primary text-primary-foreground hover:opacity-90' : 'border-border bg-muted text-foreground hover:bg-accent hover:text-accent-foreground'
       }`}
     >
-      {label}
+      <span className="inline-flex items-center gap-1.5">{checked && <Check className="size-3.5" />}{label}</span>
     </button>
   );
 }
@@ -44,22 +46,32 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
   const set = (p: Partial<FilterState>) => onChange({ ...value, ...p });
   const count = activeFilterCount(value);
 
+  // Docked panel from frame g11: 477px at 150% = 318 (320) wide, sits beside the grid left of the year scrubber.
+  // LibraryPage pads its scroll area while it is open, so it never covers the tiles.
+
   return (
-    <aside
-      aria-hidden={!open}
-      className={`absolute bottom-4 right-4 top-4 z-30 flex w-[360px] max-w-[calc(100%-2rem)] flex-col overflow-hidden rounded-[20px] border border-border bg-background shadow-2xl transition-transform duration-200 ease-out ${
-        open ? 'translate-x-0' : 'pointer-events-none translate-x-[120%]'
-      }`}
+    <AnimatePresence>
+    {open && (
+    <motion.aside
+      key="filters"
+      initial={{ x: 40, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      exit={{ x: 40, opacity: 0 }}
+      transition={{ type: 'spring', stiffness: 420, damping: 36 }}
+      className="absolute bottom-[18px] right-[52px] top-3 z-30 flex w-[320px] max-w-[calc(100%-4rem)] flex-col overflow-hidden rounded-xl border border-border bg-popover text-popover-foreground shadow-xl"
     >
-      <div className="flex h-16 shrink-0 items-center justify-between px-6 pt-2">
-        <h2 className="text-xl font-semibold text-foreground">Filters</h2>
+      <div className="flex h-16 shrink-0 items-center justify-between px-4 pt-2">
+        <h2 className="flex items-center gap-2 text-lg font-semibold text-foreground">
+          Filters
+          {count > 0 && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-medium text-primary-foreground">{count}</span>}
+        </h2>
         <div className="flex items-center gap-2">
-          <button type="button" disabled={count === 0} onClick={() => onChange({ ...EMPTY_FILTER })} className="h-8 rounded-full border border-border px-3.5 text-sm text-foreground transition-colors hover:bg-accent disabled:opacity-50">
+          <button type="button" disabled={count === 0} onClick={() => onChange({ ...EMPTY_FILTER })} className={btnGrey}>
             Clear all
           </button>
-          <Button variant="ghost" size="icon" onClick={onClose} className="h-8 w-8 text-foreground" aria-label="Close filters">
-            <X className="h-5 w-5" />
-          </Button>
+          <button type="button" onClick={onClose} className="flex size-8 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent cursor-pointer" aria-label="Close filters" title="Close">
+            <X className="size-4" />
+          </button>
         </div>
       </div>
       <div className="flex-1 overflow-y-auto pb-6">
@@ -68,9 +80,11 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
             <Chip key={k} label={l} checked={value.types.includes(k)} onClick={() => set({ types: toggle(value.types, k) })} />
           ))}
         </Section>
-        <div className="flex items-center gap-3 px-6 pt-5">
-          <span className="order-2 text-[15px] text-foreground">Only favorites</span>
-          <Switch checked={value.onlyFavorites} onCheckedChange={(c) => set({ onlyFavorites: c })} aria-label="Only favorites" />
+        <div className="px-4 pt-5">
+          <div className="flex items-center justify-between gap-4 rounded-[10px] border border-border bg-card p-3.5">
+            <div className="text-sm font-medium text-foreground">Only favorites</div>
+            <Switch checked={value.onlyFavorites} onCheckedChange={(c) => set({ onlyFavorites: c })} aria-label="Only favorites" />
+          </div>
         </div>
         <Section title="Source">
           <Chip label="Uploaded" checked={value.sources.includes('uploaded')} onClick={() => set({ sources: toggle(value.sources, 'uploaded') })} />
@@ -87,7 +101,9 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
           ))}
         </Section>
       </div>
-    </aside>
+    </motion.aside>
+    )}
+    </AnimatePresence>
   );
 }
 

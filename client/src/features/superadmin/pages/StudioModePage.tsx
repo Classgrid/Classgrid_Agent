@@ -554,12 +554,16 @@ export function StudioModePage() {
     e.preventDefault();
     setSidebarResizing(true);
     document.documentElement.classList.add("studio-resizing");
+    // Dragged well past the normal width to the left: the sidebar closes when the mouse is let go (like VS Code)
+    let collapse = false;
     const move = (ev: PointerEvent) => {
       const right = paneOpen ? (maximized ? window.innerWidth : pane.width) : 48;
       const max = Math.min(MAX_SIDEBAR, window.innerWidth - right - MIN_CHAT);
+      collapse = ev.clientX < MIN_SIDEBAR * 0.6;
       setSidebarW(Math.round(Math.min(Math.max(ev.clientX, MIN_SIDEBAR), Math.max(MIN_SIDEBAR, max))));
     };
     const up = () => {
+      if (collapse) toggleSidebar();
       setSidebarResizing(false);
       document.documentElement.classList.remove("studio-resizing");
       window.removeEventListener("pointermove", move);

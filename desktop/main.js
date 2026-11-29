@@ -326,6 +326,35 @@ ipcMain.handle("cg:openPath", (_e, file) => {
 // The folder with the videos of the AI using the browser
 ipcMain.handle("cg:openRecordings", () => shell.openPath(require("./recorder").folder()));
 ipcMain.handle("cg:showInFolder", (_e, file) => { const full = path.resolve(String(file || "")); if (fs.existsSync(full)) shell.showItemInFolder(full); });
+// Library (desktop only): a Library file saved on this computer, in Downloads\Classgrid Library, then opened in its
+// default app, in a chosen app (Photos, Paint, or Windows' own "Open with" list), or shown in File Explorer.
+// Only https files, only documents/pictures/media (never programs). Returns { file } or { error }.
+ipcMain.handle("cg:libraryFile", async (_e, req) => {
+  try {
+    const url = String(req?.url || "");
+    if (!/^https:\/\//i.test(url)) return { error: "bad link" };
+    const safe = String(req?.name || "file").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "").slice(0, 150) || "file";
+    const dir = path.join(app.getPath("downloads"), "Classgrid Library");
+    fs.mkdirSync(dir, { recursive: true });
+    let full = path.join(dir, safe);
+    const size = Number(req?.size) || 0;
+    const have = fs.existsSync(full) ? fs.statSync(full).size : -1;
+    if (have < 0 || (size && have !== size)) {
+      if (have >= 0) { const ext = path.extname(safe); full = path.join(dir, `${path.basename(safe, ext)} (${Date.now()})${ext}`); }
+      const res = await fetch(url, { redirect: "follow" });
+      if (!res.ok) return { error: `download failed (${res.status})` };
+      fs.writeFileSync(full, Buffer.from(await res.arrayBuffer()));
+    }
+    const action = String(req?.action || "save");
+    const openable = OPENABLE.test(full);
+    if (action === "show") shell.showItemInFolder(full);
+    else if (action === "open" && openable) await shell.openPath(full);
+    else if (action === "photos" && openable) await shell.openExternal(`ms-photos:viewer?fileName=${encodeURIComponent(full)}`);
+    else if (action === "paint" && /\.(png|jpe?g|gif|bmp)$/i.test(full)) require("node:child_process").spawn("mspaint.exe", [full], { detached: true, stdio: "ignore" }).unref();
+    else if (action === "openWith" && openable) require("node:child_process").spawn("rundll32.exe", ["shell32.dll,OpenAs_RunDLL", full], { detached: true, stdio: "ignore" }).unref();
+    return { file: full };
+  } catch (err) { return { error: String(err?.message || err) }; }
+});
 ipcMain.handle("cg:openExternal", (_e, url) => { if (/^https?:\/\//.test(String(url))) shell.openExternal(String(url)); });
 ipcMain.handle("cg:retry", () => win?.loadURL(APP_URL));
 // New project from a repo, downloaded to this computer: a GitHub "owner/name" or any Git address (https or git@).

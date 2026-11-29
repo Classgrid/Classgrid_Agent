@@ -307,6 +307,62 @@ export const toggleFavorite = async (req, res) => {
   }
 };
 
+// GET /api/ai/library/:id/content: the user's own file, streamed through the server, so the page can read it
+// (PDF first-page previews need the bytes, and the CDN sends no CORS headers). Only the owner's files; no other URLs.
+const PREVIEW_MAX_BYTES = 60 * 1024 * 1024;
+export const getFileContent = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'File not found' });
+    const file = await AiLibraryFile.findOne({ _id: req.params.id, user_id: userId }).select('cdn_url mime_type size_bytes original_name').lean();
+    if (!file || !/^https:\/\//i.test(file.cdn_url || '')) return res.status(404).json({ error: 'File not found' });
+    // ?download=1: the Library's Download button (a real file download, any size, saved under its own name)
+    const asDownload = req.query.download === '1';
+    if (!asDownload && file.size_bytes && file.size_bytes > PREVIEW_MAX_BYTES) return res.status(413).json({ error: 'File too large to preview' });
+    if (asDownload) {
+      const name = String(file.original_name || 'file').replace(/[\r\n"]/g, '');
+      res.setHeader('Content-Disposition', `attachment; filename="${name.replace(/[^\x20-\x7e]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    const upstream = await fetch(file.cdn_url, { redirect: 'error' });
+    if (!upstream.ok || !upstream.body) return res.status(502).json({ error: 'Could not read the file' });
+    res.setHeader('Content-Type', file.mime_type || upstream.headers.get('content-type') || 'application/octet-stream');
+    const len = upstream.headers.get('content-length');
+    if (len) res.setHeader('Content-Length', len);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    const { Readable } = await import('stream');
+    Readable.fromWeb(upstream.body).pipe(res);
+  } catch (error) {
+    console.error('Error in getFileContent:', error);
+    if (!res.headersSent) return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// PATCH /api/ai/library/:id: the viewer's Info panel saves a file's description and tags.
+// Body: { description?: string, tags?: string[] }. Responds { description, tags }.
+export const updateFileDetails = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(404).json({ error: 'File not found' });
+    const file = await AiLibraryFile.findOne({ _id: req.params.id, user_id: userId, deleted_at: null });
+    if (!file) return res.status(404).json({ error: 'File not found' });
+    if (typeof req.body?.description === 'string') file.description = req.body.description.slice(0, 2000);
+    if (Array.isArray(req.body?.tags)) {
+      const seen = new Set();
+      file.tags = req.body.tags
+        .filter((t) => typeof t === 'string')
+        .map((t) => t.trim().slice(0, 40))
+        .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()))
+        .slice(0, 30);
+    }
+    await file.save();
+    libraryChanged(userId);
+    return res.status(200).json({ description: file.description, tags: file.tags });
+  } catch (error) {
+    console.error('Error in updateFileDetails:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
 // ───────────── Albums ─────────────
 const liveFiles = (userId, ids) => ({ _id: { $in: ids }, user_id: userId, deleted_at: null });
 
