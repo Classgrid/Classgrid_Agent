@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileText, File as FileIcon, Music, Play, Presentation, Check } from 'lucide-react';
 import pdfWorker from '../../../../../node_modules/react-pdf/node_modules/pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { LibraryFile, GridPrefs } from './types';
+import OfficeTile, { isPptxFile, isSheetFile, officeBadge } from './OfficeTile';
 
 export const monthKey = (iso: string) => {
   const d = new Date(iso);
@@ -101,6 +102,34 @@ function useLoadSlot() {
   return { ready, done };
 }
 
+// ---- Drawn tiles are kept (owner, 2026-11-29: "when I close the file it keeps loading"): each tile, once drawn, is
+// kept as a small JPEG (a few KB) for this visit, so a tile that comes back (after a file was open, after scrolling
+// away) shows at once, with no wait and no download. At most TILE_CACHE_MAX are kept, the oldest go first. ----
+const TILE_CACHE_MAX = 800;
+const tileCache = new Map<string, string>(); // tile key -> blob: URL of its small picture
+const tileKey = (f: LibraryFile) => `${f._id}|${f.thumbnail_url || f.cdn_url}`;
+function keepTile(key: string, canvas: HTMLCanvasElement) {
+  try {
+    canvas.toBlob((b) => {
+      if (!b) return;
+      const old = tileCache.get(key);
+      if (old) { URL.revokeObjectURL(old); tileCache.delete(key); }
+      tileCache.set(key, URL.createObjectURL(b));
+      while (tileCache.size > TILE_CACHE_MAX) {
+        const first = tileCache.keys().next().value as string;
+        const url = tileCache.get(first);
+        if (url) URL.revokeObjectURL(url);
+        tileCache.delete(first);
+      }
+    }, 'image/jpeg', 0.82);
+  } catch { /* a picture from a site that doesn't allow reading it back: drawn, but not kept */ }
+}
+
+/** A tile that was drawn before: its kept picture, shown at once */
+function KeptTile({ url }: { url: string }) {
+  return <img src={url} alt="" aria-hidden="true" draggable={false} decoding="async" className="absolute inset-0 h-full w-full object-cover" />;
+}
+
 // Paints a tile-sized copy of a photo or a video's first frame into a small canvas, then lets the big original go.
 // A 4000x3000 photo held in an <img> keeps ~48 MB of pixels in memory for as long as the tile exists; hundreds of
 // those are what froze the laptop. Here each tile keeps only its own size (e.g. 190x190 x2 = ~0.3 MB).
@@ -133,6 +162,7 @@ export function TilePreview({ file, onMeasure, onDone, className = '' }: {
       ctx.imageSmoothingQuality = 'medium';
       ctx.drawImage(src, (cw - w * s) / 2, (ch - h * s) / 2, w * s, h * s);
       setLoaded(true);
+      keepTile(tileKey(file), canvas);
     };
     const needMeasure = isImg(file) && (!file.width || !file.height);
     const src = file.thumbnail_url || (isImg(file) ? file.cdn_url : undefined);
@@ -145,27 +175,36 @@ export function TilePreview({ file, onMeasure, onDone, className = '' }: {
         .finally(finish);
       stop = () => { ctrl.abort(); finish(); };
     } else if (src) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.src = src;
-      img.decode()
-        .then(() => {
-          if (!alive) return;
+      const load = (cors: boolean): Promise<HTMLImageElement> => {
+        const img = new Image();
+        img.decoding = 'async';
+        if (cors) img.crossOrigin = 'anonymous';
+        img.src = src;
+        return img.decode().then(() => img);
+      };
+      load(true)
+        .catch(() => load(false))
+        .then((img) => {
+          if (!alive) { img.src = ''; return; }
           if (needMeasure && img.naturalWidth && img.naturalHeight) onMeasure?.(file._id, img.naturalWidth, img.naturalHeight);
           paint(img, img.naturalWidth, img.naturalHeight);
+          img.src = '';
         })
         .catch(() => {})
-        .finally(() => { img.src = ''; finish(); });
-      stop = () => { img.src = ''; finish(); };
+        .finally(finish);
+      stop = () => { finish(); };
     } else if (isVid(file)) {
       const v = document.createElement('video');
       v.muted = true;
       v.playsInline = true;
       v.preload = 'metadata';
+      v.crossOrigin = 'anonymous';
       const end = () => { window.clearTimeout(t); v.onloadeddata = null; v.onerror = null; v.removeAttribute('src'); v.load(); finish(); };
       const t = window.setTimeout(end, 10000);
       v.onloadeddata = () => { if (alive && v.videoWidth) paint(v, v.videoWidth, v.videoHeight); end(); };
-      v.onerror = end;
+      // (a site that does not allow reading the video back: tried again without asking, drawn but not kept)
+      let retried = false;
+      v.onerror = () => { if (retried || !alive) return end(); retried = true; v.removeAttribute('crossorigin'); v.src = `${file.cdn_url}#t=1`; };
       // (1 s in: many recordings start on a black frame)
       v.src = `${file.cdn_url}#t=1`;
       stop = end;
@@ -289,7 +328,12 @@ export const LibraryTileContent = React.memo(function LibraryTileContent({ file,
       onMouseEnter={vid ? () => { hoverTimer.current = window.setTimeout(() => setHover(true), 250); } : undefined}
       onMouseLeave={vid ? () => { window.clearTimeout(hoverTimer.current); setHover(false); } : undefined}
     >
-      {!hasPicture(file) ? <TypeTile file={file} /> : near && <Preview file={file} onMeasure={onMeasure} />}
+      {!hasPicture(file) ? (
+        <>
+          <TypeTile file={file} />
+          {near && (isPptxFile(file) || isSheetFile(file)) && <OfficeTile file={file} />}
+        </>
+      ) : tileCache.has(tileKey(file)) ? <KeptTile url={tileCache.get(tileKey(file))!} /> : near && <Preview file={file} onMeasure={onMeasure} />}
       {vid && hover && near && (
         <video src={file.cdn_url} autoPlay muted loop playsInline preload="auto" className="pointer-events-none absolute inset-0 h-full w-full object-cover" />
       )}
@@ -300,6 +344,9 @@ export const LibraryTileContent = React.memo(function LibraryTileContent({ file,
       )}
       {isPdf(file) && hasPicture(file) && (
         <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">PDF</div>
+      )}
+      {!hasPicture(file) && officeBadge(file) && near && (
+        <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">{officeBadge(file)}</div>
       )}
     </div>
   );

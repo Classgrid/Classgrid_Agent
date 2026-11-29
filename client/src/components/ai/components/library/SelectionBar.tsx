@@ -69,6 +69,8 @@ export function AddToAlbumButton({ endpointPrefix, fileIds, onDone, trigger }: {
   };
   const finish = (albumName: string) => {
     toast.success(n === 1 ? `Added to ${albumName}` : `Added ${n} files to ${albumName}`);
+    // (the Albums page, when it is open under the viewer, reads its albums again so the new files show)
+    window.dispatchEvent(new Event('library:albums-changed'));
     setOpen(false);
     onDone?.();
   };

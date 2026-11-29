@@ -1,12 +1,13 @@
 // Super admin > Student applications (owner, 2026-11-15): students' applications for student prices, reviewed by hand
 // within 2 days (approve, or reject with the reason the student is emailed), each with its document; and the school
 // list the students pick from (a school a student typed in can be added when its application is approved).
-import { useEffect, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { Card, CardContent } from "@/components/marketing_ui/card";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/marketing_ui/dialog";
 import { apiClient } from "@/lib/apiClient";
+const EditorPdfPreview = React.lazy(() => import("@/components/ai/components/EditorPdfPreview"));
 
 type Status = "pending" | "approved" | "rejected";
 type SchoolInfo = { name: string; listed: boolean; domains: string[]; website: string; kind: string; students: string; street: string; city: string; state: string; country: string };
@@ -43,7 +44,7 @@ function DocumentView({ app }: { app: Application }) {
   return (
     <div>
       {app.document.mime === "application/pdf"
-        ? <iframe title="Document" src={url} className="w-full h-[480px] rounded-lg border border-border bg-white" />
+        ? <React.Suspense fallback={<div className="h-[480px] rounded-lg bg-muted animate-pulse" />}><EditorPdfPreview src={url} className="w-full h-[480px]" /></React.Suspense>
         : <img src={url} alt="Student document" className="max-h-[480px] w-auto rounded-lg border border-border mx-auto" />}
       <a href={url} target="_blank" rel="noopener noreferrer" className="text-xs underline text-muted-foreground mt-1.5 inline-block">Open in a new tab</a>
     </div>

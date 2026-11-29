@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ArrowLeft, X } from 'lucide-react';
+import { ALBUM_ICONS, albumIcon } from './albumIcons';
 
 // "Name your album", in the Windows Photos look (owner, 2026-11-29): a round dark card, a back arrow when it was opened
 // from another step, a close button, a picture of an album book, the name typed on one line with a blue line under it,
@@ -49,24 +50,29 @@ interface Props {
   /** "Name your album", "Rename album" */
   title: string;
   initial?: string;
+  /** The album's icon so far (Rename) */
+  initialIcon?: string;
   /** The button: "Create album", "Save" */
   cta: string;
-  onSubmit: (name: string) => void;
+  onSubmit: (name: string, icon: string) => void;
   onClose: () => void;
   /** Opened from another step (Add to album): an arrow back to it */
   onBack?: () => void;
 }
 
-export default function AlbumNameDialog({ open, title, initial = '', cta, onSubmit, onClose, onBack }: Props) {
+export default function AlbumNameDialog({ open, title, initial = '', initialIcon = '', cta, onSubmit, onClose, onBack }: Props) {
   const [name, setName] = useState(initial);
-  useEffect(() => { if (open) setName(initial); }, [open, initial]);
+  // (the icon picked for the album, so it is known at a glance: owner, 2026-11-30)
+  const [icon, setIcon] = useState(initialIcon);
+  useEffect(() => { if (open) { setName(initial); setIcon(initialIcon); } }, [open, initial, initialIcon]);
+  const Picked = albumIcon(icon);
   useEffect(() => {
     if (!open) return;
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', key, true);
     return () => window.removeEventListener('keydown', key, true);
   }, [open, onClose]);
-  const ok = name.trim().length > 0 && name.trim() !== initial.trim();
+  const ok = name.trim().length > 0 && (name.trim() !== initial.trim() || icon !== initialIcon);
   const round = 'flex size-10 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent cursor-pointer';
 
   return createPortal(
@@ -80,7 +86,7 @@ export default function AlbumNameDialog({ open, title, initial = '', cta, onSubm
         >
           <motion.form
             role="dialog" aria-modal="true" aria-label={title}
-            onSubmit={(e) => { e.preventDefault(); if (ok) onSubmit(name.trim()); }}
+            onSubmit={(e) => { e.preventDefault(); if (ok) onSubmit(name.trim(), icon); }}
             initial={{ opacity: 0, scale: 0.94, y: 12 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.96, y: 8 }}
             transition={{ type: 'spring', stiffness: 420, damping: 32 }}
             className="w-full max-w-[600px] rounded-[28px] border border-border bg-popover px-9 pb-9 pt-6 text-foreground shadow-2xl"
@@ -90,7 +96,11 @@ export default function AlbumNameDialog({ open, title, initial = '', cta, onSubm
               <h2 className="min-w-0 flex-1 truncate text-[28px] font-semibold leading-9">{title}</h2>
               <button type="button" onClick={onClose} aria-label="Close" title="Close" className={`${round} -mr-3 bg-secondary`}><X className="size-5" /></button>
             </div>
-            <div className="mt-6 flex justify-center"><AlbumArt /></div>
+            <div className="mt-6 flex justify-center">
+              {Picked ? (
+                <span className="flex size-[132px] items-center justify-center rounded-[28px] bg-accent text-[var(--photos-blue-soft)]"><Picked className="size-16" strokeWidth={1.6} /></span>
+              ) : <AlbumArt />}
+            </div>
             <div className="group mt-7">
               <input
                 autoFocus
@@ -100,10 +110,32 @@ export default function AlbumNameDialog({ open, title, initial = '', cta, onSubm
                 onFocus={(e) => e.currentTarget.select()}
                 placeholder="Album name"
                 aria-label="Album name"
+                data-no-ring
                 className="w-full bg-transparent pb-2.5 text-center text-[20px] text-foreground outline-none placeholder:text-muted-foreground"
               />
               {/* (the line under the name: grey, blue while typing, like Photos) */}
               <div className="h-0.5 w-full rounded-full bg-black/20 dark:bg-white/20 transition-colors group-focus-within:bg-[var(--photos-blue-soft)] dark:group-focus-within:bg-[var(--photos-blue-soft)]" />
+            </div>
+            {/* The album's icon: one of ALBUM_ICONS, or none (the same one again takes it off) */}
+            <div role="radiogroup" aria-label="Album icon" className="mt-6 grid max-h-[188px] grid-cols-10 gap-1.5 overflow-y-auto">
+              {ALBUM_ICONS.map(({ key, label, icon: Ico }) => {
+                const on = icon === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="radio"
+                    aria-checked={on}
+                    aria-label={label}
+                    title={label}
+                    data-no-ring
+                    onClick={() => setIcon(on ? '' : key)}
+                    className={`flex aspect-square items-center justify-center rounded-xl transition-colors cursor-pointer ${on ? 'bg-[var(--photos-blue-soft)] text-white' : 'text-foreground hover:bg-accent'}`}
+                  >
+                    <Ico className="size-5" />
+                  </button>
+                );
+              })}
             </div>
             <div className="mt-8 flex justify-center">
               <button

@@ -42,7 +42,7 @@ import TileActions from './library/TileActions';
 import AlbumsPage from './library/AlbumsPage';
 import SourcesPage from './library/SourcesPage';
 import InfoPanel from './library/InfoPanel';
-import { downloadLibraryFile, SOURCES_TITLE } from './library/fileActions';
+import { downloadLibraryFile, SOURCES_TITLE, IS_DESKTOP, pcFile } from './library/fileActions';
 import ViewerTopBar from './library/ViewerTopBar';
 import CreateUploadMenu from './library/CreateUploadMenu';
 import LibraryTrash from './library/LibraryTrash';
@@ -578,6 +578,9 @@ export function LibraryPage() {
 
   const requestDelete = (f: LibraryFile) => { setDeleteId(f._id); };
 
+  // (owner, 2026-11-29: a PowerPoint or Excel file opens in OUR OWN viewer inside the Library, on the desktop app too,
+  // like a PDF does. The computer's own app is still one click away: "Open in PowerPoint / Excel" in the viewer's bar.)
+
   const newAlbum = () => {
     changeView('albums');
     setTimeout(() => window.dispatchEvent(new Event('library:new-album')), 50);
@@ -798,7 +801,7 @@ export function LibraryPage() {
       {/* File previews: other files in the modal (with the same top bar and arrows), images in the Photos-style viewer */}
       {openFile && openFile.file_type !== 'image' && (
         <FilePreviewModal
-          file={{ name: openFile.original_name, src: openFile.cdn_url, mimeType: openFile.mime_type }}
+          file={{ name: openFile.original_name, src: openFile.cdn_url, mimeType: openFile.mime_type, contentUrl: `${endpointPrefix}/api/ai/library/${openFile._id}/content`, onOpenNative: IS_DESKTOP ? () => { void pcFile(openFile, 'open', { quiet: true }); } : undefined }}
           onClose={() => setOpenId(null)}
           onDelete={() => { setDeleteId(openFile._id); setOpenId(null); }}
           topBar={
@@ -812,7 +815,7 @@ export function LibraryPage() {
               onInfo={() => setInfoOpen(o => !o)}
               onFullscreen={() => {
                 if (document.fullscreenElement) document.exitFullscreen();
-                else viewerRef.current?.requestFullscreen?.().catch(() => {});
+                else document.documentElement.requestFullscreen?.().catch(() => {});
               }}
             />
           }

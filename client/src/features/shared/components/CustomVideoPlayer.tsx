@@ -235,21 +235,23 @@ export function CustomVideoPlayer({ url, title, poster }: CustomVideoPlayerProps
           onMouseUp={() => setSeeking(false)}
           onMouseLeave={() => setSeeking(false)}
         >
-          <div className="relative h-[3px] rounded-full bg-white/25 transition-all group-hover/bar:h-[5px]">
+          {/* (like the Photos video bar, owner 2026-11-29: a blue played part and a blue round knob with a white ring,
+              always shown; the bar grows a little under the pointer) */}
+          <div className="relative h-1 rounded-full bg-white/25 transition-[height] group-hover/bar:h-1.5">
             {/* Buffered */}
             <div
-              className="absolute inset-y-0 left-0 rounded-full bg-white/30"
+              className="absolute inset-y-0 left-0 rounded-full bg-white/35"
               style={{ width: `${buffered}%` }}
             />
             {/* Progress */}
             <div
-              className="absolute inset-y-0 left-0 rounded-full bg-emerald-500"
-              style={{ width: `${progress}%` }}
+              className="absolute inset-y-0 left-0 rounded-full"
+              style={{ width: `${progress}%`, backgroundColor: "#2a7fff" }}
             />
             {/* Scrubber dot */}
             <div
-              className="absolute top-1/2 -translate-y-1/2 h-3 w-3 rounded-full bg-emerald-500 opacity-0 group-hover/bar:opacity-100 transition-opacity shadow-md"
-              style={{ left: `${progress}%`, transform: `translate(-50%, -50%)` }}
+              className="absolute top-1/2 h-4 w-4 rounded-full border-[3px] border-white shadow-md transition-transform group-hover/bar:scale-110"
+              style={{ left: `${progress}%`, transform: `translate(-50%, -50%)`, backgroundColor: "#2a7fff" }}
             />
           </div>
         </div>

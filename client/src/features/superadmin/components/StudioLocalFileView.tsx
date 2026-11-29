@@ -11,6 +11,7 @@ import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { FileBadge, OPEN_LOCAL_FILE_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
+import PptxPreview from "@/components/ai/components/pptx/PptxPreview";
 import pdfWorker from "../../../../node_modules/react-pdf/node_modules/pdfjs-dist/build/pdf.worker.min.mjs?url";
 export { pdfWorker as pdfWorkerUrl };
 import "react-pdf/dist/Page/AnnotationLayer.css";
@@ -88,6 +89,8 @@ export function FileContent({ url, name, size, path }: { url: string; name: stri
     <Centered><audio src={url} controls /></Centered>
   ) : SHEET.has(ext) ? (
     <SheetView key={url} url={url} />
+  ) : ext === "pptx" ? (
+    <PptxPreview key={url} src={url} />
   ) : WORD.has(ext) ? (
     <WordView key={url} url={url} />
   ) : MARKDOWN.has(ext) && (size || 0) <= MAX_TEXT_BYTES ? (
@@ -135,6 +138,18 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
   const [width, setWidth] = useState(600);
   const [zoom, setZoom] = useState<number | null>(null); // null = fit the width
   const [failed, setFailed] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [isFull, setIsFull] = useState(false);
+  useEffect(() => {
+    const on = () => setIsFull(!!document.fullscreenElement && document.fullscreenElement === rootRef.current);
+    document.addEventListener('fullscreenchange', on);
+    return () => document.removeEventListener('fullscreenchange', on);
+  }, []);
+  const toggleFull = () => {
+    if (document.fullscreenElement) { void document.exitFullscreen(); return; }
+    setZoom(null);
+    rootRef.current?.requestFullscreen?.().catch(() => {});
+  };
 
   useEffect(() => {
     const box = boxRef.current;
@@ -167,7 +182,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
 
   if (failed) return <Centered><p className="text-sm text-muted-foreground">This PDF couldn't be shown. Open it with your computer's app instead.</p></Centered>;
   return (
-    <div className="absolute inset-0">
+    <div ref={rootRef} className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900">
       <div ref={boxRef} onScroll={onScroll} className="absolute inset-0 overflow-auto">
         <Document
           file={file}
@@ -201,7 +216,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
           <button className={iconBtn} onClick={() => step(-1)} title="Zoom out" aria-label="Zoom out"><ZoomOut className="size-4" /></button>
           <span className="w-12 text-center text-sm tabular-nums">{Math.round(scale * 100)}%</span>
           <button className={iconBtn} onClick={() => step(1)} title="Zoom in" aria-label="Zoom in"><ZoomIn className="size-4" /></button>
-          <button className={iconBtn} onClick={() => setZoom(null)} title="Fit to width" aria-label="Fit to width"><Maximize className="size-4" /></button>
+          <button className={iconBtn} onClick={toggleFull} title={isFull ? "Leave full screen (Esc)" : "Full screen"} aria-label={isFull ? "Leave full screen" : "Full screen"}><Maximize className="size-4" /></button>
         </div>
       )}
     </div>

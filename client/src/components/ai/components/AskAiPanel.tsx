@@ -2958,6 +2958,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     window.addEventListener("toolpage:title", on);
     return () => window.removeEventListener("toolpage:title", on);
   }, []);
+  // Library: the open album's name for the top bar's breadcrumb ("Albums / <name>"), sent by AlbumsPage ('' = none open)
+  const [albumCrumb, setAlbumCrumb] = useState("");
+  useEffect(() => {
+    const on = (e: Event) => setAlbumCrumb(String((e as CustomEvent).detail || ""));
+    window.addEventListener("library:album-crumb", on);
+    return () => window.removeEventListener("library:album-crumb", on);
+  }, []);
   const [localSessionId, setLocalSessionId] = useState<string | null>(null);
   const [expandedDoc, setExpandedDoc] = useState<string | null>(null);
   const [viewingPastedText, setViewingPastedText] = useState<{ title: string, content: string } | null>(null);
@@ -7643,7 +7650,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {/* The same top bar on the website too (owner, 2026-11-09): inside one item it reads "Schedule / <name>".
                 Solid, not see-through: the blue icons scrolling under it used to tint it blue (owner, 2026-11-19) */}
             {isToolPage(sessionId) && (
-              <header className={`flex h-14 shrink-0 items-center justify-center px-4 bg-background relative z-20 ${sessionId === "library" ? "cg-photos" : "border-b border-border/50"}`}>
+              <header className="flex h-14 shrink-0 items-center justify-center border-b border-border/50 px-4 bg-background relative z-20">
                 <div className="absolute left-4 flex items-center gap-2">
                   <SidebarTrigger />
                   <Separator orientation="vertical" className="h-4" />
@@ -7670,6 +7677,17 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         <BreadcrumbSeparator />
                         <BreadcrumbItem>
                           <BreadcrumbPage>Trash</BreadcrumbPage>
+                        </BreadcrumbItem>
+                      </>
+                    ) : sessionId === "library" && albumCrumb ? (
+                      // An open album: "Albums / <name>" (Albums goes back to the albums; owner, 2026-11-30: no back arrow)
+                      <>
+                        <BreadcrumbItem>
+                          <button type="button" className="transition-colors hover:text-foreground cursor-pointer" onClick={() => window.dispatchEvent(new Event("library:album-back"))}>Albums</button>
+                        </BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem>
+                          <BreadcrumbPage className="max-w-[40vw] truncate">{albumCrumb}</BreadcrumbPage>
                         </BreadcrumbItem>
                       </>
                     ) : (

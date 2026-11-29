@@ -38,8 +38,14 @@ const MIME = {
 // screen has played (window.cgStartApp; it is preloaded meanwhile), and the website's outside styles and payment
 // script no longer hold up the first paint, so the window never shows blank.
 let pageCache = null;
+let pageStamp = 0;
 function appPage() {
-  if (pageCache) return pageCache;
+  // (kept until a new build of the screens lands in app/: then Ctrl+R or F5 loads the new build, without restarting
+  // the app or signing in again; owner, 2026-11-29)
+  let stamp = 0;
+  try { stamp = fs.statSync(path.join(APP_DIR, "index.html")).mtimeMs; } catch { /* no build yet */ }
+  if (pageCache && stamp === pageStamp) return pageCache;
+  pageStamp = stamp;
   let html = fs.readFileSync(path.join(APP_DIR, "index.html"), "utf8");
   const entry = (html.match(/<script type="module" crossorigin src="([^"]+)"><\/script>/) || [])[1];
   if (entry && fs.existsSync(path.join(APP_DIR, "cg-splash.js"))) {

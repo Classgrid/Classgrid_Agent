@@ -73,6 +73,7 @@ import {
   Headphones,
 } from "lucide-react";
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
+const EditorPdfPreview = React.lazy(() => import("@/components/ai/components/EditorPdfPreview"));
 import { fetchWithRescue } from "@/lib/rescue";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -353,13 +354,11 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
             </div>
           )}
 
-          {/* PDF viewer */}
+          {/* PDF viewer: our own (Studio's), never the browser's PDF frame */}
           {isPDF(mime) && srcUrl && (
-            <iframe
-              src={srcUrl}
-              title={file.name}
-              className="w-full max-w-4xl h-[80vh] rounded-lg border border-zinc-700 bg-white"
-            />
+            <React.Suspense fallback={null}>
+              <EditorPdfPreview src={srcUrl} />
+            </React.Suspense>
           )}
 
           {/* Office Doc viewer (Public URLs only) */}

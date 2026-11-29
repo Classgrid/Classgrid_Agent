@@ -2,7 +2,7 @@
 // full screen and the X (close) on the right. Buttons are round like the platform's; the menus use the shared Library menu look
 // (theme popover card, accent highlight, coloured icon tiles). Menu items use onClick (the Base UI menu has no onSelect).
 import React, { useState } from 'react';
-import { ArrowLeft, Share, Trash2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Pencil, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
+import { X, Share, Trash2, Star, MoreHorizontal, ExternalLink, ChevronDown, Info, Maximize2, Download, Pencil, FolderPlus, AppWindow, Image as ImageIcon, Paintbrush, FolderOpen, LayoutGrid } from 'lucide-react';
 import { IS_DESKTOP, pcFile, downloadLibraryFile, openInNewTab, shareLibraryFile } from './fileActions';
 import { AddToAlbumButton } from './SelectionBar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
@@ -46,11 +46,10 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
   const download = (f: LibraryFile) => { void downloadLibraryFile(f, endpointPrefix); };
   return (
     <div
-      className="h-14 shrink-0 w-full flex items-center justify-between pl-3 pr-3 bg-accent text-foreground"
+      className="h-11 shrink-0 w-full flex items-center justify-between pl-3 pr-3 bg-sidebar-accent text-sidebar-accent-foreground border-b border-border"
       onClick={(e) => e.stopPropagation()}
     >
       <div className="flex items-center gap-0.5">
-        <button type="button" className={btn} title="Back (Esc)" aria-label="Back" onClick={onClose}><ArrowLeft className="size-5" /></button>
         <button type="button" className={btn} title="Delete" aria-label="Delete" onClick={onDelete}><Trash2 className="size-[18px]" /></button>
         <button type="button" className={btn} title="Share" aria-label="Share" onClick={() => { void shareLibraryFile(file, endpointPrefix); }}><Share className="size-[18px]" /></button>
         <button type="button" className={btn} title={fav ? 'Remove from favorites' : 'Add to favorites'} aria-label="Favorite" aria-pressed={fav} onClick={onToggleFavorite}>
@@ -120,6 +119,7 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
         </DropdownMenu>
         <button type="button" className={btn} title="Info" aria-label="Info" onClick={onInfo}><Info className="size-[18px]" /></button>
         <button type="button" className={btn} title="Full screen" aria-label="Full screen" onClick={onFullscreen}><Maximize2 className="size-[18px]" /></button>
+        <button type="button" className={btn} title="Close (Esc)" aria-label="Close" onClick={onClose}><X className="size-5" /></button>
       </div>
     </div>
   );

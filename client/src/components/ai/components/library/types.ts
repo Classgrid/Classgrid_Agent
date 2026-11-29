@@ -46,6 +46,8 @@ export interface Album {
   file_ids: string[];
   file_count: number;
   cover_url?: string;
+  /** the icon picked when the album was made (a key of ALBUM_ICONS, '' = none) */
+  icon?: string;
   created_at: string;
 }
 

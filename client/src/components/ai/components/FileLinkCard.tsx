@@ -7,6 +7,8 @@ import {
   FileText, Presentation, Sheet, FileArchive, Film, Image as ImageIcon, File, Download, ExternalLink, Music, Code2,
   Github, Globe, MapPin, PenTool, BookOpen, FileSpreadsheet, ClipboardList, HardDrive, Play,
 } from 'lucide-react';
+import { createPortal } from 'react-dom';
+const FilePreviewModal = React.lazy(() => import('./FilePreviewModal'));
 
 // ─── Shared pieces ───
 const textOf = (node: React.ReactNode): string => (typeof node === 'string' ? node : Array.isArray(node) ? node.map(textOf).join('') : React.isValidElement(node) ? textOf((node.props as any)?.children) : '');
@@ -57,11 +59,30 @@ function OpenButton({ href, label = 'Open' }: { href: string; label?: string }) 
 type CardProps = { href: string; children?: React.ReactNode };
 
 // ─── Files ───
-/** 1. PDF (no third-party viewer: open or download) */
+/** 1. PDF: Open shows it in our own PDF viewer inside the app (owner, 2026-11-29), or download */
 function PdfCard({ href, children }: CardProps) {
+  const [open, setOpen] = useState(false);
+  const title = nameFrom(children, fileName(href));
   return (
     <Shell>
-      <Row icon={FileText} tint="bg-red-500/10 text-red-600 dark:text-red-400" title={nameFrom(children, fileName(href))} sub="PDF document" actions={<><OpenIcon href={href} /><DownloadButton href={href} /></>} />
+      <Row
+        icon={FileText}
+        tint="bg-red-500/10 text-red-600 dark:text-red-400"
+        title={title}
+        sub="PDF document"
+        actions={<>
+          <button type="button" onClick={() => setOpen(true)} title="Open" aria-label="Open" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-[#9a9a9a] dark:hover:bg-[#262626] dark:hover:text-white transition-colors cursor-pointer">
+            <ExternalLink className="h-4 w-4" />
+          </button>
+          <DownloadButton href={href} />
+        </>}
+      />
+      {open && createPortal(
+        <React.Suspense fallback={null}>
+          <FilePreviewModal file={{ name: title, src: href, mimeType: 'application/pdf' }} onClose={() => setOpen(false)} />
+        </React.Suspense>,
+        document.body,
+      )}
     </Shell>
   );
 }

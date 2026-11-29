@@ -76,6 +76,7 @@ import { storageApi } from "@/features/superadmin/services/storageApi";
 import { Select, SelectTrigger, SelectContent, SelectItem, SelectValue } from "@/components/marketing_ui/select";
 import DOMPurify from "dompurify";
 import { toast } from "sonner";
+const EditorPdfPreview = React.lazy(() => import("@/components/ai/components/EditorPdfPreview"));
 
 // ── Toolbar button ──────────────────────────────────────────────
 
@@ -892,11 +893,9 @@ const RichReplyEditor = forwardRef<RichReplyEditorRef, RichReplyEditorProps>(
                   className="max-w-[90vw] max-h-[85vh] object-contain rounded-lg border border-border shadow-2xl bg-card"
                 />
               ) : filePreview.type === 'application/pdf' ? (
-                <iframe
-                  src={filePreview.url}
-                  title={filePreview.name}
-                  className="w-[80vw] h-[80vh] rounded-lg border border-border shadow-2xl bg-card"
-                />
+                <React.Suspense fallback={null}>
+                  <EditorPdfPreview src={filePreview.url} className="w-[80vw] h-[80vh] shadow-2xl" />
+                </React.Suspense>
               ) : (
                 <div className="flex flex-col items-center justify-center gap-4 p-12 bg-card border border-border rounded-lg shadow-2xl">
                   <Paperclip className="w-12 h-12 text-muted-foreground" />

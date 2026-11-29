@@ -56,13 +56,15 @@
 
 import { useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
+import { pdfWorkerUrl } from "@/features/superadmin/components/StudioLocalFileView";
 import { FileText, Download, ExternalLink } from "lucide-react";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import "react-pdf/dist/Page/AnnotationLayer.css";
 import "react-pdf/dist/Page/TextLayer.css";
 
 // Ensure worker is set up for Vite
-pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version}/build/pdf.worker.min.mjs`;
+// (the worker shipped with the app, the same one our PDF viewer uses: never fetched from another site)
+pdfjs.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 
 interface PdfAttachmentProps {
   url: string;

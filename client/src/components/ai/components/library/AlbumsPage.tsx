@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Plus, MoreHorizontal, Pencil, Trash2, FolderPlus, ImageIcon, X, Check } from 'lucide-react';
+import { albumIcon } from './albumIcons';
+import { Plus, MoreHorizontal, Pencil, Trash2, FolderPlus, ImageIcon, X, Check } from 'lucide-react';
 import { LibraryTileContent } from './GalleryGrid';
 import { IconTile, menuCard, menuItem } from './CreateUploadMenu';
 import { toast } from 'sonner';
@@ -37,6 +38,9 @@ function AlbumCover({ album, file }: { album: Album; file?: LibraryFile }) {
   if (album.cover_url) {
     return <img src={album.cover_url} alt={album.name} loading="lazy" decoding="async" draggable={false} width={320} height={240} className="absolute inset-0 h-full w-full object-cover" />;
   }
+  // (no picture yet: the album's own icon, big, so the album is known at a glance)
+  const Ico = albumIcon(album.icon);
+  if (Ico) return <div className="absolute inset-0 flex items-center justify-center text-[var(--photos-blue-soft)]"><Ico className="h-12 w-12" strokeWidth={1.6} /></div>;
   return <div className="absolute inset-0 flex items-center justify-center text-muted-foreground"><ImageIcon className="h-8 w-8" /></div>;
 }
 
@@ -67,6 +71,29 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
 
   useEffect(() => { load(); }, [load]);
 
+  // The open album's files, read from the server (GET /albums/:id): the files in it that are still in the Library,
+  // newest first. (Before, they were looked up in the album list, which never carried them, so every album looked empty.)
+  const [inside, setInside] = useState<LibraryFile[] | null>(null);
+  const loadInside = useCallback(async (id: string) => {
+    try {
+      const res = await fetchWithRescue(`${base}/${id}`, { credentials: 'include' });
+      if (!res.ok) throw new Error();
+      const d = await res.json();
+      setInside(Array.isArray(d.files) ? d.files : []);
+    } catch {
+      setInside([]);
+      toast.error('Could not load the album');
+    }
+  }, [base]);
+  useEffect(() => { setInside(null); if (openId) void loadInside(openId); }, [openId, loadInside]);
+
+  // Files added from somewhere else (Add to album in the viewer or on a tile): read the albums and the open one again
+  useEffect(() => {
+    const again = () => { void load(); if (openId) void loadInside(openId); };
+    window.addEventListener('library:albums-changed', again);
+    return () => window.removeEventListener('library:albums-changed', again);
+  }, [load, loadInside, openId]);
+
   // "New album" in the Create or upload menu switches to this page and fires this event
   useEffect(() => {
     const onNew = () => setDialog({ kind: 'create' });
@@ -76,25 +103,35 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
 
   const fileMap = useMemo(() => new Map(files.map((f) => [f._id, f])), [files]);
   const album = albums.find((a) => a._id === openId) || null;
-  const albumFiles = useMemo(
-    () => (album ? album.file_ids.map((id) => fileMap.get(id)).filter(Boolean) as LibraryFile[] : []),
-    [album, fileMap]
-  );
+  // (the Library's own copy of each file when it has one, so a favourite or a rename made there shows here too)
+  const albumFiles = useMemo(() => (inside || []).map((f) => fileMap.get(f._id) || f), [inside, fileMap]);
+
+  // The top bar's breadcrumb, "Albums / <name>" (owner, 2026-11-30: "use the header breadcrumb, not an arrow"):
+  // AskAiPanel draws it from this event; its "Albums" sends library:album-back
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent('library:album-crumb', { detail: album ? album.name : '' }));
+  }, [album]);
+  useEffect(() => () => { window.dispatchEvent(new CustomEvent('library:album-crumb', { detail: '' })); }, []);
+  useEffect(() => {
+    const back = () => setOpenId(null);
+    window.addEventListener('library:album-back', back);
+    return () => window.removeEventListener('library:album-back', back);
+  }, []);
 
   const patchLocal = (id: string, p: Partial<Album>) => setAlbums((l) => l.map((a) => (a._id === id ? { ...a, ...p } : a)));
 
-  const create = async (name: string) => {
+  const create = async (name: string, icon: string) => {
     setDialog(null);
-    const res = await fetchWithRescue(base, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ name }) }).catch(() => null);
+    const res = await fetchWithRescue(base, { method: 'POST', credentials: 'include', headers: J, body: JSON.stringify({ name, icon }) }).catch(() => null);
     if (!res || !res.ok) return toast.error('Could not create album');
     await load();
     toast.success('Album created');
   };
-  const rename = async (a: Album, name: string) => {
+  const rename = async (a: Album, name: string, icon: string) => {
     setDialog(null);
-    const res = await fetchWithRescue(`${base}/${a._id}`, { method: 'PATCH', credentials: 'include', headers: J, body: JSON.stringify({ name }) }).catch(() => null);
+    const res = await fetchWithRescue(`${base}/${a._id}`, { method: 'PATCH', credentials: 'include', headers: J, body: JSON.stringify({ name, icon }) }).catch(() => null);
     if (!res || !res.ok) return toast.error('Could not rename album');
-    patchLocal(a._id, { name });
+    patchLocal(a._id, { name, icon });
   };
   const remove = async () => {
     if (!toDelete) return;
@@ -114,13 +151,14 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
     if (!res || !res.ok) return toast.error('Could not add files');
     setPicking(false);
     setPicked([]);
-    await load();
+    await Promise.all([load(), loadInside(album._id)]);
   };
   const removeFile = async (a: Album, f: LibraryFile) => {
     const res = await fetchWithRescue(`${base}/${a._id}/files`, { method: 'DELETE', credentials: 'include', headers: J, body: JSON.stringify({ file_ids: [f._id] }) }).catch(() => null);
     if (!res || !res.ok) return toast.error('Could not remove from album');
     const ids = a.file_ids.filter((i) => i !== f._id);
-    patchLocal(a._id, { file_ids: ids, file_count: ids.length });
+    patchLocal(a._id, { file_ids: ids, file_count: Math.max(0, a.file_count - 1) });
+    setInside((l) => (l ? l.filter((x) => x._id !== f._id) : l));
   };
 
   // (menu clicks stop here: React events bubble through the portal to the album card, which would open the album)
@@ -144,8 +182,9 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
         open={!!dialog}
         title={dialog?.kind === 'rename' ? 'Rename album' : 'Name your album'}
         initial={dialog?.kind === 'rename' ? dialog.album.name : ''}
+        initialIcon={dialog?.kind === 'rename' ? dialog.album.icon || '' : ''}
         cta={dialog?.kind === 'rename' ? 'Save' : 'Create album'}
-        onSubmit={(n) => { if (dialog?.kind === 'rename') rename(dialog.album, n); else create(n); }}
+        onSubmit={(n, ic) => { if (dialog?.kind === 'rename') rename(dialog.album, n, ic); else create(n, ic); }}
         onClose={() => setDialog(null)}
       />
       <DangerConfirmDialog
@@ -162,23 +201,28 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
   );
 
   if (album) {
-    const inAlbum = new Set(album.file_ids);
+    const inAlbum = new Set([...album.file_ids, ...(inside || []).map((f) => f._id)]);
     const candidates = files.filter((f) => !inAlbum.has(f._id) && !f.deleted_at);
+    const count = inside ? inside.length : album.file_count;
+    const Ico = albumIcon(album.icon);
     return (
       <div className="flex flex-col gap-5">
+        {/* (no back arrow: the top bar's breadcrumb "Albums / <name>" goes back) */}
         <div className="flex items-center gap-3">
-          <button type="button" onClick={() => setOpenId(null)} aria-label="Back to albums" title="Back" className="flex size-9 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer">
-            <ArrowLeft className="size-5" />
-          </button>
+          {Ico && <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-accent text-[var(--photos-blue-soft)]"><Ico className="size-5" /></span>}
           <div className="min-w-0 flex-1">
             <h2 className="[font-family:inherit] truncate text-xl font-semibold text-foreground">{album.name}</h2>
-            <p className="text-[13px] text-muted-foreground">{album.file_ids.length} {album.file_ids.length === 1 ? 'item' : 'items'}</p>
+            <p className="text-[13px] text-muted-foreground">{count} {count === 1 ? 'item' : 'items'}</p>
           </div>
           <button type="button" className={`${btnGrey} gap-1.5`} onClick={() => { setPicked([]); setPicking(true); }}><Plus className="size-4" />Add files</button>
           <button type="button" className={iconBtn} onClick={() => setDialog({ kind: 'rename', album })} aria-label="Rename" title="Rename"><Pencil className="size-4" /></button>
           <button type="button" className={iconBtn} onClick={() => setToDelete(album)} aria-label="Delete album" title="Delete album"><Trash2 className="size-4" /></button>
         </div>
-        {albumFiles.length === 0 ? (
+        {inside === null ? (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-[2px]">
+            {[0, 1, 2, 3, 4, 5].map((i) => <Skeleton key={i} className="aspect-square rounded-[4px]" />)}
+          </div>
+        ) : albumFiles.length === 0 ? (
           <div className="rounded-xl border border-border bg-card flex h-64 flex-col items-center justify-center gap-3 text-center">
             <span className="flex size-10 items-center justify-center rounded-lg bg-muted"><FolderPlus className="size-5 text-foreground" /></span>
             <p className="text-[13px] text-muted-foreground">This album is empty. Add files to get started.</p>
@@ -248,18 +292,22 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
       ) : (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-4">
           {albums.map((a) => {
-            const inside = a.file_ids.map((id) => fileMap.get(id)).filter(Boolean) as LibraryFile[];
+            const inAlbumFiles = a.file_ids.map((id) => fileMap.get(id)).filter(Boolean) as LibraryFile[];
             // the server's cover is one of the album's files: use that file object when we can find it
-            const coverFile = (a.cover_url && inside.find((f) => f.cdn_url === a.cover_url || f.thumbnail_url === a.cover_url)) || (!a.cover_url ? inside[0] : undefined);
+            const coverFile = (a.cover_url && inAlbumFiles.find((f) => f.cdn_url === a.cover_url || f.thumbnail_url === a.cover_url)) || (!a.cover_url ? inAlbumFiles[0] : undefined);
+            const CardIco = albumIcon(a.icon);
             return (
               <div key={a._id} className="group cursor-pointer overflow-hidden rounded-xl border border-border bg-card transition-colors hover:bg-accent" onClick={() => setOpenId(a._id)}>
                 <div className="relative aspect-[4/3] overflow-hidden border-b border-border bg-muted">
                   <AlbumCover album={a} file={coverFile || undefined} />
                   <div className="absolute right-2 top-2 z-10">{menu(a)}</div>
                 </div>
-                <div className="px-4 py-3">
-                  <div className="truncate text-sm font-medium text-foreground">{a.name}</div>
-                  <div className="text-[12px] text-muted-foreground">{a.file_count} {a.file_count === 1 ? 'item' : 'items'}</div>
+                <div className="flex items-center gap-3 px-4 py-3">
+                  {CardIco && <CardIco className="size-5 shrink-0 text-[var(--photos-blue-soft)]" />}
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-foreground">{a.name}</div>
+                    <div className="text-[12px] text-muted-foreground">{a.file_count} {a.file_count === 1 ? 'item' : 'items'}</div>
+                  </div>
                 </div>
               </div>
             );

@@ -40,9 +40,9 @@ import {
 
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
 
-// Classgrid Code: PDFs are drawn by its own viewer (loaded only there; the website never loads it)
-const IN_EDITOR = import.meta.env.VITE_EDITOR === "1";
 const EditorPdfPreview = React.lazy(() => import("./EditorPdfPreview"));
+const PptxPreview = React.lazy(() => import("./pptx/PptxPreview"));
+const SheetPreview = React.lazy(() => import("./pptx/SheetPreview"));
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -53,6 +53,10 @@ export interface FilePreviewSource {
   src: File | string;
   /** MIME type — inferred from File if not provided */
   mimeType?: string;
+  /** Our own server's address for the file's bytes (the Library's /content), used when the link itself can't be read */
+  contentUrl?: string;
+  /** Desktop app: open this file in the computer's own app (PowerPoint, Excel, Word) from inside our viewer */
+  onOpenNative?: () => void;
 }
 
 interface FilePreviewModalProps {
@@ -90,6 +94,8 @@ function getMimeType(file: FilePreviewSource): string {
     txt: "text/plain",
     csv: "text/csv",
     xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ppt: "application/vnd.ms-powerpoint",
     mp4: "video/mp4", webm: "video/webm", ogg: "video/ogg", mov: "video/quicktime",
     mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4",
   };
@@ -100,13 +106,21 @@ function isImage(mime: string) { return mime.startsWith("image/"); }
 function isVideo(mime: string) { return mime.startsWith("video/"); }
 function isAudio(mime: string) { return mime.startsWith("audio/"); }
 function isPDF(mime: string) { return mime === "application/pdf"; }
+function isPptx(mime: string) { return mime === "application/vnd.openxmlformats-officedocument.presentationml.presentation"; }
+// Excel and CSV: our own viewer (SheetJS), everywhere, like the PDF and PPTX ones
+function isSheet(mime: string) {
+  return [
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
+    "text/csv",
+    "application/csv",
+  ].includes(mime);
+}
 function isText(mime: string) { return mime.startsWith("text/"); }
 function isOfficeDoc(mime: string) {
   return [
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.ms-excel"
   ].includes(mime);
 }
 
@@ -319,18 +333,27 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
             </motion.div>
           )}
 
-          {/* PDF viewer (Classgrid Code: its own, the frame stays blank there) */}
-          {isPDF(mime) && srcUrl && IN_EDITOR && (
+          {/* PDF viewer: our own (Studio's pdf.js viewer), everywhere; never the browser's own PDF frame */}
+          {isPDF(mime) && srcUrl && (
             <React.Suspense fallback={null}>
-              <EditorPdfPreview src={srcUrl} />
+              <EditorPdfPreview src={srcUrl} contentUrl={file.contentUrl} />
             </React.Suspense>
           )}
-          {isPDF(mime) && srcUrl && !IN_EDITOR && (
-            <iframe
-              src={srcUrl}
-              title={file.name}
-              className="w-full max-w-4xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white"
-            />
+
+          {/* PowerPoint: our own viewer, the slides drawn in the app (no outside viewer, nothing uploaded) */}
+          {isPptx(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <PptxPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
+            </React.Suspense>
+          )}
+
+          {/* Excel and CSV: our own viewer (SheetJS), everywhere, like the PDF and PPTX ones */}
+          {isSheet(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-background overflow-hidden">
+                <SheetPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
+              </div>
+            </React.Suspense>
           )}
 
           {/* Office Doc viewer (Public URLs only) */}
@@ -372,7 +395,7 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
           )}
 
           {/* Unsupported file type (or local office docs) */}
-          {!isImage(mime) && !isPDF(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
+          {!isImage(mime) && !isPDF(mime) && !isPptx(mime) && !isSheet(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
             <div className="flex flex-col items-center gap-5 text-center">
               <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
                 <File className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
