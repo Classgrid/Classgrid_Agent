@@ -175,6 +175,21 @@ window.addEventListener('unhandledrejection', (event) => {
   }
 });
 
+// A page opened before a deploy asks for a part of the app (React.lazy, e.g. the PDF viewer) whose old file name the new
+// deploy no longer has. React catches that error itself and the route shows "Failed to fetch dynamically imported module"
+// (owner, 2026-11-30), so the handlers here never saw it. Vite announces every failed dynamic import with this event
+// before React gets it: the page reloads once and gets the new files (the same 10-second guard against reload loops).
+window.addEventListener('vite:preloadError', (event) => {
+  const reloadKey = 'vite_chunk_reload_flag';
+  const lastReload = sessionStorage.getItem(reloadKey);
+  const now = Date.now();
+  if (!lastReload || now - parseInt(lastReload, 10) > 10000) {
+    sessionStorage.setItem(reloadKey, now.toString());
+    event.preventDefault();
+    window.location.reload();
+  }
+});
+
 // Also handle the same error if it manifests as a normal error event (e.g. MIME type error in script tag)
 window.addEventListener('error', (event) => {
   const msg = event.message || '';
