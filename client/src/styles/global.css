@@ -599,15 +599,11 @@
   html.desktop-app.studio-mode:not(.dark) .studio-chat .cg-incognito [class*="!bg-[#fafafa]"] {
     background-color: #fafafa !important;
   }
-  /* Studio Mode: the sidebar button fades out while the chat scrolls, so it never covers the text */
+  /* Studio Mode: the sidebar button and "project / chat" stay on the solid top bar while the chat scrolls (owner,
+     2026-11-30: "don't hide it when I scroll"; they used to fade out). The bar has a line under it. */
   .studio-sidebar-btn,
   .studio-question-dots {
     transition: opacity 180ms ease;
-  }
-  /* (not the question dots: the chat scrolls all the time while an answer is written, and they must stay usable) */
-  html.studio-scrolling .studio-sidebar-btn {
-    opacity: 0;
-    pointer-events: none;
   }
   /* Studio Mode: the left sidebar's width follows its drag handle */
   html.studio-mode [data-slot="sidebar-wrapper"] {
