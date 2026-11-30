@@ -78,7 +78,6 @@ import { Strategy as GitHubStrategy } from "passport-github2";
 import axios from "axios";
 import User from "../models/User.js";
 import connectDB from "../../config/db.js";
-import { sendNoAccountEmail } from "../controllers/auth.controller.js";
 import { isFeatureOn, getFeatureFlagDefinition } from "./feature-flag.service.js";
 import { gateNewAccount, waitlistBody } from "./signup-gate.service.js";
 import { GITHUB_CLIENT_ID as GITHUB_PLUGIN_CLIENT_ID, GITHUB_CLIENT_SECRET as GITHUB_PLUGIN_CLIENT_SECRET } from "../routes/auth.github.routes.js";
@@ -101,7 +100,6 @@ function waitlistError(email) {
 }
 
 function noChatAccountError(email, req) {
-    sendNoAccountEmail(email, req, "chat"); // rate-limited, fire-and-forget
     const err = new Error("Account does not exist. Please sign up.");
     err.code = "NO_ACCOUNT";
     err.email = email;
@@ -219,8 +217,7 @@ const passportConfig = () => {
 
                         // Step 2: No user exists → Block login
                         console.log(`🚫 Google: Blocked login for non-existent user: ${email}`);
-                        sendNoAccountEmail(email, req, orgSlug); // Fire and forget the email notification
-                        return done(new Error("We sent an message to your email"), null);
+                        return done(new Error("Account does not exist. Please sign up."), null);
                     } catch (err) {
                         done(err, null);
                     }

@@ -114,8 +114,6 @@ import {
     getPasswordResetEmailHtml,
     getVerificationEmailPlainText,
     getPasswordResetEmailPlainText,
-    getNoAccountSignInAttemptHtml,
-    getNoAccountSignInAttemptPlainText,
     getOrgAdminInviteHtml,
     getOrgAdminInvitePlainText,
 } from "../services/email-templates.service.js";
@@ -299,8 +297,6 @@ const findPendingUserByActivation = async ({ token, email, activationCode }) => 
 const findPendingOrgAdminByActivation = findPendingUserByActivation;
 
 // 🔒 In-memory rate limiter for "no account" emails (max 1 per 15 min per email)
-const noAccountEmailCooldown = new Map();
-const NO_ACCOUNT_EMAIL_COOLDOWN_MS = 1000; // 1 second (temp for testing)
 
 // Helper: Get approximate location from IP (uses ip-api.com — free, no key, 45 req/min)
 const getLocationFromIP = async (req) => {
@@ -362,31 +358,6 @@ const getLoginDetails = async (req, method = '', account = '') => {
     ]).catch(() => 'Unknown location');
     const fromChat = [req.headers.origin, req.headers.referer].some((h) => String(h || '').includes('chat.classgrid.in'));
     return { account, method, device: getDeviceFromUA(req.headers['user-agent']), city, ip, app: fromChat ? 'Classgrid AI for web' : 'Classgrid for web' };
-};
-
-// Helper: Send Vercel-style "no account" email (rate-limited, fire-and-forget)
-export const sendNoAccountEmail = async (email, req, orgSlug = '') => {
-    const lastSent = noAccountEmailCooldown.get(email);
-    if (lastSent && Date.now() - lastSent < NO_ACCOUNT_EMAIL_COOLDOWN_MS) return; // Rate limited
-    noAccountEmailCooldown.set(email, Date.now());
-    try {
-        const cityString = await getLocationFromIP(req);
-        const deviceString = getDeviceFromUA(req.headers['user-agent']);
-        console.log(`[DEBUG Email] UA: ${req.headers['user-agent']} -> Device: ${deviceString}`);
-        console.log(`[DEBUG Email] IP: ${req.headers['x-forwarded-for'] || req.socket?.remoteAddress} -> City: ${cityString}`);
-        
-        // chat.classgrid.in has no institutions: it gets the Classgrid AI version of this email
-        const isChat = orgSlug === 'chat' || [req.headers.origin, req.headers.referer].some((h) => String(h || '').includes('chat.classgrid.in'));
-        const locationData = { city: cityString, device: deviceString, orgSlug, isChat };
-
-        sendEmail({
-            to: email,
-            subject: isChat ? 'Sign-in attempt on Classgrid AI' : 'Sign-in attempt on Classgrid',
-            ...(isChat ? { fromName: 'Classgrid AI' } : {}),
-            html: getNoAccountSignInAttemptHtml(email, locationData),
-            text: getNoAccountSignInAttemptPlainText(email, locationData),
-        }).catch(err => console.error('No-account email error:', err));
-    } catch (err) { console.error('No-account email dispatch error:', err); }
 };
 
 // ─── Day 3 "Login Law": Platform-Aware Session Expiry ────────────────
@@ -1607,8 +1578,6 @@ export const login = async (req, res) => {
                 return res.status(401).json(responsePayload);
             } else {
                 // 🔒 Anti-timing: the bcrypt.compare took roughly the right amount of time
-                // 🔒 Silent Vercel-style email (fire-and-forget, rate-limited)
-                sendNoAccountEmail(email, req, tenantSlug);
                 return res.status(401).json({ message: "Invalid email or password" });
             }
         }
@@ -2935,8 +2904,7 @@ export const checkEmailForLogin = async (req, res) => {
             return res.status(200).json({ exists: true, hasPassword: isRealPasswordHash(user.password), role: user.role });
         }
 
-        // User doesn't exist → send Vercel-style notification email (rate-limited, fire-and-forget)
-        sendNoAccountEmail(normalizedEmail, req, req.tenantSlug);
+        // No account: no email is sent about it (owner, 2026-11-30: the "Sign-in attempt" email is off)
 
         return res.status(200).json({ exists: false });
     } catch (err) {
