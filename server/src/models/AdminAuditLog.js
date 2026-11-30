@@ -173,6 +173,9 @@ const adminAuditLogSchema = new mongoose.Schema(
                 "user.plan_gift", // a super admin gave a plan (Pro, Max) with a reason (Plans & Usage)
                 "user.plan_end", // a super admin moved a user back to Free
                 "plan.usage_reset", // a super admin reset the usage of everyone on one plan (Plans & Usage > a plan)
+                "launch.settings", // Super Admin > Launch: pause sign-ups, the sign-up window, the Claude credit
+                "launch.free_messages_per_day", // Super Admin > Launch: the Free plan's messages a day
+                "launch.let_in", // Super Admin > Launch: the next people on the waitlist let in
                 "subscription.update",
                 "feature_flag.toggle",
                 "feature_flag.kill_all",

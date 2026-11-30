@@ -126,6 +126,7 @@ import { RecaptchaVerificationError, verifyRecaptchaToken } from "../services/re
 import { isPublicChatAccount, needsChatOnboarding, isSharedTestWhatsapp, readableJobRole, whatsappStepDone } from "../utils/chat-onboarding.js";
 import { isWebsiteOrigin } from "../utils/client-app.js";
 import { isFeatureOn, sendFeatureOff } from "../services/feature-flag.service.js";
+import { gateNewAccount, sendWaitlisted } from "../services/signup-gate.service.js";
 import { ageGiven, ageProblem } from "../utils/min-age.js";
 import { CODE_TTL_MINUTES, CODE_TTL_MS, CODE_MAX_TRIES, codeExpiresAt } from "../utils/code-lifetime.js";
 import { checkSignupCode } from "../services/signup-code.service.js";
@@ -3417,15 +3418,21 @@ export const chatVerifyEmailOtp = async (req, res) => {
         // already have one sign in as usual
         if (!user && !(await isFeatureOn("signup"))) return sendFeatureOff(res, "signup");
         if (!user) {
+            // The launch's sign-up limits (Super Admin > Launch): paused or full puts the person on the waitlist
+            const gate = await gateNewAccount({ email, name, via: "email" });
+            if (!gate.ok) return sendWaitlisted(res, gate.body);
             isNewAccount = true;
-            user = await User.create({
-                email: email.toLowerCase(),
-                name: name || email.split('@')[0],
-                role: 'user', // Default valid role for public chat
-                password: null, // set by /chat/save-password; until then they sign in with an email code
-                isEmailVerified: true,
-                organization_id: "6ac4b95e0f8a97f45e98b0ff" // Required for public chat users
-            });
+            try {
+                user = await User.create({
+                    email: email.toLowerCase(),
+                    name: name || email.split('@')[0],
+                    role: 'user', // Default valid role for public chat
+                    password: null, // set by /chat/save-password; until then they sign in with an email code
+                    isEmailVerified: true,
+                    organization_id: "6ac4b95e0f8a97f45e98b0ff" // Required for public chat users
+                });
+            } catch (e) { gate.giveBack(); throw e; }
+            gate.done();
         }
 
         const needsOnboarding = !whatsappStepDone(user) || !user.metadata?.age;
@@ -3689,6 +3696,12 @@ export const chatFinalizeOnboarding = async (req, res) => {
 
         // Feature flags: no new account while Sign-up is off (an account that exists finishes its setup as usual)
         if (!user && !(await isFeatureOn("signup"))) return sendFeatureOff(res, "signup");
+        // The launch's sign-up limits (Super Admin > Launch): only a new account is checked
+        let gate = null;
+        if (!user) {
+            gate = await gateNewAccount({ email, name, via: "email" });
+            if (!gate.ok) return sendWaitlisted(res, gate.body);
+        }
         if (!user) {
             user = new User({
                 email: email.toLowerCase(),
@@ -3730,7 +3743,8 @@ export const chatFinalizeOnboarding = async (req, res) => {
                passwordSet = false;
             }
         }
-        await user.save();
+        try { await user.save(); } catch (e) { gate?.giveBack(); throw e; }
+        gate?.done();
 
         let token;
         try {

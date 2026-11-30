@@ -19,7 +19,7 @@ import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/marketing_ui/input-otp";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { useTheme } from "next-themes";
-import { Eye, EyeOff, Check, GraduationCap, BookOpen, Shield, Code, PenTool, Database, Microscope, Target, Megaphone, TrendingUp, Headset, Settings, PenLine, Laptop, Users, Building, UserPlus, PiggyBank, Scale, Star, ChevronRight, ChevronDown, Search, Award, UserCheck, Presentation, School, Heart, Globe, ChartLine, Rocket, Video, Stethoscope } from "lucide-react";
+import { Eye, EyeOff, Check, GraduationCap, BookOpen, Shield, Code, PenTool, Database, Microscope, Target, Megaphone, TrendingUp, Headset, Settings, PenLine, Laptop, Users, Building, UserPlus, PiggyBank, Scale, Star, ChevronRight, ChevronDown, Search, Award, UserCheck, Presentation, School, Heart, Globe, ChartLine, Rocket, Video, Stethoscope, Hourglass } from "lucide-react";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/marketing_ui/select";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/marketing_ui/popover";
 import { customArray } from "country-codes-list";
@@ -480,9 +480,26 @@ function LoginContent() {
   }, [urlDeviceTicket]);
   const friendlyUrlError = urlError === "device_limit"
     ? (searchParams.get("message") || "You're signed in on the most devices your plan allows. Log out one in Settings → Devices, or upgrade.")
-    : urlError && urlError !== "no_account"
+    : urlError && urlError !== "no_account" && urlError !== "signup_waitlist"
     ? (Object.prototype.hasOwnProperty.call(OAUTH_ERROR_MAP, urlError) ? OAUTH_ERROR_MAP[urlError] : OAUTH_ERROR_MAP.default)
     : "";
+
+  // The launch's sign-up limits (Super Admin > Launch): new sign-ups paused or full. The person is on the waitlist;
+  // this screen says so, with their email (null: not on it). From the email code or the last step the server answers
+  // `waitlisted`; from Google / GitHub it sends us back with error=signup_waitlist.
+  const [waitlist, setWaitlist] = useState<string | null>(() => (urlError === "signup_waitlist" ? searchParams.get("email") || "" : null));
+  useEffect(() => {
+    if (searchParams.get("error") !== "signup_waitlist") return;
+    const clean = new URL(window.location.href);
+    clean.searchParams.delete("error");
+    clean.searchParams.delete("email");
+    window.history.replaceState({}, "", clean.toString());
+  }, [searchParams]);
+  const takeWaitlist = (err: any, fallbackEmail: string) => {
+    if (err?.waitlisted !== true) return false;
+    setWaitlist(String(err.email || fallbackEmail || ""));
+    return true;
+  };
 
   const [email, setEmail] = useState("");
   const [firstName, setFirstName] = useState("");
@@ -868,6 +885,7 @@ function LoginContent() {
         setLoading(false);
       }
     } catch (err: any) {
+      if (takeWaitlist(err, email.trim())) { setLoading(false); return; }
       if (!takeDeviceLimit(err)) setError(err?.message && typeof err.message === "string" ? err.message : "Something went wrong.");
       setLoading(false);
     }
@@ -1096,11 +1114,43 @@ function LoginContent() {
       clearOnboarding();
       setStep("success");
     } catch (err: any) {
+      if (takeWaitlist(err, email.trim())) return;
       if (!takeDeviceLimit(err)) setError(err?.response?.data?.message || err?.message || "Failed to save role.");
     } finally {
       setLoading(false);
     }
   };
+
+  // Sign-ups paused or full (Super Admin > Launch): the waitlist screen
+  if (waitlist !== null) {
+    return (
+      <div className="min-h-screen text-foreground flex flex-col relative font-sans">
+        <LoginGridBackground />
+        <a href="https://classgrid.in" className="absolute z-10 top-6 left-8 flex items-center gap-3 hover:opacity-80 transition-opacity">
+          <img src="/logo.png" alt="Classgrid Logo" className="w-8 h-8 object-contain" />
+        </a>
+        <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-4">
+          <div className="w-full max-w-[440px] bg-white px-6 py-10 text-center text-slate-900 dark:bg-[#141414] dark:text-[#f1f1f1] sm:px-10">
+            <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+              <Hourglass className="size-7" />
+            </div>
+            <h1 className="mt-5 text-[24px] font-semibold leading-8">You're on the waitlist</h1>
+            <p className="mt-3 text-[15px] leading-6 text-slate-600 dark:text-[#a1a1a1]">
+              We're full right now. We'll email {waitlist ? <span className="font-medium text-slate-900 dark:text-[#f1f1f1] [overflow-wrap:anywhere]">{waitlist}</span> : "you"} as soon as you can sign up.
+            </p>
+            <p className="mt-2 text-[13px] leading-5 text-slate-500 dark:text-[#8a8a8a]">Already have an account? You can sign in as usual.</p>
+            <button
+              type="button"
+              onClick={() => { setWaitlist(null); setStep("email"); setMode("signin"); setError(""); }}
+              className="mt-7 inline-flex h-11 w-full items-center justify-center rounded-xl bg-slate-900 text-[15px] font-medium text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-slate-200 cursor-pointer"
+            >
+              Back to sign in
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   if (status === "loading" || (status === "authenticated" && !urlError)) {
     return (

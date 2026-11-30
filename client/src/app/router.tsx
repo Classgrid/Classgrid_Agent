@@ -139,6 +139,7 @@ import { ChatPage } from "@/features/chat/pages/ChatPage";
 import { LogoutPage } from "@/features/auth/pages/LogoutPage";
 import { SystemHealthPage } from "@/features/superadmin/pages/SystemHealthPage";
 import { FeatureFlagsPage } from "@/features/superadmin/pages/FeatureFlagsPage";
+import { LaunchPage } from "@/features/superadmin/pages/LaunchPage";
 import TransactionsPage from "@/features/superadmin/billing/pages/TransactionsPage";
 import TransactionDetailsPage from "@/features/superadmin/billing/pages/TransactionDetailsPage";
 import FailedPaymentsPage from "@/features/superadmin/billing/pages/FailedPaymentsPage";
@@ -379,6 +380,7 @@ export function AppRouter() {
           <Route path="/superadmin/classgrid-talk" element={<NavigateWithQuery to="/superadmin/support" replace />} />
           <Route path="/superadmin/system-health" element={<SystemHealthPage />} />
           <Route path="/superadmin/feature-flags" element={<FeatureFlagsPage />} />
+          <Route path="/superadmin/launch" element={<LaunchPage />} />
           <Route path="/superadmin/content-moderation" element={<ContentModerationPage />} />
           <Route path="/superadmin/notification-engine" element={<NotificationEnginePage />} />
           <Route path="/superadmin/sandbox" element={<SandboxPage />} />

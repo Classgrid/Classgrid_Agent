@@ -190,6 +190,10 @@ router.get(
                 if (err.code === "NO_ACCOUNT") {
                     return res.redirect(`${TARGET_URL}/login?error=no_account&email=${encodeURIComponent(err.email || "")}`);
                 }
+                // (the launch's sign-up limits: paused or full, the person is on the waitlist)
+                if (err.code === "signup_waitlist") {
+                    return res.redirect(`${TARGET_URL}/login?error=signup_waitlist&email=${encodeURIComponent(err.email || "")}`);
+                }
                 console.error("Google Chat OAuth Error Trace:", err.stack || err);
                 return res.redirect(`${TARGET_URL}/login?error=google_blocked&message=${encodeURIComponent(err.message)}`);
             }
@@ -259,6 +263,10 @@ router.get(
             if (err) {
                 if (err.code === "NO_ACCOUNT") {
                     return res.redirect(`${TARGET_URL}/login?error=no_account&email=${encodeURIComponent(err.email || "")}`);
+                }
+                // (the launch's sign-up limits: paused or full, the person is on the waitlist)
+                if (err.code === "signup_waitlist") {
+                    return res.redirect(`${TARGET_URL}/login?error=signup_waitlist&email=${encodeURIComponent(err.email || "")}`);
                 }
                 console.error("GitHub Chat OAuth Error Trace:", err.stack || err);
                 return res.redirect(`${TARGET_URL}/login?error=google_blocked&message=${encodeURIComponent(err.message)}`);

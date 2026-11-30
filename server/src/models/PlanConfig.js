@@ -28,6 +28,9 @@ const planConfigSchema = new mongoose.Schema(
         tokens_per_week: { type: Number, default: 0 },
         // New chats a user may start (every model): a chat itself has no message limit (owner, 2026-11-14)
         chats_per_window: { type: Number, default: 0 },
+        // Messages a person may send a day (counted from midnight, India time); -1 = no limit (owner, 2026-11-30:
+        // for the launch, set on Super Admin > Launch for the Free plan)
+        messages_per_day: { type: Number, default: -1 },
         chats_per_week: { type: Number, default: 0 },
         // Claude: a weekly credit pool, with Fable allowed up to a share of it
         claude_credits_per_week: { type: Number, default: 0 },

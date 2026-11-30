@@ -80,6 +80,7 @@ import User from "../models/User.js";
 import connectDB from "../../config/db.js";
 import { sendNoAccountEmail } from "../controllers/auth.controller.js";
 import { isFeatureOn, getFeatureFlagDefinition } from "./feature-flag.service.js";
+import { gateNewAccount, waitlistBody } from "./signup-gate.service.js";
 import { GITHUB_CLIENT_ID as GITHUB_PLUGIN_CLIENT_ID, GITHUB_CLIENT_SECRET as GITHUB_PLUGIN_CLIENT_SECRET } from "../routes/auth.github.routes.js";
 
 // chat.classgrid.in sign-in with Google/GitHub and no account: the route redirects to ?error=no_account
@@ -88,6 +89,14 @@ import { GITHUB_CLIENT_ID as GITHUB_PLUGIN_CLIENT_ID, GITHUB_CLIENT_SECRET as GI
 function signupOffError() {
     const err = new Error(getFeatureFlagDefinition("signup").message);
     err.code = "feature_off";
+    return err;
+}
+
+// The launch's sign-up limits turned a new account away: the login page shows the waitlist screen
+function waitlistError(email) {
+    const err = new Error(waitlistBody(email).message);
+    err.code = "signup_waitlist";
+    err.email = email;
     return err;
 }
 
@@ -252,23 +261,29 @@ const passportConfig = () => {
                         if (req.oauthState?.intent !== "signup") return done(noChatAccountError(email, req), null);
 
                         if (!(await isFeatureOn("signup"))) return done(signupOffError(), null);
+                        // The launch's sign-up limits (Super Admin > Launch): paused or full puts them on the waitlist
+                        const gate = await gateNewAccount({ email, name: profile.displayName, via: "google" });
+                        if (!gate.ok) return done(waitlistError(email), null);
 
                         // Auto-create for the Chat Organization
                         console.log(`✅ Google Chat: Creating new user: ${email}`);
-                        
+
                         // chat.classgrid.in accounts are always "user" (the OAuth state maps loginTab=user to "student")
 
-                        user = await User.create({
-                            email: email.toLowerCase(),
-                            name: profile.displayName || email.split('@')[0],
-                            role: 'user',
-                            profilePicture: profile.photos && profile.photos.length > 0 ? profile.photos[0].value : '',
-                            googleId: profile.id,
-                            authProvider: 'google',
-                            isEmailVerified: true,
-                            linkedProviders: ['google'],
-                            organization_id: "6ac4b95e0f8a97f45e98b0ff" // Hardcoded Chat Org
-                        });
+                        try {
+                            user = await User.create({
+                                email: email.toLowerCase(),
+                                name: profile.displayName || email.split('@')[0],
+                                role: 'user',
+                                profilePicture: profile.photos && profile.photos.length > 0 ? profile.photos[0].value : '',
+                                googleId: profile.id,
+                                authProvider: 'google',
+                                isEmailVerified: true,
+                                linkedProviders: ['google'],
+                                organization_id: "6ac4b95e0f8a97f45e98b0ff" // Hardcoded Chat Org
+                            });
+                        } catch (e) { gate.giveBack(); throw e; }
+                        gate.done();
                         return done(null, user);
                     } catch (err) {
                         done(err, null);
@@ -328,23 +343,29 @@ const passportConfig = () => {
                         if (req.oauthState?.intent !== "signup") return done(noChatAccountError(email, req), null);
 
                         if (!(await isFeatureOn("signup"))) return done(signupOffError(), null);
+                        // The launch's sign-up limits (Super Admin > Launch)
+                        const gate = await gateNewAccount({ email, name: profile.displayName || profile.username, via: "github" });
+                        if (!gate.ok) return done(waitlistError(email), null);
 
                         // Auto-create for the Chat Organization
                         console.log(`✅ GitHub Chat: Creating new user: ${email}`);
-                        
+
                         // chat.classgrid.in accounts are always "user" (the OAuth state maps loginTab=user to "student")
 
-                        user = await User.create({
-                            email: email,
-                            name: profile.displayName || profile.username || email.split('@')[0],
-                            role: 'user',
-                            profilePicture: profile.photos && profile.photos.length > 0 ? profile.photos[0].value : '',
-                            githubId: profile.id,
-                            authProvider: 'github',
-                            isEmailVerified: true,
-                            linkedProviders: ['github'],
-                            organization_id: "6ac4b95e0f8a97f45e98b0ff" // Hardcoded Chat Org
-                        });
+                        try {
+                            user = await User.create({
+                                email: email,
+                                name: profile.displayName || profile.username || email.split('@')[0],
+                                role: 'user',
+                                profilePicture: profile.photos && profile.photos.length > 0 ? profile.photos[0].value : '',
+                                githubId: profile.id,
+                                authProvider: 'github',
+                                isEmailVerified: true,
+                                linkedProviders: ['github'],
+                                organization_id: "6ac4b95e0f8a97f45e98b0ff" // Hardcoded Chat Org
+                            });
+                        } catch (e) { gate.giveBack(); throw e; }
+                        gate.done();
                         return done(null, user);
                     } catch (err) {
                         done(err, null);

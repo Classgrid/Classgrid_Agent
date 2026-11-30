@@ -73,7 +73,7 @@ import {
   Download, FileBarChart, FileText, Flag, Globe, GraduationCap, HelpCircle,
   Home, IndianRupee, LayoutDashboard, LogOut, Mail, MessageSquare, Megaphone,
   Plus, RotateCcw, Search, Settings, Shield, Sparkles, Target, Ticket, Trash2,
-  User, UserPlus, Users, UtensilsCrossed, Activity, Zap, Power, Compass, Play
+  User, UserPlus, Users, UtensilsCrossed, Activity, Zap, Power, Compass, Play, Rocket
 } from "lucide-react";
 
 import type { DashboardConfig, DashboardMenuItem, DashboardRole, SidebarItem } from "@/layouts/types";
@@ -128,7 +128,9 @@ export const dashboardConfigs: DashboardConfig[] = [
           // (the desktop app has no Agent mode: its chats are in Studio)
           import.meta.env.VITE_DESKTOP === "1" ? { label: "Studio", to: "/superadmin/studio", icon: Play } : { label: "Agent", to: "/superadmin/dashboard", icon: Play },
           { label: "Playground", to: "/superadmin/playground", icon: Activity },
-          { label: "Analytics", to: "/superadmin/analytics", icon: FileBarChart }
+          { label: "Analytics", to: "/superadmin/analytics", icon: FileBarChart },
+          // (the January launch: sign-up limits, the waitlist, the Free plan's messages a day, Claude spend)
+          { label: "Launch", to: "/superadmin/launch", icon: Rocket }
         ]
       },
       {

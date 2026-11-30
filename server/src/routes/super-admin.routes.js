@@ -131,6 +131,7 @@ router.use(isAuthenticated, requireRole("super_admin"));
 
 import { getGlobalAiConfig, updateGlobalAiConfig } from "../controllers/super-admin/ai-global-config.controller.js";
 import { getPlans, updatePlan, setPlansEnabled } from "../controllers/super-admin/ai-plans.controller.js";
+import { getLaunch, updateLaunch, letInFromWaitlist } from "../controllers/super-admin/launch.controller.js";
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
 import { forgetDisabledModels } from "../services/model-access.service.js";
 
@@ -140,6 +141,10 @@ router.use("/students", studentAdminRoutes); // student applications and the sch
 router.get("/ai-global-config", getGlobalAiConfig);
 router.put("/ai-global-config", updateGlobalAiConfig);
 // The plans table (Free, Pro, Max, Enterprise): every limit and price, and the switch that turns plans on
+// Launch: sign-up limits, the waitlist, the Free plan's messages a day, the month's Claude spend
+router.get("/launch", getLaunch);
+router.put("/launch", updateLaunch);
+router.post("/launch/let-in", letInFromWaitlist);
 router.get("/ai-plans", getPlans);
 router.put("/ai-plans/:key", updatePlan);
 router.put("/ai-plans-enabled", setPlansEnabled);

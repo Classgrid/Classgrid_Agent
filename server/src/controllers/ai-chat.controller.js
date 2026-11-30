@@ -2705,6 +2705,27 @@ export const streamAskAi = async (req, res) => {
             return res.end();
         }
 
+        // The plan's messages a day (Super Admin > Launch sets it for Free): each message the person sends counts;
+        // woken turns, tasks, calls and system notes don't
+        if (req.user?._id && typeof body.question === "string" && body.question.trim() && !body.wakeUp && !body.taskOrigin && body.liveCall !== true && !body.question.trim().startsWith("[SYSTEM:")) {
+            const dayPlan = await planOf(req.user).catch(() => null);
+            const { takeDailyMessage } = await import("../services/daily-messages.service.js");
+            const day = dayPlan ? await takeDailyMessage(req.user._id, dayPlan) : { ok: true };
+            if (!day.ok) {
+                const refusal = { error: `You've sent all ${day.limit} messages your ${dayPlan.name} plan allows today. They come back at midnight (India time), or upgrade your plan for more.`, code: "messages_cap_reached", plan: dayPlan.key };
+                if (res.headersSent) {
+                    res.write(`data: ${JSON.stringify({ type: "error", ...refusal })}
+
+`);
+                    res.end();
+                } else {
+                    res.writeHead(429, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify(refusal));
+                }
+                return;
+            }
+        }
+
         // 2a. If not incognito and no session exists, create one
         if (!isIncognito && !sessionId && body.question) {
             let initialTitle = body.question;
