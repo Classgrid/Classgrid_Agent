@@ -293,6 +293,8 @@ export function AppRouter() {
           isSuperAdmin ? <SuperAdminLoginPage /> : <PublicChatLoginPage />
         }
       />
+      {/* The waitlist's let-in link ("Make my account" in the email): sign-up goes on from the password, no new code */}
+      <Route path="/join/:invite" element={<PublicChatLoginPage />} />
       {/* ── Department-specific login portals ── */}
       <Route path="/superadmin" element={<SuperAdminLoginPage />} />
       <Route path="/superadmin/login" element={<SuperAdminLoginPage />} />

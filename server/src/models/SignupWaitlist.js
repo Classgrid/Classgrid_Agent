@@ -14,6 +14,10 @@ const signupWaitlistSchema = new mongoose.Schema({
     let_in_at: { type: Date, default: null },
     emailed_at: { type: Date, default: null },
     joined_at: { type: Date, default: null },
+    // The let-in email's link (owner, 2026-11-30: no second email code, the name already filled in): the link holds
+    // a random key, only its SHA-256 is kept here; it works while the person is "let_in" and until it runs out
+    invite_hash: { type: String, default: null, index: { unique: true, sparse: true } },
+    invite_expires_at: { type: Date, default: null },
 }, { timestamps: true });
 
 signupWaitlistSchema.index({ status: 1, createdAt: 1 });

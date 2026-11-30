@@ -10,6 +10,7 @@
 // away). The count starts from the accounts really made in the window (MongoDB) the first time it is read, and when
 // Redis can't be reached the count is read from MongoDB instead, so a Redis failure never lets the window overflow
 // by more than the sign-ups of that same moment.
+import crypto from "crypto";
 import redis from "../config/redis.js";
 import LaunchSettings from "../models/LaunchSettings.js";
 import SignupWaitlist from "../models/SignupWaitlist.js";
@@ -150,12 +151,35 @@ export async function letNextIn(n) {
     const next = await SignupWaitlist.find({ status: "waiting" }).sort({ createdAt: 1 }).limit(count).select("_id email name createdAt").lean();
     if (!next.length) return 0;
     const now = new Date();
-    await SignupWaitlist.updateMany({ _id: { $in: next.map((r) => r._id) }, status: "waiting" }, { $set: { status: "let_in", let_in_at: now } });
     for (const r of next) {
-        letInEmail(r).then(() => SignupWaitlist.updateOne({ _id: r._id }, { $set: { emailed_at: new Date() } })).catch((err) => console.error("[signup-gate] let-in email:", err?.message || err));
+        // Each person gets their own link: it proves the email (they gave its code when they tried), so the sign-up
+        // goes on from the password, with their name already in
+        const invite = crypto.randomBytes(24).toString("base64url");
+        const moved = await SignupWaitlist.updateOne(
+            { _id: r._id, status: "waiting" },
+            { $set: { status: "let_in", let_in_at: now, invite_hash: hashInvite(invite), invite_expires_at: new Date(now.getTime() + INVITE_DAYS * 86400e3) } },
+        );
+        if (!moved.modifiedCount) continue;
+        letInEmail({ ...r, invite }).then(() => SignupWaitlist.updateOne({ _id: r._id }, { $set: { emailed_at: new Date() } })).catch((err) => console.error("[signup-gate] let-in email:", err?.message || err));
     }
     launchChanged();
     return next.length;
+}
+
+// ── The let-in link (owner, 2026-11-30) ──
+// https://chat.classgrid.in/join/<key>: the website, or the Classgrid phone app when it is installed (an Android App
+// Link). Opening it proves the email, as its code did when the person first tried, so the sign-up goes on from the
+// password with the name already in. It works only while the person is let in (not after the account is made) and
+// for INVITE_DAYS days.
+const INVITE_DAYS = 14;
+const hashInvite = (key) => crypto.createHash("sha256").update(String(key)).digest("hex");
+export const inviteLink = (key) => `https://chat.classgrid.in/join/${encodeURIComponent(key)}`;
+
+/** The waitlist row a let-in link belongs to, or null when the link is wrong, used or ran out */
+export async function findInvite(key) {
+    const k = String(key || "").trim();
+    if (!/^[A-Za-z0-9_-]{20,100}$/.test(k)) return null;
+    return SignupWaitlist.findOne({ invite_hash: hashInvite(k), status: "let_in", invite_expires_at: { $gt: new Date() } }).select("email name via").lean();
 }
 
 // ── The two waitlist emails (owner, 2026-11-30: an email must say WHY the person could not sign up, and what happens next) ──
@@ -195,13 +219,14 @@ async function waitlistEmail({ email, name }) {
     });
 }
 
-/** Sent when the person is let in: why they were waiting, that their place is ready, and how to sign up */
-async function letInEmail({ email, name, createdAt }) {
+/** Sent when the person is let in: why they were waiting, that their place is ready, and their own sign-up link */
+async function letInEmail({ email, name, createdAt, invite }) {
     const [{ sendEmail }, { baseTemplate }] = await Promise.all([import("./aws-ses.service.js"), import("./email-templates.service.js")]);
     const first = firstName(name);
     const hello = first ? `Hi ${escHtml(first)},` : "Hi,";
     const e = escHtml(email);
     const tried = indiaDate(createdAt);
+    const link = invite ? inviteLink(invite) : SIGNUP_LINK;
     await sendEmail({
         fromName: "Classgrid",
         fromEmail: "hello@classgrid.in",
@@ -215,12 +240,16 @@ async function letInEmail({ email, name, createdAt }) {
                 `<p>Good news: there's now room for you on Classgrid, and you can make your account.</p>` +
                 box(`<p style="margin:0 0 6px"><strong>Why you're getting this email</strong></p><p style="margin:0">On ${escHtml(tried)}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.</p>`) +
                 `<p style="margin:0 0 6px"><strong>How to sign up</strong></p>` +
-                `<ul><li>Open Classgrid and sign up with <strong>${e}</strong>. Google, GitHub or an email code all work, as long as it's this email address.</li>` +
-                `<li>Your place is kept for this address, so it works even if sign-ups fill up again for others.</li></ul>` +
-                button(SIGNUP_LINK, "Make my account") +
+                (invite
+                    ? `<ul><li>Tap <strong>Make my account</strong> below. Your email (<strong>${e}</strong>) is already confirmed and your name is already filled in, so there's no new code to enter.</li>` +
+                      `<li>Choose a password and add your WhatsApp number, age and role, and you're in.</li>` +
+                      `<li>On a phone with the Classgrid app, the button opens the app. This link is only for you and works for ${INVITE_DAYS} days.</li></ul>`
+                    : `<ul><li>Open Classgrid and sign up with <strong>${e}</strong>. Google, GitHub or an email code all work, as long as it's this email address.</li>` +
+                      `<li>Your place is kept for this address, so it works even if sign-ups fill up again for others.</li></ul>`) +
+                button(link, "Make my account") +
                 `<p>Welcome to Classgrid,<br>The Classgrid team</p>`,
         }),
-        text: `${first ? `Hi ${first},` : "Hi,"}\n\nGood news: there's now room for you on Classgrid, and you can make your account.\n\nWhy you're getting this email: On ${tried}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.\n\nHow to sign up:\n- Open Classgrid and sign up with ${email}. Google, GitHub or an email code all work, as long as it's this email address.\n- Your place is kept for this address, so it works even if sign-ups fill up again for others.\n\nMake my account: ${SIGNUP_LINK}\n\nWelcome to Classgrid,\nThe Classgrid team`,
+        text: `${first ? `Hi ${first},` : "Hi,"}\n\nGood news: there's now room for you on Classgrid, and you can make your account.\n\nWhy you're getting this email: On ${tried}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.\n\nHow to sign up:\n${invite ? `- Open the link below. Your email (${email}) is already confirmed and your name is already filled in, so there's no new code to enter.\n- Choose a password and add your WhatsApp number, age and role, and you're in.\n- On a phone with the Classgrid app, the link opens the app. It is only for you and works for ${INVITE_DAYS} days.` : `- Open Classgrid and sign up with ${email}. Google, GitHub or an email code all work, as long as it's this email address.\n- Your place is kept for this address, so it works even if sign-ups fill up again for others.`}\n\nMake my account: ${link}\n\nWelcome to Classgrid,\nThe Classgrid team`,
     });
 }
 /** For a test send from a script (both emails, to one address) */

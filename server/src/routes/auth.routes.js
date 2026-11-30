@@ -140,6 +140,8 @@ router.post("/logout", authController.logout);
 // --- Chat Agent Real Auth Flow ---
 router.post("/chat/send-email-otp", authController.chatSendEmailOtp);
 router.post("/chat/verify-email-otp", authController.chatVerifyEmailOtp);
+// The waitlist let-in link (the email "Make my account" button): counts as the email code
+router.post("/chat/waitlist-invite", loginLimiter, authController.chatWaitlistInvite);
 router.post("/chat/save-password", authController.chatSavePassword);
 router.post("/chat/send-whatsapp-otp", authController.chatSendWhatsappOtp);
 router.post("/chat/verify-whatsapp-otp-step", authController.chatVerifyWhatsappOtpStep);

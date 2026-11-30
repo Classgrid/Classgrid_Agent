@@ -33,13 +33,16 @@ const waitlist = [];
 const findRow = (f) => waitlist.find((r) => r.email === f.email && (!f.status || r.status === f.status));
 mock.module("../src/models/SignupWaitlist.js", {
     defaultExport: {
-        findOne: (f) => lean(findRow(f) || null),
+        findOne: (f) => lean((f.invite_hash
+            ? waitlist.find((r) => r.invite_hash === f.invite_hash && r.status === f.status && r.invite_expires_at > f.invite_expires_at.$gt)
+            : findRow(f)) || null),
         updateOne: async (f, u) => {
-            let row = waitlist.find((r) => (f._id ? r._id === f._id : r.email === f.email));
-            if (!row && u.$setOnInsert) { row = { _id: `w${waitlist.length + 1}`, tries: 0, createdAt: new Date(Date.now() + waitlist.length), ...u.$setOnInsert }; waitlist.push(row); }
+            let row = waitlist.find((r) => (f._id ? r._id === f._id : r.email === f.email) && (!f.status || r.status === f.status));
+            let upserted = 0;
+            if (!row && u.$setOnInsert) { row = { _id: `w${waitlist.length + 1}`, tries: 0, createdAt: new Date(Date.now() + waitlist.length), ...u.$setOnInsert }; waitlist.push(row); upserted = 1; }
             if (row && u.$inc) for (const [k, v] of Object.entries(u.$inc)) row[k] = (row[k] || 0) + v;
             if (row && u.$set) Object.assign(row, u.$set);
-            return { matchedCount: row ? 1 : 0 };
+            return { matchedCount: row ? 1 : 0, modifiedCount: row && !upserted ? 1 : 0, upsertedCount: upserted };
         },
         find: (f) => {
             const rows = waitlist.filter((r) => !f.status || r.status === f.status).sort((a, b) => a.createdAt - b.createdAt);
@@ -51,7 +54,8 @@ mock.module("../src/models/SignupWaitlist.js", {
     },
 });
 const emails = [];
-mock.module("../src/services/aws-ses.service.js", { namedExports: { sendEmail: async (m) => { emails.push(m.to); } } });
+const sent = [];
+mock.module("../src/services/aws-ses.service.js", { namedExports: { sendEmail: async (m) => { sent.push(m); if (/You're in/.test(m.subject)) emails.push(m.to); } } });
 mock.module("../src/services/email-templates.service.js", { namedExports: { baseTemplate: ({ content }) => content } });
 
 const gate = await import("../src/services/signup-gate.service.js");
@@ -123,6 +127,29 @@ test("let the next N in: the oldest go first, are emailed, and pass while paused
     a.done();
     assert.equal(waitlist.find((r) => r.email === "a@x.in").status, "joined");
     assert.equal((await gate.gateNewAccount({ email: "c@x.in" })).ok, false);
+});
+
+test("waitlist emails: why on the first turn-away only; the let-in email carries a link that works until signed up", async () => {
+    reset();
+    sent.length = 0;
+    setSettings({ signups_paused: true });
+    await gate.gateNewAccount({ email: "d@x.in", name: "Dev Rao" });
+    await gate.gateNewAccount({ email: "d@x.in", name: "Dev Rao" });
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(sent.filter((m) => m.subject === "You're on the Classgrid waitlist").length, 1);
+    await gate.letNextIn(1);
+    await new Promise((r) => setTimeout(r, 10));
+    const letIn = sent.find((m) => /You're in/.test(m.subject));
+    const key = /chat\.classgrid\.in\/join\/([A-Za-z0-9_-]+)/.exec(letIn.text)?.[1];
+    assert.ok(key, "the let-in email has the link");
+    const row = await gate.findInvite(key);
+    assert.equal(row?.email, "d@x.in");
+    assert.equal(await gate.findInvite("x".repeat(32)), null);
+    const made = await gate.gateNewAccount({ email: "d@x.in" });
+    assert.equal(made.ok, true);
+    made.done();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(await gate.findInvite(key), null, "used once the account is made");
 });
 
 test("messages a day: the number set, then refused; no limit when -1", async () => {

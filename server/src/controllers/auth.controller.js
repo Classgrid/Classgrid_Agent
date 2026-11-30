@@ -126,7 +126,7 @@ import { RecaptchaVerificationError, verifyRecaptchaToken } from "../services/re
 import { isPublicChatAccount, needsChatOnboarding, isSharedTestWhatsapp, readableJobRole, whatsappStepDone } from "../utils/chat-onboarding.js";
 import { isWebsiteOrigin } from "../utils/client-app.js";
 import { isFeatureOn, sendFeatureOff } from "../services/feature-flag.service.js";
-import { gateNewAccount, sendWaitlisted } from "../services/signup-gate.service.js";
+import { gateNewAccount, sendWaitlisted, findInvite } from "../services/signup-gate.service.js";
 import { ageGiven, ageProblem } from "../utils/min-age.js";
 import { CODE_TTL_MINUTES, CODE_TTL_MS, CODE_MAX_TRIES, codeExpiresAt } from "../utils/code-lifetime.js";
 import { checkSignupCode } from "../services/signup-code.service.js";
@@ -3399,6 +3399,72 @@ export const chatSendEmailOtp = async (req, res) => {
     }
 };
 
+// The part after an email is proven (the email code was right, or the waitlist's let-in link was opened): find the
+// account or make the new one (the launch's sign-up gate first), then answer with a login token when the account is
+// finished, and always with the short-lived email ticket that /chat/save-password and /chat/finalize-onboarding need.
+async function finishVerifiedEmail(req, res, { email, name, editor, via = "email" }) {
+    // Find or create user (an added email of an account is that account)
+    let user = await findByAnyEmail(User, email);
+    let isNewAccount = false;
+    // Feature flags: while Sign-up is off (super admin > Feature flags) no new account is made; people who
+    // already have one sign in as usual
+    if (!user && !(await isFeatureOn("signup"))) return sendFeatureOff(res, "signup");
+    if (!user) {
+        // The launch's sign-up limits (Super Admin > Launch): paused or full puts the person on the waitlist
+        const gate = await gateNewAccount({ email, name, via });
+        if (!gate.ok) return sendWaitlisted(res, gate.body);
+        isNewAccount = true;
+        try {
+            user = await User.create({
+                email: email.toLowerCase(),
+                name: name || email.split('@')[0],
+                role: 'user', // Default valid role for public chat
+                password: null, // set by /chat/save-password; until then they sign in with an email code
+                isEmailVerified: true,
+                organization_id: "6ac4b95e0f8a97f45e98b0ff" // Required for public chat users
+            });
+        } catch (e) { gate.giveBack(); throw e; }
+        gate.done();
+    }
+
+    const needsOnboarding = !whatsappStepDone(user) || !user.metadata?.age;
+
+    let token = null;
+    try {
+        if (!needsOnboarding) {
+            token = await generateToken(user, req);
+            setTokenCookie(res, token, req);
+        } else if (editor === true) {
+            // Signing in to the Classgrid extension: the verified email is enough (no WhatsApp step there). No cookie: the
+            // page only uses it to get the editor's own login (/editor-code); the website still asks for WhatsApp.
+            token = await generateToken(user, req);
+        }
+    } catch (e) { if (isDeviceLimitError(e)) return sendDeviceLimit(res, e); throw e; }
+    recordLoginMethod(res, req, user, "email"); // the email was proven (its code, or its let-in link)
+
+    // Short-lived proof that this email was verified, required by chatFinalizeOnboarding.
+    // No `id` claim, so it can never be used as a login token.
+    const emailVerifiedTicket = jwt.sign(
+        { purpose: CHAT_EMAIL_TICKET_PURPOSE, email: String(email).toLowerCase().trim(), uid: user._id.toString(), newAccount: isNewAccount },
+        JWT_SECRET,
+        { expiresIn: '30m' }
+    );
+
+    res.json({
+        message: 'Email verified',
+        token,
+        emailVerifiedTicket,
+        user: {
+            id: user._id,
+            email: user.email,
+            name: user.name,
+            role: user.role,
+            organization_id: user.organization_id || null,
+            metadata: user.metadata || {}
+        }
+    });
+}
+
 export const chatVerifyEmailOtp = async (req, res) => {
     try {
         await connectDB();
@@ -3411,68 +3477,29 @@ export const chatVerifyEmailOtp = async (req, res) => {
         if (state === 'tries') return res.status(400).json({ message: TOO_MANY_CODE_TRIES });
         if (state !== 'ok') return res.status(400).json({ message: 'Invalid or expired OTP' });
 
-        // Find or create user (an added email of an account is that account)
-        let user = await findByAnyEmail(User, email);
-        let isNewAccount = false;
-        // Feature flags: while Sign-up is off (super admin > Feature flags) no new account is made; people who
-        // already have one sign in as usual
-        if (!user && !(await isFeatureOn("signup"))) return sendFeatureOff(res, "signup");
-        if (!user) {
-            // The launch's sign-up limits (Super Admin > Launch): paused or full puts the person on the waitlist
-            const gate = await gateNewAccount({ email, name, via: "email" });
-            if (!gate.ok) return sendWaitlisted(res, gate.body);
-            isNewAccount = true;
-            try {
-                user = await User.create({
-                    email: email.toLowerCase(),
-                    name: name || email.split('@')[0],
-                    role: 'user', // Default valid role for public chat
-                    password: null, // set by /chat/save-password; until then they sign in with an email code
-                    isEmailVerified: true,
-                    organization_id: "6ac4b95e0f8a97f45e98b0ff" // Required for public chat users
-                });
-            } catch (e) { gate.giveBack(); throw e; }
-            gate.done();
-        }
-
-        const needsOnboarding = !whatsappStepDone(user) || !user.metadata?.age;
-
-        let token = null;
-        try {
-            if (!needsOnboarding) {
-                token = await generateToken(user, req);
-                setTokenCookie(res, token, req);
-            } else if (editor === true) {
-                // Signing in to the Classgrid extension: the verified email is enough (no WhatsApp step there). No cookie: the
-                // page only uses it to get the editor's own login (/editor-code); the website still asks for WhatsApp.
-                token = await generateToken(user, req);
-            }
-        } catch (e) { if (isDeviceLimitError(e)) return sendDeviceLimit(res, e); throw e; }
-        recordLoginMethod(res, req, user, "email"); // the email code was correct
-
-        // Short-lived proof that this email was verified, required by chatFinalizeOnboarding.
-        // No `id` claim, so it can never be used as a login token.
-        const emailVerifiedTicket = jwt.sign(
-            { purpose: CHAT_EMAIL_TICKET_PURPOSE, email: String(email).toLowerCase().trim(), uid: user._id.toString(), newAccount: isNewAccount },
-            JWT_SECRET,
-            { expiresIn: '30m' }
-        );
-
-        res.json({
-            message: 'Email verified',
-            token,
-            emailVerifiedTicket,
-            user: {
-                id: user._id,
-                email: user.email,
-                name: user.name,
-                role: user.role,
-                organization_id: user.organization_id || null,
-                metadata: user.metadata || {}
-            }
-        });
+        await finishVerifiedEmail(req, res, { email, name, editor, via: "email" });
     } catch (e) {
         console.error('chatVerifyEmailOtp Error:', e.message, e.stack);
+        res.status(500).json({ message: e.message });
+    }
+};
+
+// POST /api/auth/chat/waitlist-invite { invite, editor? }: the let-in email's "Make my account" link
+// (https://chat.classgrid.in/join/<invite>, on the website or in the phone app). The person proved this email with its
+// code when they first tried and were put on the waitlist, and the link was emailed to that address only, so opening
+// it counts as the email code: the answer is the same as /chat/verify-email-otp's (the account is made with the name
+// they gave, and the email ticket for the password and the last steps). The link works only while they are let in and
+// not yet signed up, and for 14 days (signup-gate.service.js findInvite).
+export const chatWaitlistInvite = async (req, res) => {
+    try {
+        await connectDB();
+        const row = await findInvite(req.body?.invite);
+        if (!row) {
+            return res.status(400).json({ code: "invite_invalid", message: "This sign-up link has expired or was already used. Sign up with your email as usual, or sign in if you already made your account." });
+        }
+        await finishVerifiedEmail(req, res, { email: row.email, name: row.name, editor: req.body?.editor === true, via: row.via || "email" });
+    } catch (e) {
+        console.error('chatWaitlistInvite Error:', e.message, e.stack);
         res.status(500).json({ message: e.message });
     }
 };

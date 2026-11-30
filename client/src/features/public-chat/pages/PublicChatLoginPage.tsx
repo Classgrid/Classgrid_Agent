@@ -14,7 +14,7 @@
 
 import React, { useState, Suspense, useEffect, useRef, useMemo, lazy } from "react";
 import { pendingEditorSignIn } from "@/features/auth/editorHandoff";
-import { useSearchParams, useNavigate } from "react-router-dom";
+import { useSearchParams, useNavigate, useParams } from "react-router-dom";
 import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/marketing_ui/input-otp";
 import { Spinner } from "@/components/marketing_ui/spinner";
@@ -535,6 +535,48 @@ function LoginContent() {
   const [isPasswordFocused, setIsPasswordFocused] = useState(false);
   const [countdown, setCountdown] = useState(0);
   const [otpExpired, setOtpExpired] = useState(false);
+
+  // The waitlist's let-in link, /join/<invite> ("Make my account" in the email): the person proved this email with its
+  // code when they first tried, so the server counts the link as that code. The sign-up goes on from the password,
+  // with their email and name already in; a link that ran out or was used shows its reason on the first step.
+  const { invite } = useParams<{ invite?: string }>();
+  const [inviteBusy, setInviteBusy] = useState(() => !!invite);
+  // The sign-up came from the let-in link (the verified step says so instead of "OTP Verified")
+  const [fromInvite, setFromInvite] = useState(false);
+  const inviteRan = useRef(false);
+  useEffect(() => {
+    if (!invite || inviteRan.current) return;
+    inviteRan.current = true;
+    (async () => {
+      try {
+        const res = await apiClient.post("/api/auth/chat/waitlist-invite", { invite, editor: pendingEditorSignIn() ? true : undefined });
+        const user = res.data?.user;
+        const addr = String(user?.email || "").trim();
+        const [first = "", ...rest] = String(user?.name || "").trim().split(/\s+/);
+        window.history.replaceState({}, "", "/login");
+        setEmail(addr);
+        setFirstName(first);
+        setLastName(rest.join(" "));
+        setMode("signup");
+        // (a token: the account is already finished, so this is just a sign-in)
+        if (res.data?.token && !pendingEditorSignIn()) {
+          localStorage.setItem("token", res.data.token);
+          window.location.href = "/";
+          return;
+        }
+        setEmailVerifiedTicket(res.data?.emailVerifiedTicket || "");
+        saveOnboarding({ email: addr, firstName: first, lastName: rest.join(" "), ticket: res.data?.emailVerifiedTicket || "", step: "otp_verified" });
+        setFromInvite(true);
+        setStep("otp_verified");
+      } catch (err: any) {
+        window.history.replaceState({}, "", "/login");
+        if (!takeWaitlist(err, "")) setError(err?.message && typeof err.message === "string" ? err.message : "This sign-up link didn't work. Sign up with your email as usual.");
+      } finally {
+        setInviteBusy(false);
+      }
+    })();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invite]);
 
   // Google/GitHub sign-in on a new device comes back here as ?device_verify=true&email=… (the server has
   // already emailed a code). Show the code step instead of the plain login screen, like the other login pages.
@@ -1121,6 +1163,16 @@ function LoginContent() {
     }
   };
 
+  // The let-in link is being opened
+  if (inviteBusy) {
+    return (
+      <div className="min-h-screen bg-background text-foreground flex flex-col items-center justify-center gap-3">
+        <Spinner className="size-6" />
+        <p className="text-sm text-muted-foreground">Opening your sign-up…</p>
+      </div>
+    );
+  }
+
   // Sign-ups paused or full (Super Admin > Launch): the waitlist screen
   if (waitlist !== null) {
     return (
@@ -1305,14 +1357,14 @@ function LoginContent() {
                      <Check className="h-8 w-8" strokeWidth={3} />
                    </div>
                    <div className="text-center space-y-1">
-                     <p className="text-[15px] font-semibold text-emerald-600 dark:text-emerald-500">OTP Verified</p>
+                     <p className="text-[15px] font-semibold text-emerald-600 dark:text-emerald-500">{fromInvite ? "You're off the waitlist" : "OTP Verified"}</p>
                      <p className="text-[13px] font-medium text-slate-500 dark:text-[#888888]">{email}</p>
                    </div>
                  </div>
                  
                  <div className="w-full space-y-3">
                    <p className="text-center text-[13px] text-slate-500 dark:text-[#888888]">
-                     Please set up a password for future logins.
+                     {fromInvite ? "Your email is already confirmed. Set up a password to finish making your account." : "Please set up a password for future logins."}
                    </p>
                    <button
                      onClick={() => setStep("password")}
