@@ -137,6 +137,7 @@ import { toast } from "sonner";
 import { getSocket } from "@/lib/socketClient";
 
 import FilePreviewModal, { type FilePreviewSource } from "./FilePreviewModal";
+import { openFileInStudio } from "@/features/superadmin/components/studioFileView";
 import { DocsImageViewer } from "./DocsImageViewer";
 
 import { SourceChip, type ChatSource } from "./SourceChip";
@@ -3209,6 +3210,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const [pastedTexts, setPastedTexts] = useState<string[]>([]);
   const [editingMode, setEditingMode] = useState<'input' | number | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
+  // In Studio a file opens in the right pane, in our own viewer (owner, 2026-11-30); elsewhere in the full-screen viewer
+  const showFile = (f: FilePreviewSource) => { if (!openFileInStudio(f)) setPreviewFile(f); };
   // File cards in the answer (PDF, Word, PowerPoint, Excel) open in the chat's own file viewer
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isRestoredRef = useRef(false);
@@ -6897,7 +6900,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 return (
                                   <div
                                     key={`${att.name}-${i}`}
-                                    onClick={() => setPreviewFile({ name: att.name, src: att.url, mimeType: extension === 'pdf' ? 'application/pdf' : att.mimeType })}
+                                    onClick={() => showFile({ name: att.name, src: att.url, mimeType: extension === 'pdf' ? 'application/pdf' : att.mimeType })}
                                     className="bg-white dark:bg-[#151515] rounded-xl border border-slate-200/80 dark:border-white/10 flex items-center justify-between p-4 shadow-sm dark:shadow-none w-full hover:bg-slate-50 dark:hover:bg-[#1a1a1a] transition-all duration-500 ease-in-out cursor-pointer group"
                                   >
                                     <div className="flex items-center gap-3 overflow-hidden">
@@ -7238,7 +7241,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                             {att.status === "done" && att.url && (
                               <button
                                 type="button"
-                                onClick={() => setPreviewFile({ name: att.name, src: att.url!, mimeType: att.type })}
+                                onClick={() => showFile({ name: att.name, src: att.url!, mimeType: att.type })}
                                 className="absolute inset-0 w-full h-full cursor-pointer z-10"
                                 title="Preview file"
                               />
@@ -8075,7 +8078,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                       {att.status === "done" && att.url && (
                                         <button
                                           type="button"
-                                          onClick={() => setPreviewFile({ name: att.name, src: att.url!, mimeType: att.type })}
+                                          onClick={() => showFile({ name: att.name, src: att.url!, mimeType: att.type })}
                                           className="absolute inset-0 w-full h-full cursor-pointer z-10"
                                           title="Preview file"
                                         />

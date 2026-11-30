@@ -31,11 +31,14 @@ import { Spinner } from "@/components/marketing_ui/spinner";
 import { LiveDocView } from "@/features/live-docs/LiveDocView";
 import { SharePageView } from "@/features/share-pages/SharePageView";
 import { OPEN_DOC_EVENT } from "@/features/live-docs/docContext";
+import StudioFileViewTab from "@/features/superadmin/components/StudioFileViewTab";
+import { OPEN_FILE_VIEW_EVENT, type StudioFileView } from "@/features/superadmin/components/studioFileView";
 
-type TabKind = "browser" | "review" | "files" | "terminal" | "project" | "shots" | "uploads" | "file" | "agents" | "doc" | "page";
+type TabKind = "browser" | "review" | "files" | "terminal" | "project" | "shots" | "uploads" | "file" | "agents" | "doc" | "page" | "view";
 // path: a "file" tab's file on this computer (desktop app). docId, title: a "doc" tab's live doc (owner, 2026-11-16:
-// a doc opens beside the chat, where the AI is asked to change it)
-type Tab = { id: string; kind: TabKind; path?: string; docId?: string; title?: string };
+// a doc opens beside the chat, where the AI is asked to change it). view: a "view" tab's file opened from the chat (a
+// PDF, Word, Excel, PowerPoint, picture or video in our own viewer, owner, 2026-11-30), kept across a refresh
+type Tab = { id: string; kind: TabKind; path?: string; docId?: string; title?: string; view?: StudioFileView };
 
 const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   browser: { label: "Browser", Icon: Globe },
@@ -50,6 +53,7 @@ const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   doc: { label: "Doc", Icon: FileText },
   // (a published page, chat.classgrid.in/p/<id>, beside the chat: its id is in docId)
   page: { label: "Page", Icon: AppWindow },
+  view: { label: "File", Icon: FileText },
 };
 
 // One easing for every slide in Studio: fast start, soft stop
@@ -64,11 +68,13 @@ const MIN_CHAT = 320;
 
 // The pane's tabs and the selected one, kept across a refresh
 const TABS_KEY = "cg_studio_tabs";
-const TAB_KINDS = new Set<TabKind>(["browser", "review", "files", "terminal", "project", "shots", "uploads", "file", "agents", "doc", "page"]);
+const TAB_KINDS = new Set<TabKind>(["browser", "review", "files", "terminal", "project", "shots", "uploads", "file", "agents", "doc", "page", "view"]);
+// (a file tab whose file was only on the screen, not at a link, can't come back after a refresh)
+const keptView = (t: Tab) => t.kind !== "view" || (typeof t.view?.src === "string" && /^https?:\/\//i.test(t.view.src) && typeof t.view.name === "string");
 function readTabs(): { tabs: Tab[]; active: string | null } {
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
-    const tabs = Array.isArray(saved?.tabs) ? (saved.tabs as Tab[]).filter((t) => t && typeof t.id === "string" && TAB_KINDS.has(t.kind) && (t.kind !== "file" || typeof t.path === "string") && ((t.kind !== "doc" && t.kind !== "page") || /^[0-9a-f]{24}$/i.test(String(t.docId || "")))) : [];
+    const tabs = Array.isArray(saved?.tabs) ? (saved.tabs as Tab[]).filter((t) => t && typeof t.id === "string" && TAB_KINDS.has(t.kind) && (t.kind !== "file" || typeof t.path === "string") && ((t.kind !== "doc" && t.kind !== "page") || /^[0-9a-f]{24}$/i.test(String(t.docId || ""))) && keptView(t)) : [];
     if (tabs.length) return { tabs, active: tabs.some((t) => t.id === saved.active) ? saved.active : tabs[0]!.id };
   } catch { /* storage blocked */ }
   return { tabs: [{ id: "browser-1", kind: "browser" }], active: "browser-1" };
@@ -104,7 +110,8 @@ export function StudioModePage() {
   const [tabs, setTabs] = useState<Tab[]>(() => readTabs().tabs);
   const [active, setActive] = useState<string | null>(() => readTabs().active);
   useEffect(() => {
-    try { localStorage.setItem(TABS_KEY, JSON.stringify({ tabs, active })); } catch { /* storage blocked */ }
+    // (a file tab is kept by its link; a file only on this screen is not written down)
+    try { localStorage.setItem(TABS_KEY, JSON.stringify({ tabs: tabs.map((t) => (t.view ? { ...t, view: { ...t.view, file: undefined } } : t)), active })); } catch { /* storage blocked */ }
   }, [tabs, active]);
   const rowRef = useRef<HTMLDivElement>(null);
   const reduce = useReducedMotion();
@@ -307,6 +314,26 @@ export function StudioModePage() {
     };
     window.addEventListener(OPEN_LOCAL_FILE_EVENT, onOpen);
     return () => { window.removeEventListener(OPEN_LOCAL_FILE_EVENT, onOpen); (window as unknown as { __cgStudioFiles?: boolean }).__cgStudioFiles = false; };
+  }, []);
+
+  // A file opened from the chat (an attachment, a file the AI made) opens in its own tab here, in our own viewer, not
+  // full screen; the same file opens in the tab it already has (owner, 2026-11-30)
+  useEffect(() => {
+    (window as unknown as { __cgStudioFileViews?: boolean }).__cgStudioFileViews = true;
+    const onOpen = (e: Event) => {
+      const view = (e as CustomEvent<StudioFileView>).detail;
+      if (!view?.src) return;
+      setPane((p) => (p.open ? p : { ...p, open: true }));
+      setTabs((t) => {
+        const same = t.find((x) => x.kind === "view" && x.view?.src === view.src);
+        if (same) { setActive(same.id); return t; }
+        const id = `view-${Date.now()}`;
+        setActive(id);
+        return [...t, { id, kind: "view", view }];
+      });
+    };
+    window.addEventListener(OPEN_FILE_VIEW_EVENT, onOpen);
+    return () => { window.removeEventListener(OPEN_FILE_VIEW_EVENT, onOpen); (window as unknown as { __cgStudioFileViews?: boolean }).__cgStudioFileViews = false; };
   }, []);
 
   // A live doc opens in its own tab beside the chat (the same doc opens in the tab it already has): from the chat's
@@ -763,7 +790,7 @@ export function StudioModePage() {
                       {tabs.map((t) => {
                         const info = TAB_INFO[t.kind];
                         const Icon = info.Icon;
-                        const label = t.kind === "file" && t.path ? baseName(t.path) : t.kind === "doc" || t.kind === "page" ? tabTitle(t.title) || info.label : t.kind === "browser" && browserPage.url ? browserPage.title || hostOf(browserPage.url) : info.label;
+                        const label = t.kind === "file" && t.path ? baseName(t.path) : t.kind === "view" && t.view ? t.view.name || info.label : t.kind === "doc" || t.kind === "page" ? tabTitle(t.title) || info.label : t.kind === "browser" && browserPage.url ? browserPage.title || hostOf(browserPage.url) : info.label;
                         const on = t.id === active;
                         return (
                           <motion.div
@@ -781,7 +808,7 @@ export function StudioModePage() {
                             {t.kind === "file" && t.path
                               ? <span className="relative flex"><FileBadge path={t.path} /></span>
                               : t.kind === "browser" && browserPage.url ? <SiteIcon url={browserPage.url} /> : <Icon className="relative size-4 shrink-0" />}
-                            {!compactTabs && <span className={`relative ${t.kind === "file" || t.kind === "browser" ? "max-w-[160px] truncate" : t.kind === "doc" || t.kind === "page" ? "whitespace-nowrap" : ""}`}>{label}</span>}
+                            {!compactTabs && <span className={`relative ${t.kind === "file" || t.kind === "view" || t.kind === "browser" ? "max-w-[160px] truncate" : t.kind === "doc" || t.kind === "page" ? "whitespace-nowrap" : ""}`}>{label}</span>}
                             <button
                               onClick={(e) => { e.stopPropagation(); closeTab(t.id); }}
                               className={`relative flex items-center justify-center size-5 rounded hover:bg-foreground/10 transition-[opacity,background-color] duration-150 ${on ? "opacity-100" : "opacity-0 group-hover:opacity-100"}`}
@@ -870,6 +897,7 @@ export function StudioModePage() {
                     {activeTab?.kind === "shots" && <StudioShotsView />}
                     {activeTab?.kind === "uploads" && <StudioUploadsView />}
                     {activeTab?.kind === "file" && activeTab.path && <StudioLocalFileView path={activeTab.path} />}
+                    {activeTab?.kind === "view" && activeTab.view && <StudioFileViewTab key={activeTab.id} view={activeTab.view} />}
                     {activeTab?.kind === "agents" && <StudioAgentsView />}
                     {activeTab?.kind === "doc" && activeTab.docId && (
                       <LiveDocView

@@ -8,6 +8,8 @@ import {
   Github, Globe, MapPin, PenTool, BookOpen, FileSpreadsheet, ClipboardList, HardDrive, Play,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { openFileInStudio } from '@/features/superadmin/components/studioFileView';
+import { CustomVideoPlayer } from '@/features/shared/components/CustomVideoPlayer';
 const FilePreviewModal = React.lazy(() => import('./FilePreviewModal'));
 
 // ─── Shared pieces ───
@@ -42,6 +44,27 @@ function OpenIcon({ href }: { href: string }) {
     </a>
   );
 }
+/**
+ * Open in our own viewer (owner, 2026-11-30: our PDF, Word, Excel, PowerPoint, picture and video viewers, never a
+ * browser tab or an outside one): in Studio the file opens in the right pane, elsewhere in the full-screen viewer.
+ */
+function ViewIcon({ href, name, mime }: { href: string; name: string; mime?: string }) {
+  const [open, setOpen] = useState(false);
+  const source = { name, src: href, mimeType: mime };
+  return (
+    <>
+      <button type="button" onClick={() => { if (!openFileInStudio(source)) setOpen(true); }} title="Open" aria-label="Open" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-[#9a9a9a] dark:hover:bg-[#262626] dark:hover:text-white transition-colors cursor-pointer">
+        <ExternalLink className="h-4 w-4" />
+      </button>
+      {open && createPortal(
+        <React.Suspense fallback={null}>
+          <FilePreviewModal file={source} onClose={() => setOpen(false)} />
+        </React.Suspense>,
+        document.body,
+      )}
+    </>
+  );
+}
 function DownloadButton({ href }: { href: string }) {
   return (
     <a href={href} download target="_blank" rel="noreferrer" className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full bg-slate-900 px-3 text-[12.5px] font-medium text-white hover:bg-slate-700 dark:bg-white dark:text-black dark:hover:bg-slate-200 transition-colors">
@@ -61,7 +84,6 @@ type CardProps = { href: string; children?: React.ReactNode };
 // ─── Files ───
 /** 1. PDF: Open shows it in our own PDF viewer inside the app (owner, 2026-11-29), or download */
 function PdfCard({ href, children }: CardProps) {
-  const [open, setOpen] = useState(false);
   const title = nameFrom(children, fileName(href));
   return (
     <Shell>
@@ -70,19 +92,8 @@ function PdfCard({ href, children }: CardProps) {
         tint="bg-red-500/10 text-red-600 dark:text-red-400"
         title={title}
         sub="PDF document"
-        actions={<>
-          <button type="button" onClick={() => setOpen(true)} title="Open" aria-label="Open" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-[#9a9a9a] dark:hover:bg-[#262626] dark:hover:text-white transition-colors cursor-pointer">
-            <ExternalLink className="h-4 w-4" />
-          </button>
-          <DownloadButton href={href} />
-        </>}
+        actions={<><ViewIcon href={href} name={title} mime="application/pdf" /><DownloadButton href={href} /></>}
       />
-      {open && createPortal(
-        <React.Suspense fallback={null}>
-          <FilePreviewModal file={{ name: title, src: href, mimeType: 'application/pdf' }} onClose={() => setOpen(false)} />
-        </React.Suspense>,
-        document.body,
-      )}
     </Shell>
   );
 }
@@ -95,13 +106,18 @@ function OfficeCard({ href, children, kind }: CardProps & { kind: 'pptx' | 'docx
       : { icon: Sheet, tint: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', sub: 'Excel spreadsheet' };
   return (
     <Shell>
-      <Row icon={meta.icon} tint={meta.tint} title={nameFrom(children, fileName(href))} sub={meta.sub} actions={<><OpenIcon href={href} /><DownloadButton href={href} /></>} />
+      <Row icon={meta.icon} tint={meta.tint} title={nameFrom(children, fileName(href))} sub={meta.sub} actions={<><ViewIcon href={href} name={nameFrom(children, fileName(href))} mime={OFFICE_MIME[kind]} /><DownloadButton href={href} /></>} />
     </Shell>
   );
 }
+const OFFICE_MIME = {
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+} as const;
 /** 5. CSV */
 function CsvCard({ href, children }: CardProps) {
-  return <Shell><Row icon={FileSpreadsheet} tint="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" title={nameFrom(children, fileName(href))} sub="CSV table" actions={<><OpenIcon href={href} /><DownloadButton href={href} /></>} /></Shell>;
+  return <Shell><Row icon={FileSpreadsheet} tint="bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" title={nameFrom(children, fileName(href))} sub="CSV table" actions={<><ViewIcon href={href} name={nameFrom(children, fileName(href))} mime="text/csv" /><DownloadButton href={href} /></>} /></Shell>;
 }
 /** 6–7. Image and GIF: shown big, tap to open */
 function ImageCard({ href, children, gif }: CardProps & { gif?: boolean }) {
@@ -113,7 +129,7 @@ function ImageCard({ href, children, gif }: CardProps & { gif?: boolean }) {
           <img src={href} alt={nameFrom(children, fileName(href))} loading="lazy" onError={() => setFailed(true)} className="block max-h-[300px] w-full object-contain" />
         </a>
       )}
-      <Row icon={ImageIcon} tint="bg-sky-500/10 text-sky-600 dark:text-sky-400" title={nameFrom(children, fileName(href))} sub={gif ? 'GIF animation' : 'Image'} actions={<><OpenIcon href={href} /><DownloadButton href={href} /></>} />
+      <Row icon={ImageIcon} tint="bg-sky-500/10 text-sky-600 dark:text-sky-400" title={nameFrom(children, fileName(href))} sub={gif ? 'GIF animation' : 'Image'} actions={<><ViewIcon href={href} name={nameFrom(children, fileName(href))} mime={gif ? 'image/gif' : undefined} /><DownloadButton href={href} /></>} />
     </Shell>
   );
 }
@@ -121,8 +137,9 @@ function ImageCard({ href, children, gif }: CardProps & { gif?: boolean }) {
 function VideoCard({ href, children }: CardProps) {
   return (
     <Shell wide>
-      <video src={href} controls preload="metadata" className="block max-h-[320px] w-full bg-black" />
-      <Row icon={Film} tint="bg-violet-500/10 text-violet-600 dark:text-violet-400" title={nameFrom(children, fileName(href))} sub="Video" actions={<><OpenIcon href={href} /><DownloadButton href={href} /></>} />
+      {/* (our own video player, not the browser's) */}
+      <span className="block max-h-[320px] w-full overflow-hidden bg-black"><CustomVideoPlayer url={href} title={nameFrom(children, fileName(href))} /></span>
+      <Row icon={Film} tint="bg-violet-500/10 text-violet-600 dark:text-violet-400" title={nameFrom(children, fileName(href))} sub="Video" actions={<><ViewIcon href={href} name={nameFrom(children, fileName(href))} mime="video/mp4" /><DownloadButton href={href} /></>} />
     </Shell>
   );
 }

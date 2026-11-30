@@ -44,6 +44,7 @@ import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlaye
 const EditorPdfPreview = React.lazy(() => import("./EditorPdfPreview"));
 const PptxPreview = React.lazy(() => import("./pptx/PptxPreview"));
 const SheetPreview = React.lazy(() => import("./pptx/SheetPreview"));
+const DocxPreview = React.lazy(() => import("./pptx/DocxPreview"));
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -129,12 +130,9 @@ function isSheet(mime: string) {
   ].includes(mime);
 }
 function isText(mime: string) { return mime.startsWith("text/") || ["application/json", "application/xml", "application/rtf"].includes(mime); }
-function isOfficeDoc(mime: string) {
-  return [
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-  ].includes(mime);
-}
+// Word: a .docx is drawn by our own viewer (DocxPreview); an old .doc has nothing we can draw, so it gets the
+// download card like any other file
+function isDocx(mime: string) { return mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
 // Archives, installers, fonts, design files: nothing to draw, so the viewer shows what the file is and offers it
 function isArchive(mime: string) {
   return [
@@ -152,9 +150,11 @@ function formatSize(bytes: number) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-// ─── Main Component ───────────────────────────────────────────────────────────
+// ─── The viewer itself, shared by this modal and a shared file's page (owner, 2026-11-30: "use our own viewers
+// everywhere, never a default one") ───────────────────────────────────────────
 
-export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPrev, onNext }: FilePreviewModalProps) {
+/** The viewer's state for a file: its type, its address, zoom and turn (pictures), and a text file's words */
+export function useFileViewer(file: FilePreviewSource | null) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [rotation, setRotation] = useState(0);
@@ -187,6 +187,160 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
 
   // Reset zoom/rotation when file changes
   useEffect(() => { setZoom(1); setRotation(0); }, [file]);
+  return { mime, srcUrl, zoom, setZoom, rotation, setRotation, textContent };
+}
+export type FileViewerState = ReturnType<typeof useFileViewer>;
+
+/** Saves the file under its name */
+export function downloadPreviewFile(file: FilePreviewSource | null, srcUrl: string | null) {
+  if (!srcUrl && !file) return;
+  const a = document.createElement("a");
+  a.href = srcUrl || "";
+  a.download = file?.name || "download";
+  a.click();
+}
+
+/** The file in our own viewer: pictures, PDF, PowerPoint, Excel/CSV, text, video, audio, and a card for the rest */
+export function FileViewerBody({ file, v, onDownload }: { file: FilePreviewSource; v: FileViewerState; onDownload?: () => void }) {
+  const { mime, srcUrl, zoom, rotation, textContent } = v;
+  const handleDownload = onDownload || (() => downloadPreviewFile(file, srcUrl));
+  return (
+    <>
+          {/* Image viewer */}
+          {isImage(mime) && srcUrl && (
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ duration: 0.2 }}
+              className="flex items-center justify-center"
+            >
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={srcUrl}
+                alt={file.name}
+                draggable={false}
+                style={{
+                  transform: `scale(${zoom}) rotate(${rotation}deg)`,
+                  transition: "transform 0.2s ease",
+                  maxWidth: "90vw",
+                  maxHeight: "80vh",
+                  objectFit: "contain",
+                  borderRadius: 8,
+                }}
+              />
+            </motion.div>
+          )}
+
+          {/* PDF viewer: our own (Studio's pdf.js viewer), everywhere; never the browser's own PDF frame */}
+          {isPDF(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <EditorPdfPreview src={srcUrl} contentUrl={file.contentUrl} />
+            </React.Suspense>
+          )}
+
+          {/* PowerPoint: our own viewer, the slides drawn in the app (no outside viewer, nothing uploaded) */}
+          {isPptx(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <PptxPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
+            </React.Suspense>
+          )}
+
+          {/* Excel and CSV: our own viewer (SheetJS), everywhere, like the PDF and PPTX ones */}
+          {isSheet(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-background overflow-hidden">
+                <SheetPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
+              </div>
+            </React.Suspense>
+          )}
+
+          {/* Word (.docx): our own viewer, the pages drawn in the app (no Microsoft online viewer, nothing sent out) */}
+          {isDocx(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              <DocxPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
+            </React.Suspense>
+          )}
+
+          {/* Plain text viewer */}
+          {isText(mime) && textContent !== null && (
+            <div className="w-full max-w-3xl max-h-[80vh] overflow-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-6 shadow-sm">
+              <pre className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap font-mono leading-relaxed">
+                {textContent}
+              </pre>
+            </div>
+          )}
+
+          {/* Video viewer */}
+          {isVideo(mime) && srcUrl && (
+            <div className="w-full max-w-4xl h-[80vh] rounded-xl border border-border overflow-hidden bg-card flex items-center justify-center shadow-xl">
+              <CustomVideoPlayer url={srcUrl} title={file.name} />
+            </div>
+          )}
+
+          {/* Audio viewer */}
+          {isAudio(mime) && srcUrl && (
+            <div className="w-full max-w-md p-8 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl flex flex-col items-center gap-6">
+              <div className="w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center shrink-0">
+                <Music className="w-10 h-10 text-emerald-600 dark:text-emerald-400" />
+              </div>
+              <p className="text-zinc-900 dark:text-white font-semibold text-lg text-center w-full truncate px-2">{file.name}</p>
+              <audio controls src={srcUrl} className="w-full h-12" />
+            </div>
+          )}
+
+          {/* Archives, installers, fonts, design files: what it is, its size, and a real download */}
+          {isArchive(mime) && (
+            <div className="flex flex-col items-center gap-5 text-center">
+              <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
+                <FileArchive className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
+              </div>
+              <div>
+                <p className="text-zinc-900 dark:text-white font-semibold text-lg mb-1 break-all max-w-[70vw]">{file.name}</p>
+                <p className="text-zinc-500 dark:text-zinc-400 text-sm">
+                  {(file.name.split(".").pop() || "file").toUpperCase()} file{typeof file.src === "string" ? "" : ` · ${formatSize((file.src as { size: number }).size)}`}. Nothing to show inside it here, so download it to open it.
+                </p>
+              </div>
+              <button
+                onClick={handleDownload}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                Download file
+              </button>
+            </div>
+          )}
+
+          {/* Unsupported file type (or local office docs) */}
+          {!isImage(mime) && !isPDF(mime) && !isPptx(mime) && !isSheet(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !isArchive(mime) && !isDocx(mime) && (
+            <div className="flex flex-col items-center gap-5 text-center">
+              <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
+                <File className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
+              </div>
+              <div>
+                <p className="text-zinc-900 dark:text-white font-semibold text-lg mb-1">{file.name}</p>
+                <p className="text-zinc-500 dark:text-zinc-400 text-sm">
+                  This file type cannot be previewed directly.
+                </p>
+              </div>
+              <button
+                onClick={handleDownload}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                Download file
+              </button>
+            </div>
+          )}
+    </>
+  );
+}
+
+// ─── Main Component ───────────────────────────────────────────────────────────
+
+export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPrev, onNext }: FilePreviewModalProps) {
+  const v = useFileViewer(file);
+  const { mime, srcUrl, setZoom, setRotation } = v;
+  const zoom = v.zoom;
 
   const previewRef = useRef<HTMLDivElement | null>(null);
 
@@ -217,13 +371,7 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
     return () => types.forEach((t) => window.removeEventListener(t, keepInsidePreview, true));
   }, [file]);
 
-  const handleDownload = () => {
-    if (!srcUrl && !file) return;
-    const a = document.createElement("a");
-    a.href = srcUrl || "";
-    a.download = file?.name || "download";
-    a.click();
-  };
+  const handleDownload = () => downloadPreviewFile(file, srcUrl);
 
   if (!file) return null;
 
@@ -334,135 +482,7 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
           className="flex-1 flex items-center justify-center overflow-auto p-4"
           onClick={(e) => e.stopPropagation()}
         >
-          {/* Image viewer */}
-          {isImage(mime) && srcUrl && (
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              transition={{ duration: 0.2 }}
-              className="flex items-center justify-center"
-            >
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img
-                src={srcUrl}
-                alt={file.name}
-                draggable={false}
-                style={{
-                  transform: `scale(${zoom}) rotate(${rotation}deg)`,
-                  transition: "transform 0.2s ease",
-                  maxWidth: "90vw",
-                  maxHeight: "80vh",
-                  objectFit: "contain",
-                  borderRadius: 8,
-                }}
-              />
-            </motion.div>
-          )}
-
-          {/* PDF viewer: our own (Studio's pdf.js viewer), everywhere; never the browser's own PDF frame */}
-          {isPDF(mime) && srcUrl && (
-            <React.Suspense fallback={null}>
-              <EditorPdfPreview src={srcUrl} contentUrl={file.contentUrl} />
-            </React.Suspense>
-          )}
-
-          {/* PowerPoint: our own viewer, the slides drawn in the app (no outside viewer, nothing uploaded) */}
-          {isPptx(mime) && srcUrl && (
-            <React.Suspense fallback={null}>
-              <PptxPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
-            </React.Suspense>
-          )}
-
-          {/* Excel and CSV: our own viewer (SheetJS), everywhere, like the PDF and PPTX ones */}
-          {isSheet(mime) && srcUrl && (
-            <React.Suspense fallback={null}>
-              <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-background overflow-hidden">
-                <SheetPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
-              </div>
-            </React.Suspense>
-          )}
-
-          {/* Office Doc viewer (Public URLs only) */}
-          {isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:") && (
-            <div className="w-full max-w-5xl h-[85vh] bg-white rounded-lg border border-zinc-200 dark:border-zinc-700 overflow-hidden flex flex-col">
-              <iframe
-                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(srcUrl)}`}
-                title={file.name}
-                className="w-full flex-1 border-0"
-              />
-            </div>
-          )}
-
-          {/* Plain text viewer */}
-          {isText(mime) && textContent !== null && (
-            <div className="w-full max-w-3xl max-h-[80vh] overflow-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-6 shadow-sm">
-              <pre className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap font-mono leading-relaxed">
-                {textContent}
-              </pre>
-            </div>
-          )}
-
-          {/* Video viewer */}
-          {isVideo(mime) && srcUrl && (
-            <div className="w-full max-w-4xl h-[80vh] rounded-xl border border-border overflow-hidden bg-card flex items-center justify-center shadow-xl">
-              <CustomVideoPlayer url={srcUrl} title={file.name} />
-            </div>
-          )}
-
-          {/* Audio viewer */}
-          {isAudio(mime) && srcUrl && (
-            <div className="w-full max-w-md p-8 rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl flex flex-col items-center gap-6">
-              <div className="w-20 h-20 rounded-full bg-emerald-100 dark:bg-emerald-900/30 flex items-center justify-center shrink-0">
-                <Music className="w-10 h-10 text-emerald-600 dark:text-emerald-400" />
-              </div>
-              <p className="text-zinc-900 dark:text-white font-semibold text-lg text-center w-full truncate px-2">{file.name}</p>
-              <audio controls src={srcUrl} className="w-full h-12" />
-            </div>
-          )}
-
-          {/* Archives, installers, fonts, design files: what it is, its size, and a real download */}
-          {isArchive(mime) && (
-            <div className="flex flex-col items-center gap-5 text-center">
-              <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
-                <FileArchive className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
-              </div>
-              <div>
-                <p className="text-zinc-900 dark:text-white font-semibold text-lg mb-1 break-all max-w-[70vw]">{file.name}</p>
-                <p className="text-zinc-500 dark:text-zinc-400 text-sm">
-                  {(file.name.split(".").pop() || "file").toUpperCase()} file{typeof file.src === "string" ? "" : ` · ${formatSize((file.src as { size: number }).size)}`}. Nothing to show inside it here, so download it to open it.
-                </p>
-              </div>
-              <button
-                onClick={handleDownload}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition-colors"
-              >
-                <Download className="w-4 h-4" />
-                Download file
-              </button>
-            </div>
-          )}
-
-          {/* Unsupported file type (or local office docs) */}
-          {!isImage(mime) && !isPDF(mime) && !isPptx(mime) && !isSheet(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !isArchive(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
-            <div className="flex flex-col items-center gap-5 text-center">
-              <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
-                <File className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
-              </div>
-              <div>
-                <p className="text-zinc-900 dark:text-white font-semibold text-lg mb-1">{file.name}</p>
-                <p className="text-zinc-500 dark:text-zinc-400 text-sm">
-                  This file type cannot be previewed directly.
-                </p>
-              </div>
-              <button
-                onClick={handleDownload}
-                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition-colors"
-              >
-                <Download className="w-4 h-4" />
-                Download file
-              </button>
-            </div>
-          )}
+          <FileViewerBody file={file} v={v} />
         </div>
 
         {/* ── Side arrows (frame g16: 64px circles at 1918 wide = 42px, 40px from the edges, vertically centred) ── */}

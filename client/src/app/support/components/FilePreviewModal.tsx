@@ -74,6 +74,9 @@ import {
 } from "lucide-react";
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
 const EditorPdfPreview = React.lazy(() => import("@/components/ai/components/EditorPdfPreview"));
+const DocxPreview = React.lazy(() => import("@/components/ai/components/pptx/DocxPreview"));
+const PptxPreview = React.lazy(() => import("@/components/ai/components/pptx/PptxPreview"));
+const SheetPreview = React.lazy(() => import("@/components/ai/components/pptx/SheetPreview"));
 import { fetchWithRescue } from "@/lib/rescue";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
@@ -121,6 +124,8 @@ function getMimeType(file: FilePreviewSource): string {
     txt: "text/plain",
     csv: "text/csv",
     xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    xls: "application/vnd.ms-excel",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   };
   return map[ext] || "application/octet-stream";
 }
@@ -130,11 +135,13 @@ function isVideo(mime: string) { return mime.startsWith("video/"); }
 function isAudio(mime: string) { return mime.startsWith("audio/"); }
 function isPDF(mime: string) { return mime === "application/pdf"; }
 function isText(mime: string) { return mime.startsWith("text/") && mime !== "text/csv"; }
+// The Office files our own viewers draw (an old binary .doc is not one of them: it gets the download card)
+function isWordX(mime: string) { return mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
+function isPptxFile(mime: string) { return mime === "application/vnd.openxmlformats-officedocument.presentationml.presentation"; }
 function isOfficeDoc(mime: string) {
-  return [
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  return isWordX(mime) || isPptxFile(mime) || [
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.ms-excel",
     "text/csv"
   ].includes(mime);
 }
@@ -361,15 +368,20 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
             </React.Suspense>
           )}
 
-          {/* Office Doc viewer (Public URLs only) */}
-          {isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:") && (
-            <div className="w-full max-w-5xl h-[85vh] bg-white rounded-lg border border-zinc-700 overflow-hidden flex flex-col">
-              <iframe
-                src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(srcUrl)}`}
-                title={file.name}
-                className="w-full flex-1 border-0"
-              />
-            </div>
+          {/* Word, Excel/CSV and PowerPoint: our own viewers, drawn in the app (owner, 2026-11-30: no third-party
+              viewer; before, Microsoft's online viewer showed them) */}
+          {isOfficeDoc(mime) && srcUrl && (
+            <React.Suspense fallback={null}>
+              {isWordX(mime) ? (
+                <DocxPreview src={srcUrl} />
+              ) : isPptxFile(mime) ? (
+                <PptxPreview src={srcUrl} />
+              ) : (
+                <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-700 bg-background overflow-hidden">
+                  <SheetPreview src={srcUrl} />
+                </div>
+              )}
+            </React.Suspense>
           )}
 
           {/* Plain text viewer */}
@@ -382,7 +394,7 @@ export default function FilePreviewModal({ file, onClose, onDelete }: FilePrevie
           )}
 
           {/* Unsupported file type (or local office docs) */}
-          {!isImage(mime) && !isVideo(mime) && !isAudio(mime) && !isPDF(mime) && !isText(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
+          {!isImage(mime) && !isVideo(mime) && !isAudio(mime) && !isPDF(mime) && !isText(mime) && !(isOfficeDoc(mime) && srcUrl) && (
             <div className="flex flex-col items-center gap-5 text-center">
               <div className="w-20 h-20 rounded-2xl bg-zinc-800 border border-zinc-700 flex items-center justify-center">
                 <File className="w-10 h-10 text-zinc-400" />

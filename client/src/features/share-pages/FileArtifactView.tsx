@@ -3,10 +3,11 @@
 // page's own link (chat.classgrid.in/p/<id>) or beside the chat in Studio: the same top bar, Share box, pin, rename,
 // copy, report and delete a page has (SharePageView.tsx gives them), with the file shown in our own viewers (the
 // Library's): pictures, videos, sound, PDF, PowerPoint, Excel/CSV and text, and a card with Download for the rest.
-import React, { useEffect, useState } from "react";
+import React, { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
-import { ArrowUp, ChevronDown, Copy, Download, File as FileIcon, Flag, Home, Maximize2, MessageCircle, Pencil, Pin, RefreshCw, Share, Trash2 } from "lucide-react";
+import { ArrowUp, ChevronDown, Copy, Download, Flag, Home, Maximize2, MessageCircle, Pencil, Pin, RefreshCw, RotateCw, Share, Trash2, ZoomIn, ZoomOut } from "lucide-react";
+import { FileViewerBody, useFileViewer, type FilePreviewSource } from "@/components/ai/components/FilePreviewModal";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/marketing_ui/dropdown-menu";
@@ -15,13 +16,8 @@ import type { DocReader } from "@/features/live-docs/liveDocsApi";
 import { ReadersRow } from "@/features/live-docs/DocPeople";
 import type { ShareTab } from "@/features/live-docs/ShareDialog";
 import { barButton, barIcon, menuCard, menuDanger, menuIcon, menuItem, menuNote, menuSep } from "@/features/live-docs/docLook";
-import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
 import type { PageDoc, PageFile } from "./pagesApi";
 import { pageFileUrl } from "./pagesApi";
-
-const EditorPdfPreview = React.lazy(() => import("@/components/ai/components/EditorPdfPreview"));
-const PptxPreview = React.lazy(() => import("@/components/ai/components/pptx/PptxPreview"));
-const SheetPreview = React.lazy(() => import("@/components/ai/components/pptx/SheetPreview"));
 
 const ago = (d: string) => { try { return formatDistanceToNow(new Date(d), { addSuffix: true }); } catch { return ""; } };
 const ON_WEBSITE = import.meta.env.VITE_DESKTOP !== "1";
@@ -64,60 +60,30 @@ export function downloadSharedFile(page: Pick<PageDoc, "id">) {
   a.remove();
 }
 
-/** The file itself, in our own viewer (used by the share page) */
+/**
+ * The file itself, in the Library's own viewer (the same component the Library opens a file in: FilePreviewModal's
+ * FileViewerBody): our picture viewer with zoom and turn, our video player, our PDF, PowerPoint and Excel viewers.
+ */
 export function SharedFileBody({ page }: { page: PageDoc }) {
   const f = page.file as PageFile;
-  const shown = shownAs(f);
-  const contentUrl = pageFileUrl(page.id);
-  const [text, setText] = useState<string | null>(null);
-  useEffect(() => {
-    if (shown !== "text") return;
-    let alive = true;
-    fetch(contentUrl, { credentials: "include" })
-      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))))
-      .then((t) => { if (alive) setText(t.length > 2_000_000 ? `${t.slice(0, 2_000_000)}\n\n… (the rest of this file is not shown here)` : t); })
-      .catch(() => { if (alive) setText(""); });
-    return () => { alive = false; };
-  }, [shown, contentUrl]);
-
-  const loading = <div className="flex h-full items-center justify-center text-[13px] text-muted-foreground">Opening…</div>;
-  switch (shown) {
-    case "image":
-      return (
-        <div className="flex h-full w-full items-center justify-center p-4 sm:p-8">
-          <img src={f.url} alt={f.name} draggable={false} className="max-h-full max-w-full rounded-lg object-contain shadow-2xl" />
+  const source = useMemo<FilePreviewSource>(() => ({ name: f.name, src: f.url, mimeType: f.mime || undefined, contentUrl: pageFileUrl(page.id) }), [f.name, f.url, f.mime, page.id]);
+  const v = useFileViewer(source);
+  const isPicture = v.mime.startsWith("image/");
+  const pill = "flex size-9 items-center justify-center rounded-lg transition-colors hover:bg-accent cursor-pointer";
+  return (
+    <div className="relative flex h-full w-full items-center justify-center overflow-auto p-4">
+      <FileViewerBody file={source} v={v} onDownload={page.canDownload === false ? undefined : () => downloadSharedFile(page)} />
+      {/* The picture viewer's own controls, as in the Library: zoom out, zoom, zoom in, turn */}
+      {isPicture && (
+        <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-md backdrop-blur-md">
+          <button type="button" className={pill} title="Zoom out" aria-label="Zoom out" onClick={() => v.setZoom((z) => Math.max(z - 0.25, 0.25))}><ZoomOut className="size-4" /></button>
+          <span className="w-12 text-center text-[12px] tabular-nums">{Math.round(v.zoom * 100)}%</span>
+          <button type="button" className={pill} title="Zoom in" aria-label="Zoom in" onClick={() => v.setZoom((z) => Math.min(z + 0.25, 3))}><ZoomIn className="size-4" /></button>
+          <button type="button" className={pill} title="Turn" aria-label="Turn" onClick={() => v.setRotation((r) => (r + 90) % 360)}><RotateCw className="size-4" /></button>
         </div>
-      );
-    case "video":
-      return <div className="flex h-full w-full items-center justify-center p-4 sm:p-8"><div className="w-full max-w-5xl"><CustomVideoPlayer url={f.url} title={f.name} /></div></div>;
-    case "audio":
-      return <div className="flex h-full w-full items-center justify-center p-6"><audio controls src={f.url} className="h-12 w-full max-w-xl" /></div>;
-    case "pdf":
-      return <React.Suspense fallback={loading}><EditorPdfPreview src={f.url} contentUrl={contentUrl} className="h-full w-full" /></React.Suspense>;
-    case "pptx":
-      return <React.Suspense fallback={loading}><div className="flex h-full w-full items-center justify-center p-2 sm:p-4"><PptxPreview src={f.url} contentUrl={contentUrl} /></div></React.Suspense>;
-    case "sheet":
-      return <React.Suspense fallback={loading}><div className="relative h-full w-full overflow-hidden bg-background"><SheetPreview src={f.url} contentUrl={contentUrl} /></div></React.Suspense>;
-    case "text":
-      return text === null ? loading : (
-        <div className="h-full w-full overflow-auto p-4 sm:p-8">
-          <pre className="mx-auto max-w-4xl whitespace-pre-wrap rounded-xl border border-border bg-card p-5 font-mono text-[13px] leading-6 text-foreground [overflow-wrap:anywhere]">{text || "This file can't be shown here. Download it instead."}</pre>
-        </div>
-      );
-    default:
-      return (
-        <div className="flex h-full w-full items-center justify-center p-6">
-          <div className="flex w-full max-w-sm flex-col items-center rounded-2xl border border-border bg-card px-6 py-10 text-center shadow-sm">
-            <span className="flex size-16 items-center justify-center rounded-2xl bg-muted"><FileIcon className="size-8 text-foreground" /></span>
-            <p className="mt-5 text-[15px] font-medium text-foreground [overflow-wrap:anywhere]">{f.name}</p>
-            <p className="mt-1 text-[13px] text-muted-foreground">{[extOf(f.name).toUpperCase(), fileSize(f.size)].filter(Boolean).join(" · ")}</p>
-            <button type="button" onClick={() => downloadSharedFile(page)} className="mt-6 inline-flex h-10 items-center gap-2 rounded-full bg-primary px-5 text-[14px] font-semibold text-primary-foreground transition-[filter] hover:brightness-110 cursor-pointer">
-              <Download className="size-4" />Download
-            </button>
-          </div>
-        </div>
-      );
-  }
+      )}
+    </div>
+  );
 }
 
 /** The box under a shared file's comments, to write a new one (a file has no words to pick, like a page has) */
