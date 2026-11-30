@@ -46,7 +46,7 @@ export default function PptxPreview({ src, contentUrl, onOpenNative }: { src: st
   }, [src, contentUrl]);
 
   return (
-    <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900 overflow-hidden">
+    <div className="relative w-full max-w-5xl h-[80vh] max-h-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-100 dark:bg-zinc-900 overflow-hidden">
       {failed ? (
         <div className="absolute inset-0 flex items-center justify-center p-6 text-sm text-muted-foreground">This presentation couldn't be shown here. Download it to open it.</div>
       ) : data ? (

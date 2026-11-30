@@ -40,6 +40,9 @@ import {
 } from "lucide-react";
 
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
+import { Spinner } from "@/components/marketing_ui/spinner";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 
 const EditorPdfPreview = React.lazy(() => import("./EditorPdfPreview"));
 const PptxPreview = React.lazy(() => import("./pptx/PptxPreview"));
@@ -76,12 +79,14 @@ interface FilePreviewModalProps {
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 function getMimeType(file: FilePreviewSource): string {
-  if (file.mimeType) return file.mimeType;
-  if (typeof file.src !== "string") return (file.src as { type?: string }).type || "";
+  // (a type that says nothing, "" or octet-stream as Windows gives a .md, is told by the name's ending instead)
+  const vague = (t?: string) => !t || t === "application/octet-stream";
+  if (!vague(file.mimeType)) return file.mimeType as string;
+  if (typeof file.src !== "string" && !vague((file.src as { type?: string }).type)) return (file.src as { type: string }).type;
   
   // Try to get extension from name, fallback to src URL if name has no extension
   let nameStr = file.name || "";
-  if (!nameStr.includes(".")) {
+  if (!nameStr.includes(".") && typeof file.src === "string") {
     nameStr = file.src.split("?")[0] || "";
   }
   const ext = nameStr.split(".").pop()?.toLowerCase() || "";
@@ -129,6 +134,7 @@ function isSheet(mime: string) {
     "application/csv",
   ].includes(mime);
 }
+function isMarkdown(mime: string, name: string) { return mime === "text/markdown" || /\.(md|markdown)$/i.test(name || ""); }
 function isText(mime: string) { return mime.startsWith("text/") || ["application/json", "application/xml", "application/rtf"].includes(mime); }
 // Word: a .docx is drawn by our own viewer (DocxPreview); an old .doc has nothing we can draw, so it gets the
 // download card like any other file
@@ -177,11 +183,24 @@ export function useFileViewer(file: FilePreviewSource | null) {
     if (typeof file.src !== "string") {
       (file.src as Blob).text().then(setTextContent);
     } else {
-      const read = (url: string) => fetch(url, { credentials: "include" }).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))));
-      read(file.src)
-        .catch(() => (file.contentUrl ? read(file.contentUrl) : Promise.reject(new Error("no content url"))))
+      // (the file's own link without cookies: a CDN that allows every site refuses a request that carries them, which
+      // left .txt and .md files blank; then the desktop app's own reader; then our server's copy, with the sign-in)
+      const read = (url: string, init?: RequestInit) => fetch(url, init).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))));
+      const src = file.src;
+      const viaDesktop = async () => {
+        const fetchFile = (window as unknown as { classgridDesktop?: { fetchFile?: (u: string) => Promise<{ data: string } | null> } }).classgridDesktop?.fetchFile;
+        const got = fetchFile && /^https?:/i.test(src) ? await fetchFile(src) : null;
+        if (!got?.data) throw new Error("no desktop copy");
+        const raw = atob(got.data);
+        const bytes = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+        return new TextDecoder().decode(bytes);
+      };
+      read(src)
+        .catch(viaDesktop)
+        .catch(() => (file.contentUrl ? read(file.contentUrl, { credentials: "include" }) : Promise.reject(new Error("no content url"))))
         .then((t) => setTextContent(t.length > 2_000_000 ? `${t.slice(0, 2_000_000)}\n\n… (the rest of this file is not shown here)` : t))
-        .catch(() => setTextContent(null));
+        .catch(() => setTextContent(""));
     }
   }, [file, mime]);
 
@@ -248,7 +267,7 @@ export function FileViewerBody({ file, v, onDownload }: { file: FilePreviewSourc
           {/* Excel and CSV: our own viewer (SheetJS), everywhere, like the PDF and PPTX ones */}
           {isSheet(mime) && srcUrl && (
             <React.Suspense fallback={null}>
-              <div className="relative w-full max-w-5xl h-[80vh] rounded-lg border border-zinc-200 dark:border-zinc-700 bg-background overflow-hidden">
+              <div className="relative w-full max-w-5xl h-[80vh] max-h-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-background overflow-hidden">
                 <SheetPreview src={srcUrl} contentUrl={file.contentUrl} onOpenNative={file.onOpenNative} />
               </div>
             </React.Suspense>
@@ -261,18 +280,29 @@ export function FileViewerBody({ file, v, onDownload }: { file: FilePreviewSourc
             </React.Suspense>
           )}
 
-          {/* Plain text viewer */}
-          {isText(mime) && textContent !== null && (
-            <div className="w-full max-w-3xl max-h-[80vh] overflow-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-6 shadow-sm">
-              <pre className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap font-mono leading-relaxed">
-                {textContent}
-              </pre>
+          {/* Text: a Markdown file shown as a page (like Studio's .md tab), any other text as it is; while it loads a
+              spinner, and when it can't be read a message, never an empty box */}
+          {isText(mime) && textContent === null && <Spinner className="size-5" />}
+          {isText(mime) && textContent === "" && (
+            <p className="max-w-sm text-center text-sm text-muted-foreground">This file couldn't be shown here. Download it to open it.</p>
+          )}
+          {isText(mime) && !!textContent && (
+            <div className="w-full max-w-3xl max-h-full overflow-auto bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-lg p-6 shadow-sm">
+              {isMarkdown(mime, file.name) ? (
+                <article className="prose prose-sm max-w-none dark:prose-invert prose-headings:font-semibold prose-a:text-sky-600 dark:prose-a:text-sky-400 prose-pre:bg-muted prose-pre:text-foreground prose-table:text-sm">
+                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{textContent}</ReactMarkdown>
+                </article>
+              ) : (
+                <pre className="text-sm text-zinc-800 dark:text-zinc-200 whitespace-pre-wrap font-mono leading-relaxed">
+                  {textContent}
+                </pre>
+              )}
             </div>
           )}
 
           {/* Video viewer */}
           {isVideo(mime) && srcUrl && (
-            <div className="w-full max-w-4xl h-[80vh] rounded-xl border border-border overflow-hidden bg-card flex items-center justify-center shadow-xl">
+            <div className="w-full max-w-4xl h-[80vh] max-h-full rounded-xl border border-border overflow-hidden bg-card flex items-center justify-center shadow-xl">
               <CustomVideoPlayer url={srcUrl} title={file.name} />
             </div>
           )}

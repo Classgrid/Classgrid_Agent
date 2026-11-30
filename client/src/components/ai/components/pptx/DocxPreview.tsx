@@ -50,9 +50,11 @@ export default function DocxPreview({ src, contentUrl, onOpenNative }: { src: st
   }, [src, contentUrl]);
 
   return (
-    <div className="relative h-[85vh] w-full max-w-5xl overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900">
-      <div className="absolute inset-0 overflow-auto">
-        <div ref={boxRef} className="[&_.cg-docx-wrapper]:!bg-transparent [&_.cg-docx-wrapper]:!p-6" />
+    <div className="relative h-[85vh] max-h-full w-full max-w-5xl overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900">
+      {/* (scrolls both ways: in a narrow place like Studio's right pane the page is wider than the box, so the pages
+          sit in a strip as wide as the widest page, centred when there is room, and nothing is cut off on the left) */}
+      <div className="absolute inset-0 overflow-auto [scrollbar-width:auto]">
+        <div ref={boxRef} className="min-w-full w-max [&_.cg-docx-wrapper]:!bg-transparent [&_.cg-docx-wrapper]:!p-6 [&_.cg-docx-wrapper]:min-w-full [&_.cg-docx-wrapper]:w-max" />
       </div>
       {state === "loading" && <div className="absolute inset-0 flex items-center justify-center"><Spinner className="size-5" /></div>}
       {state === "failed" && (
