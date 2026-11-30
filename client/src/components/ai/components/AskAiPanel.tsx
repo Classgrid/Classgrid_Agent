@@ -137,7 +137,7 @@ import { toast } from "sonner";
 import { getSocket } from "@/lib/socketClient";
 
 import FilePreviewModal, { type FilePreviewSource } from "./FilePreviewModal";
-import { openFileInStudio } from "@/features/superadmin/components/studioFileView";
+import { openFileInStudio, openFileInViewer, PREVIEW_FILE_EVENT } from "@/features/superadmin/components/studioFileView";
 import { DocsImageViewer } from "./DocsImageViewer";
 
 import { SourceChip, type ChatSource } from "./SourceChip";
@@ -2227,7 +2227,7 @@ const AssistantMessageContent = memo(({ content, sources, createdAt, isTyping, o
               size=""
               hideAnimation
               url={f.url}
-              onClick={() => window.open(f.url, "_blank", "noopener")}
+              onClick={() => openFileInViewer({ name: f.name, src: f.url })}
             />
           ))}
         </div>
@@ -3212,6 +3212,12 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   // In Studio a file opens in the right pane, in our own viewer (owner, 2026-11-30); elsewhere in the full-screen viewer
   const showFile = (f: FilePreviewSource) => { if (!openFileInStudio(f)) setPreviewFile(f); };
+  // A file card in an answer asks for our viewer (outside Studio it opens here, full screen)
+  useEffect(() => {
+    const onPreview = (e: Event) => { const f = (e as CustomEvent<FilePreviewSource>).detail; if (f?.src) setPreviewFile(f); };
+    window.addEventListener(PREVIEW_FILE_EVENT, onPreview);
+    return () => window.removeEventListener(PREVIEW_FILE_EVENT, onPreview);
+  }, []);
   // File cards in the answer (PDF, Word, PowerPoint, Excel) open in the chat's own file viewer
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isRestoredRef = useRef(false);

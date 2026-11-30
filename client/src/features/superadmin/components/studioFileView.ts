@@ -12,6 +12,18 @@ export type StudioFileView = { name: string; src: string; mimeType?: string; con
 // (set by the Studio page while it is on screen)
 const studioOn = () => !!(window as unknown as { __cgStudioFileViews?: boolean }).__cgStudioFileViews;
 
+/** The chat's full-screen viewer is asked to show a file (outside Studio): AskAiPanel listens */
+export const PREVIEW_FILE_EVENT = "agent:preview-file";
+
+/**
+ * Opens a file in our own viewer, wherever the chat is: Studio's right pane when Studio is on screen, else the chat's
+ * full-screen viewer (owner, 2026-11-30: a PDF the AI made opened in new browser tabs). Never a browser tab.
+ */
+export function openFileInViewer(source: FilePreviewSource) {
+  if (openFileInStudio(source)) return;
+  window.dispatchEvent(new CustomEvent<FilePreviewSource>(PREVIEW_FILE_EVENT, { detail: source }));
+}
+
 /** Opens the file in Studio's right pane when Studio is on screen; answers whether it did */
 export function openFileInStudio(source: FilePreviewSource | null | undefined): boolean {
   if (!source || !studioOn()) return false;
