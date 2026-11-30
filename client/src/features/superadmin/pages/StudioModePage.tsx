@@ -427,7 +427,7 @@ export function StudioModePage() {
       setPushing(false);
     }
   };
-  const { state: sidebarState, isMobile, toggleSidebar } = useSidebar();
+  const { state: sidebarState, isMobile, toggleSidebar, setOpen: setSidebarOpen } = useSidebar();
   const [sidebarW, setSidebarW] = useState<number>(() => {
     try { const n = Number(localStorage.getItem(SIDEBAR_KEY)); if (n >= MIN_SIDEBAR) return Math.min(n, MAX_SIDEBAR); } catch { /* storage blocked */ }
     return 256;
@@ -488,6 +488,15 @@ export function StudioModePage() {
   }, [hidden, sidebarHidden]);
   useEffect(() => () => { document.documentElement.classList.remove("studio-sidebar-hidden"); }, []);
   useEffect(() => { if (sidebarState === "expanded") setSidebarHidden(false); }, [sidebarState]);
+
+  // A file opened on the right side (from the chat): the left sidebar folds away completely, so the chat and its box
+  // keep their room (owner, 2026-11-30). The sidebar button brings it back.
+  useEffect(() => {
+    if (isMobile) return;
+    const onFile = () => { setSidebarOpen(false); setSidebarHidden(true); };
+    window.addEventListener(OPEN_FILE_VIEW_EVENT, onFile);
+    return () => window.removeEventListener(OPEN_FILE_VIEW_EVENT, onFile);
+  }, [isMobile, setSidebarOpen]);
 
   // Icon strip: drag its edge to the left to hide it completely
   const startStripDrag = (e: React.PointerEvent) => {
