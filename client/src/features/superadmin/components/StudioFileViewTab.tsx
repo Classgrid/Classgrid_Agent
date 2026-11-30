@@ -4,13 +4,16 @@
 import { useMemo } from "react";
 import { Download, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import { FileViewerBody, downloadPreviewFile, useFileViewer, type FilePreviewSource } from "@/components/ai/components/FilePreviewModal";
-import type { StudioFileView } from "./studioFileView";
+import { withServerCopy, type StudioFileView } from "./studioFileView";
 
 const btn = "flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/5 hover:text-foreground dark:hover:bg-white/10 cursor-pointer";
 
 export default function StudioFileViewTab({ view }: { view: StudioFileView }) {
+  // (a tab kept from before files were read through our server gets the server's copy too)
   const source = useMemo<FilePreviewSource>(
-    () => ({ name: view.name, src: view.file || view.src, mimeType: view.mimeType, contentUrl: view.contentUrl }),
+    () => (view.file
+      ? { name: view.name, src: view.file, mimeType: view.mimeType, contentUrl: view.contentUrl }
+      : withServerCopy({ name: view.name, src: view.src, mimeType: view.mimeType, contentUrl: view.contentUrl })),
     [view.name, view.src, view.file, view.mimeType, view.contentUrl],
   );
   const v = useFileViewer(source);
