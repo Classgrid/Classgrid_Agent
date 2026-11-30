@@ -39,13 +39,13 @@ mock.module("../src/models/SignupWaitlist.js", {
         updateOne: async (f, u) => {
             let row = waitlist.find((r) => (f._id ? r._id === f._id : r.email === f.email) && (!f.status || r.status === f.status));
             let upserted = 0;
-            if (!row && u.$setOnInsert) { row = { _id: `w${waitlist.length + 1}`, tries: 0, createdAt: new Date(Date.now() + waitlist.length), ...u.$setOnInsert }; waitlist.push(row); upserted = 1; }
+            if (!row && u.$setOnInsert) { row = { _id: (waitlist.length + 1).toString(16).padStart(24, "0"), tries: 0, createdAt: new Date(Date.now() + waitlist.length), ...u.$setOnInsert }; waitlist.push(row); upserted = 1; }
             if (row && u.$inc) for (const [k, v] of Object.entries(u.$inc)) row[k] = (row[k] || 0) + v;
             if (row && u.$set) Object.assign(row, u.$set);
             return { matchedCount: row ? 1 : 0, modifiedCount: row && !upserted ? 1 : 0, upsertedCount: upserted };
         },
         find: (f) => {
-            const rows = waitlist.filter((r) => !f.status || r.status === f.status).sort((a, b) => a.createdAt - b.createdAt);
+            const rows = waitlist.filter((r) => (!f.status || r.status === f.status) && (!f._id?.$in || f._id.$in.includes(r._id))).sort((a, b) => a.createdAt - b.createdAt);
             const q = { sort: () => q, limit: (n) => { q._n = n; return q; }, select: () => q, lean: async () => rows.slice(0, q._n ?? rows.length) };
             return q;
         },
@@ -150,6 +150,21 @@ test("waitlist emails: why on the first turn-away only; the let-in email carries
     made.done();
     await new Promise((r) => setTimeout(r, 10));
     assert.equal(await gate.findInvite(key), null, "used once the account is made");
+});
+
+test("let in the people picked: only those, only while waiting, each emailed once", async () => {
+    reset();
+    setSettings({ signups_paused: true });
+    for (const e of ["a@x.in", "b@x.in", "c@x.in"]) await gate.gateNewAccount({ email: e });
+    const idOf = (e) => waitlist.find((r) => r.email === e)._id;
+    const n = await gate.letInPeople([idOf("c@x.in"), idOf("a@x.in"), "not-an-id"]);
+    assert.equal(n, 2);
+    assert.equal(waitlist.find((r) => r.email === "b@x.in").status, "waiting");
+    assert.equal(waitlist.find((r) => r.email === "a@x.in").status, "let_in");
+    assert.equal(waitlist.find((r) => r.email === "c@x.in").status, "let_in");
+    // (picking them again lets nobody in twice)
+    assert.equal(await gate.letInPeople([idOf("a@x.in")]), 0);
+    assert.equal(await gate.letInPeople([]), 0);
 });
 
 test("messages a day: the number set, then refused; no limit when -1", async () => {

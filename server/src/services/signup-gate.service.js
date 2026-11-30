@@ -149,21 +149,38 @@ export function sendWaitlisted(res, body) {
 export async function letNextIn(n) {
     const count = Math.max(1, Math.min(1000, Math.floor(Number(n) || 0)));
     const next = await SignupWaitlist.find({ status: "waiting" }).sort({ createdAt: 1 }).limit(count).select("_id email name createdAt").lean();
+    return letInRows(next);
+}
+
+/**
+ * Lets in the people picked on the Launch page (their waitlist ids; owner, 2026-11-30: "I should be able to select"):
+ * only those still waiting, each emailed. Answers how many were let in.
+ */
+export async function letInPeople(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => /^[0-9a-f]{24}$/i.test(id)).slice(0, 1000);
+    if (!list.length) return 0;
+    const rows = await SignupWaitlist.find({ _id: { $in: list }, status: "waiting" }).sort({ createdAt: 1 }).select("_id email name createdAt").lean();
+    return letInRows(rows);
+}
+
+async function letInRows(next) {
     if (!next.length) return 0;
     const now = new Date();
+    let moved = 0;
     for (const r of next) {
         // Each person gets their own link: it proves the email (they gave its code when they tried), so the sign-up
         // goes on from the password, with their name already in
         const invite = crypto.randomBytes(24).toString("base64url");
-        const moved = await SignupWaitlist.updateOne(
+        const done = await SignupWaitlist.updateOne(
             { _id: r._id, status: "waiting" },
             { $set: { status: "let_in", let_in_at: now, invite_hash: hashInvite(invite), invite_expires_at: new Date(now.getTime() + INVITE_DAYS * 86400e3) } },
         );
-        if (!moved.modifiedCount) continue;
+        if (!done.modifiedCount) continue;
+        moved++;
         letInEmail({ ...r, invite }).then(() => SignupWaitlist.updateOne({ _id: r._id }, { $set: { emailed_at: new Date() } })).catch((err) => console.error("[signup-gate] let-in email:", err?.message || err));
     }
     launchChanged();
-    return next.length;
+    return moved;
 }
 
 // ── The let-in link (owner, 2026-11-30) ──

@@ -3,12 +3,13 @@
 //                                           and the month's Claude spend
 //   PUT  /api/super-admin/launch            { signups_paused?, window_start?, window_end?, window_max?, claude_credit_usd?,
 //                                             free_messages_per_day? }
-//   POST /api/super-admin/launch/let-in     { n }: lets the next n people on the waitlist in (each is emailed)
+//   POST /api/super-admin/launch/let-in     { n }: lets the next n people on the waitlist in, or { ids }: the people
+//                                           picked in the Waiting list (each is emailed)
 import LaunchSettings from "../../models/LaunchSettings.js";
 import PlanConfig from "../../models/PlanConfig.js";
 import AdminAuditLog from "../../models/AdminAuditLog.js";
 import { forgetPlans } from "../../services/plan-limits.service.js";
-import { forgetLaunchSettings, launchChanged, launchOverview, letNextIn } from "../../services/signup-gate.service.js";
+import { forgetLaunchSettings, launchChanged, launchOverview, letInPeople, letNextIn } from "../../services/signup-gate.service.js";
 
 async function overview() {
     const [data, free, planCost] = await Promise.all([
@@ -122,6 +123,13 @@ export const updateLaunch = async (req, res) => {
 
 export const letInFromWaitlist = async (req, res) => {
     try {
+        // { ids }: the people picked in the Waiting list; { n }: the n who have waited longest
+        if (Array.isArray(req.body?.ids)) {
+            if (!req.body.ids.length) return res.status(400).json({ success: false, message: "Pick the people to let in." });
+            const done = await letInPeople(req.body.ids);
+            audit(req, "launch.let_in", { picked: req.body.ids.length, let_in: done });
+            return res.json({ success: true, letIn: done, ...(await overview()) });
+        }
         const n = Number(req.body?.n);
         if (!Number.isFinite(n) || n < 1) return res.status(400).json({ success: false, message: "Say how many people to let in (1 or more)." });
         const done = await letNextIn(n);

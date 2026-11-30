@@ -20,6 +20,7 @@ import { Switch } from "@/components/marketing_ui/switch";
 import { Skeleton } from "@/components/marketing_ui/skeleton";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { Badge } from "@/components/marketing_ui/badge";
+import { Checkbox } from "@/components/marketing_ui/checkbox";
 import { Card } from "@/components/marketing_ui/card";
 import { Field, FieldLabel } from "@/components/marketing_ui/field";
 import { Progress } from "@/components/marketing_ui/progress";
@@ -208,7 +209,30 @@ export function LaunchPage() {
     finally { setSaving(null); }
   };
 
+  // Picked people in the Waiting list (owner, 2026-11-30: "I should be able to select"): only those get let in
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const letInPicked = async () => {
+    if (!picked.size) return;
+    setSaving("letin");
+    try {
+      const r = await apiClient.post<Launch & { letIn: number }>("/api/super-admin/launch/let-in", { ids: [...picked] });
+      fill(r.data);
+      setPicked(new Set());
+      toast.success(r.data.letIn ? `${r.data.letIn} ${r.data.letIn === 1 ? "person was" : "people were"} let in and emailed.` : "They were already let in.");
+    } catch (e) { toast.error(errText(e, "Could not let people in. Please try again.")); }
+    finally { setSaving(null); }
+  };
+
   const people = useMemo(() => (data?.waitlist.people || []).filter((p) => filter === "all" || p.status === filter), [data, filter]);
+  // (only people still waiting can be picked; a pick that is no longer waiting is dropped)
+  const waitingShown = useMemo(() => people.filter((p) => p.status === "waiting"), [people]);
+  useEffect(() => {
+    const still = new Set((data?.waitlist.people || []).filter((p) => p.status === "waiting").map((p) => p._id));
+    setPicked((now) => { const next = new Set([...now].filter((id) => still.has(id))); return next.size === now.size ? now : next; });
+  }, [data]);
+  const allPicked = waitingShown.length > 0 && waitingShown.every((p) => picked.has(p._id));
+  const togglePick = (id: string, on: boolean) => setPicked((now) => { const next = new Set(now); if (on) next.add(id); else next.delete(id); return next; });
+  const toggleAll = (on: boolean) => setPicked(on ? new Set(waitingShown.map((p) => p._id)) : new Set());
 
   if (loading && !data) {
     return (
@@ -364,13 +388,23 @@ export function LaunchPage() {
             onChange={(id) => setFilter(id as typeof filter)}
             layoutId="launch-waitlist-tabs"
           />
-          <div className="flex items-center gap-2">
-            <span className="whitespace-nowrap text-sm text-muted-foreground">Let the next</span>
-            <Input aria-label="How many people to let in" className="h-8 w-20" type="number" min={1} value={letN} onChange={(e) => setLetN(e.target.value)} />
-            <Button size="sm" disabled={saving === "letin" || !data.waitlist.waiting} onClick={() => void letIn()}>
-              {saving === "letin" && <Spinner className="mr-2 size-3.5" />}Let in
-            </Button>
-          </div>
+          {picked.size > 0 ? (
+            <div className="flex items-center gap-2">
+              <span className="whitespace-nowrap text-sm text-muted-foreground">{picked.size} picked</span>
+              <Button size="sm" variant="ghost" disabled={saving === "letin"} onClick={() => setPicked(new Set())}>Clear</Button>
+              <Button size="sm" disabled={saving === "letin"} onClick={() => void letInPicked()}>
+                {saving === "letin" && <Spinner className="mr-2 size-3.5" />}Let in {picked.size === 1 ? "this person" : `these ${picked.size}`}
+              </Button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <span className="whitespace-nowrap text-sm text-muted-foreground">Let the next</span>
+              <Input aria-label="How many people to let in" className="h-8 w-20" type="number" min={1} value={letN} onChange={(e) => setLetN(e.target.value)} />
+              <Button size="sm" disabled={saving === "letin" || !data.waitlist.waiting} onClick={() => void letIn()}>
+                {saving === "letin" && <Spinner className="mr-2 size-3.5" />}Let in
+              </Button>
+            </div>
+          )}
         </div>
         {people.length === 0 ? (
           <Empty className="py-10">
@@ -384,7 +418,10 @@ export function LaunchPage() {
           <Table>
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="pl-5 sm:pl-6">Person</TableHead>
+                <TableHead className="w-10 pl-5 sm:pl-6">
+                  {waitingShown.length > 0 && <Checkbox aria-label="Pick everyone waiting" checked={allPicked} onCheckedChange={(on) => toggleAll(!!on)} />}
+                </TableHead>
+                <TableHead>Person</TableHead>
                 <TableHead>Tried with</TableHead>
                 <TableHead className="text-right">Tries</TableHead>
                 <TableHead>Waiting since</TableHead>
@@ -393,8 +430,11 @@ export function LaunchPage() {
             </TableHeader>
             <TableBody>
               {people.map((p) => (
-                <TableRow key={p._id}>
-                  <TableCell className="pl-5 sm:pl-6">
+                <TableRow key={p._id} data-state={picked.has(p._id) ? "selected" : undefined}>
+                  <TableCell className="w-10 pl-5 sm:pl-6">
+                    {p.status === "waiting" && <Checkbox aria-label={`Pick ${p.email}`} checked={picked.has(p._id)} onCheckedChange={(on) => togglePick(p._id, !!on)} />}
+                  </TableCell>
+                  <TableCell>
                     <div className="font-medium text-foreground">{p.name || p.email}</div>
                     {p.name && <div className="text-xs text-muted-foreground">{p.email}</div>}
                   </TableCell>
