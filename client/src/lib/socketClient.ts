@@ -258,6 +258,15 @@ export function leaveAiUsageDashboard() {
   socket?.emit("leave_ai_usage_dashboard");
 }
 
+// Super Admin > Launch: the server sends "launch_updated" to this room whenever the page's numbers change
+export function joinSuperadminLaunch() {
+  socket?.emit("join_superadmin_launch");
+}
+
+export function leaveSuperadminLaunch() {
+  socket?.emit("leave_superadmin_launch");
+}
+
 export default {
   connectSocket,
   getSocket,
@@ -279,4 +288,6 @@ export default {
   emitThreadTyping,
   joinAiUsageDashboard,
   leaveAiUsageDashboard,
+  joinSuperadminLaunch,
+  leaveSuperadminLaunch,
 };

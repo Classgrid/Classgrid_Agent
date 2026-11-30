@@ -344,6 +344,20 @@ export const initSocket = (server, { path } = {}) => {
             socket.leave("superadmin:billing");
         });
 
+        // Super Admin > Launch: "launch_updated" (nothing in it) when the settings change, someone is turned away or
+        // let in, or a new account takes a place in the sign-up window; the open page reads its numbers again.
+        // Only real super admins may join.
+        socket.on("join_superadmin_launch", async () => {
+            try {
+                const u = await User.findById(socket.userId).select("role").lean();
+                if (u?.role === "super_admin" || u?.role === "co_super_admin") socket.join("superadmin:launch");
+            } catch (e) { /* ignore */ }
+        });
+
+        socket.on("leave_superadmin_launch", () => {
+            socket.leave("superadmin:launch");
+        });
+
         socket.on("join_superadmin_ai_usage", () => {
             socket.join("superadmin:ai_usage");
             console.log(`Super admin socket ${socket.userId} joined superadmin:ai_usage`);

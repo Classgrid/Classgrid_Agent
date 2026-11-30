@@ -74,7 +74,7 @@ async function takePlace(win) {
         if (redis.status && redis.status !== "ready") throw new Error("redis not ready");
         await windowCount(win); // (seeds the count from MongoDB the first time)
         const n = await redis.incr(windowKey(win.start));
-        if (n <= win.max) return { ok: true, giveBack: () => redis.decr(windowKey(win.start)).catch(() => {}) };
+        if (n <= win.max) return { ok: true, giveBack: () => { redis.decr(windowKey(win.start)).catch(() => {}).finally(launchChanged); } };
         await redis.decr(windowKey(win.start)).catch(() => {});
         return { ok: false };
     } catch {
@@ -84,6 +84,13 @@ async function takePlace(win) {
 }
 
 const normEmail = (e) => String(e || "").trim().toLowerCase();
+
+/** Tells the open Launch pages (socket room "superadmin:launch") that their numbers changed; never throws */
+export function launchChanged() {
+    import("./socket.service.js")
+        .then(({ getIO }) => { try { getIO().to("superadmin:launch").emit("launch_updated"); } catch { /* no socket server (tests, scripts) */ } })
+        .catch(() => {});
+}
 
 /** The words a person turned away sees (the apps show `error`; `code` tells them to show the waitlist screen) */
 export function waitlistBody(email) {
@@ -95,11 +102,14 @@ export function waitlistBody(email) {
 async function addToWaitlist(email, name, via) {
     const e = normEmail(email);
     if (!e) return;
-    await SignupWaitlist.updateOne(
+    const r = await SignupWaitlist.updateOne(
         { email: e },
         { $setOnInsert: { email: e, name: String(name || "").slice(0, 120), via: String(via || "").slice(0, 20), status: "waiting" }, $inc: { tries: 1 } },
         { upsert: true },
-    ).catch((err) => console.error("[signup-gate] waitlist:", err?.message || err));
+    ).catch((err) => { console.error("[signup-gate] waitlist:", err?.message || err); return null; });
+    // (the first time only: the email says why the account could not be made and what happens next)
+    if (r?.upsertedCount) waitlistEmail({ email: e, name }).catch((err) => console.error("[signup-gate] waitlist email:", err?.message || err));
+    launchChanged();
 }
 
 /**
@@ -111,7 +121,11 @@ export async function gateNewAccount({ email, name = "", via = "" } = {}) {
     const e = normEmail(email);
     const s = await launchSettings();
     const letIn = e ? await SignupWaitlist.findOne({ email: e, status: "let_in" }).select("_id").lean().catch(() => null) : null;
-    const joined = () => { if (e) SignupWaitlist.updateOne({ email: e }, { $set: { status: "joined", joined_at: new Date() } }).catch(() => {}); };
+    // (an account made: its waitlist row is done, and the open Launch pages show the new count)
+    const joined = () => {
+        if (e) SignupWaitlist.updateOne({ email: e }, { $set: { status: "joined", joined_at: new Date() } }).catch(() => {});
+        launchChanged();
+    };
     // (let in from the waitlist: past the pause and the window, not counted in it)
     if (letIn) return { ok: true, done: joined, giveBack: () => {} };
     if (s.signups_paused) { await addToWaitlist(e, name, via); return { ok: false, body: waitlistBody(e) }; }
@@ -133,32 +147,84 @@ export function sendWaitlisted(res, body) {
 /** Lets the oldest `n` people waiting in: they can sign up now, and each is emailed. Answers how many were let in. */
 export async function letNextIn(n) {
     const count = Math.max(1, Math.min(1000, Math.floor(Number(n) || 0)));
-    const next = await SignupWaitlist.find({ status: "waiting" }).sort({ createdAt: 1 }).limit(count).select("_id email name").lean();
+    const next = await SignupWaitlist.find({ status: "waiting" }).sort({ createdAt: 1 }).limit(count).select("_id email name createdAt").lean();
     if (!next.length) return 0;
     const now = new Date();
     await SignupWaitlist.updateMany({ _id: { $in: next.map((r) => r._id) }, status: "waiting" }, { $set: { status: "let_in", let_in_at: now } });
     for (const r of next) {
         letInEmail(r).then(() => SignupWaitlist.updateOne({ _id: r._id }, { $set: { emailed_at: new Date() } })).catch((err) => console.error("[signup-gate] let-in email:", err?.message || err));
     }
+    launchChanged();
     return next.length;
 }
 
-async function letInEmail({ email, name }) {
+// ── The two waitlist emails (owner, 2026-11-30: an email must say WHY the person could not sign up, and what happens next) ──
+const SIGNUP_LINK = "https://chat.classgrid.in/login";
+const escHtml = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const firstName = (name) => String(name || "").trim().split(/\s+/)[0] || "";
+const indiaDate = (d) => new Date(d || Date.now()).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" });
+const button = (href, label) => `<p style="margin:28px 0"><a href="${href}" style="display:inline-block;padding:12px 22px;border-radius:999px;background:#111111;color:#ffffff;text-decoration:none;font-weight:600;font-size:14px">${label}</a></p>`;
+const box = (inner) => `<div style="margin:0 0 20px;padding:16px 18px;border-radius:12px;background:#f5f5f5;border:1px solid #e5e5e5">${inner}</div>`;
+
+/** Sent when a person is first turned away: the account could not be made yet, why, and what happens next */
+async function waitlistEmail({ email, name }) {
     const [{ sendEmail }, { baseTemplate }] = await Promise.all([import("./aws-ses.service.js"), import("./email-templates.service.js")]);
-    const hello = String(name || "").trim() ? `Hi ${String(name).trim().split(/\s+/)[0]},` : "Hi,";
-    const link = "https://chat.classgrid.in/login";
+    const first = firstName(name);
+    const hello = first ? `Hi ${escHtml(first)},` : "Hi,";
+    const e = escHtml(email);
     await sendEmail({
         fromName: "Classgrid",
         fromEmail: "hello@classgrid.in",
         to: email,
-        subject: "You're in: your Classgrid account is ready to make",
+        subject: "You're on the Classgrid waitlist",
         html: baseTemplate({
-            title: "You're off the waitlist",
-            content: `<p>${hello}</p><p>Thanks for waiting. You can now sign up for Classgrid with this email address.</p><p><a href="${link}" style="display:inline-block;padding:10px 18px;border-radius:999px;background:#111;color:#fff;text-decoration:none;font-weight:600">Sign up now</a></p>`,
+            title: "You're on the waitlist",
+            content:
+                `<h2 style="font-size:20px">You're on the waitlist</h2>` +
+                `<p>${hello}</p>` +
+                `<p>You just tried to make a Classgrid account, but we couldn't create it yet.</p>` +
+                box(`<p style="margin:0 0 6px"><strong>Why</strong></p><p style="margin:0">Classgrid is launching, and many people are signing up at the same time. To keep Classgrid AI fast and reliable for everyone, we're letting new accounts in a few at a time. Right now all the places for new accounts are taken.</p>`) +
+                `<p style="margin:0 0 6px"><strong>What happens next</strong></p>` +
+                `<ul><li>Your place in line is saved for <strong>${e}</strong>. You don't need to try again.</li>` +
+                `<li>As soon as there's room for you, we'll email you here with a link to sign up.</li>` +
+                `<li>Then you sign up with this same email address and start right away.</li></ul>` +
+                `<p><strong>Already have a Classgrid account?</strong> This doesn't affect you. You can <a href="${SIGNUP_LINK}">sign in</a> as usual.</p>` +
+                `<p>Thanks for your patience,<br>The Classgrid team</p>`,
         }),
-        text: `${hello}\n\nThanks for waiting. You can now sign up for Classgrid with this email address: ${link}`,
+        text: `${first ? `Hi ${first},` : "Hi,"}\n\nYou just tried to make a Classgrid account, but we couldn't create it yet.\n\nWhy: Classgrid is launching, and many people are signing up at the same time. To keep Classgrid AI fast and reliable for everyone, we're letting new accounts in a few at a time. Right now all the places for new accounts are taken.\n\nWhat happens next:\n- Your place in line is saved for ${email}. You don't need to try again.\n- As soon as there's room for you, we'll email you here with a link to sign up.\n- Then you sign up with this same email address and start right away.\n\nAlready have a Classgrid account? This doesn't affect you. You can sign in as usual: ${SIGNUP_LINK}\n\nThanks for your patience,\nThe Classgrid team`,
     });
 }
+
+/** Sent when the person is let in: why they were waiting, that their place is ready, and how to sign up */
+async function letInEmail({ email, name, createdAt }) {
+    const [{ sendEmail }, { baseTemplate }] = await Promise.all([import("./aws-ses.service.js"), import("./email-templates.service.js")]);
+    const first = firstName(name);
+    const hello = first ? `Hi ${escHtml(first)},` : "Hi,";
+    const e = escHtml(email);
+    const tried = indiaDate(createdAt);
+    await sendEmail({
+        fromName: "Classgrid",
+        fromEmail: "hello@classgrid.in",
+        to: email,
+        subject: "You're in: you can now make your Classgrid account",
+        html: baseTemplate({
+            title: "You're off the waitlist",
+            content:
+                `<h2 style="font-size:20px">Your place is ready</h2>` +
+                `<p>${hello}</p>` +
+                `<p>Good news: there's now room for you on Classgrid, and you can make your account.</p>` +
+                box(`<p style="margin:0 0 6px"><strong>Why you're getting this email</strong></p><p style="margin:0">On ${escHtml(tried)}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.</p>`) +
+                `<p style="margin:0 0 6px"><strong>How to sign up</strong></p>` +
+                `<ul><li>Open Classgrid and sign up with <strong>${e}</strong>. Google, GitHub or an email code all work, as long as it's this email address.</li>` +
+                `<li>Your place is kept for this address, so it works even if sign-ups fill up again for others.</li></ul>` +
+                button(SIGNUP_LINK, "Make my account") +
+                `<p>Welcome to Classgrid,<br>The Classgrid team</p>`,
+        }),
+        text: `${first ? `Hi ${first},` : "Hi,"}\n\nGood news: there's now room for you on Classgrid, and you can make your account.\n\nWhy you're getting this email: On ${tried}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.\n\nHow to sign up:\n- Open Classgrid and sign up with ${email}. Google, GitHub or an email code all work, as long as it's this email address.\n- Your place is kept for this address, so it works even if sign-ups fill up again for others.\n\nMake my account: ${SIGNUP_LINK}\n\nWelcome to Classgrid,\nThe Classgrid team`,
+    });
+}
+/** For a test send from a script (both emails, to one address) */
+export const waitlistEmails = { waitlistEmail, letInEmail };
 
 /** The Launch page's numbers: the window now, the waitlist, and the month's Claude spend */
 export async function launchOverview() {

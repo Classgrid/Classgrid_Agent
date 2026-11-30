@@ -8,7 +8,7 @@ import LaunchSettings from "../../models/LaunchSettings.js";
 import PlanConfig from "../../models/PlanConfig.js";
 import AdminAuditLog from "../../models/AdminAuditLog.js";
 import { forgetPlans } from "../../services/plan-limits.service.js";
-import { forgetLaunchSettings, launchOverview, letNextIn } from "../../services/signup-gate.service.js";
+import { forgetLaunchSettings, launchChanged, launchOverview, letNextIn } from "../../services/signup-gate.service.js";
 
 async function overview() {
     const [data, free, planCost] = await Promise.all([
@@ -111,6 +111,8 @@ export const updateLaunch = async (req, res) => {
             forgetPlans();
             audit(req, "launch.free_messages_per_day", { messages_per_day: Math.floor(n) });
         }
+        // (every other open Launch page shows the change at once)
+        launchChanged();
         res.json({ success: true, ...(await overview()) });
     } catch (error) {
         console.error("[updateLaunch]", error);

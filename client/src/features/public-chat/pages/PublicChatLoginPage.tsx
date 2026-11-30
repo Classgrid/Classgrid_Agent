@@ -19,7 +19,7 @@ import { REGEXP_ONLY_DIGITS_AND_CHARS } from "input-otp";
 import { InputOTP, InputOTPGroup, InputOTPSlot } from "@/components/marketing_ui/input-otp";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { useTheme } from "next-themes";
-import { Eye, EyeOff, Check, GraduationCap, BookOpen, Shield, Code, PenTool, Database, Microscope, Target, Megaphone, TrendingUp, Headset, Settings, PenLine, Laptop, Users, Building, UserPlus, PiggyBank, Scale, Star, ChevronRight, ChevronDown, Search, Award, UserCheck, Presentation, School, Heart, Globe, ChartLine, Rocket, Video, Stethoscope, Hourglass } from "lucide-react";
+import { Eye, EyeOff, Check, GraduationCap, BookOpen, Shield, Code, PenTool, Database, Microscope, Target, Megaphone, TrendingUp, Headset, Settings, PenLine, Laptop, Users, Building, UserPlus, PiggyBank, Scale, Star, ChevronRight, ChevronDown, Search, Award, UserCheck, Presentation, School, Heart, Globe, ChartLine, Rocket, Video, Stethoscope, Hourglass, CircleCheck, Mail } from "lucide-react";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@/components/marketing_ui/select";
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/marketing_ui/popover";
 import { customArray } from "country-codes-list";
@@ -1130,19 +1130,48 @@ function LoginContent() {
           <img src="/logo.png" alt="Classgrid Logo" className="w-8 h-8 object-contain" />
         </a>
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center p-4">
-          <div className="w-full max-w-[440px] bg-white px-6 py-10 text-center text-slate-900 dark:bg-[#141414] dark:text-[#f1f1f1] sm:px-10">
-            <div className="mx-auto flex size-14 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
-              <Hourglass className="size-7" />
+          {/* The same words as the phone's waitlist page and the waitlist email: what happened, why, what happens next */}
+          <div className="w-full max-w-[460px] rounded-[24px] border border-slate-200 bg-white px-6 py-9 text-slate-900 shadow-[0_1px_2px_rgba(0,0,0,0.04)] dark:border-[#262626] dark:bg-[#141414] dark:text-[#f1f1f1] sm:px-9">
+            <div className="text-center">
+              <div className="mx-auto flex size-[68px] items-center justify-center rounded-[20px] border border-slate-200 bg-slate-50 dark:border-[#2a2a2a] dark:bg-[#1c1c1c]">
+                <Hourglass className="size-7" strokeWidth={1.75} />
+              </div>
+              <h1 className="mt-5 text-[26px] font-semibold leading-8 tracking-tight">You're on the waitlist</h1>
+              <p className="mt-3 text-[15px] leading-6 text-slate-600 dark:text-[#a1a1a1]">
+                We're full right now, so we couldn't make your account yet. We'll email {waitlist ? <span className="font-medium text-slate-900 dark:text-[#f1f1f1] [overflow-wrap:anywhere]">{waitlist}</span> : "you"} as soon as you can sign up.
+              </p>
             </div>
-            <h1 className="mt-5 text-[24px] font-semibold leading-8">You're on the waitlist</h1>
-            <p className="mt-3 text-[15px] leading-6 text-slate-600 dark:text-[#a1a1a1]">
-              We're full right now. We'll email {waitlist ? <span className="font-medium text-slate-900 dark:text-[#f1f1f1] [overflow-wrap:anywhere]">{waitlist}</span> : "you"} as soon as you can sign up.
-            </p>
-            <p className="mt-2 text-[13px] leading-5 text-slate-500 dark:text-[#8a8a8a]">Already have an account? You can sign in as usual.</p>
+
+            <div className="mt-7 rounded-2xl border border-slate-200 bg-slate-50 px-4 py-3.5 dark:border-[#262626] dark:bg-[#1a1a1a]">
+              <div className="text-[11px] font-medium tracking-[0.08em] text-slate-400 dark:text-[#7a7a7a]">WHY</div>
+              <p className="mt-1 text-[14px] leading-[21px] text-slate-700 dark:text-[#d4d4d4]">
+                Classgrid is launching, and many people are signing up at the same time. To keep Classgrid AI fast and reliable for everyone, we're letting new accounts in a few at a time.
+              </p>
+            </div>
+
+            <div className="mt-3 rounded-2xl border border-slate-200 px-4 dark:border-[#262626]">
+              <div className="pt-3.5 text-[11px] font-medium tracking-[0.08em] text-slate-400 dark:text-[#7a7a7a]">WHAT HAPPENS NEXT</div>
+              {[
+                { icon: CircleCheck, title: "Your place is saved", text: "You don't need to try again. You're in line." },
+                { icon: Mail, title: "We'll email you", text: "When there's room, you'll get an email with a link to sign up." },
+                { icon: UserCheck, title: "Already have an account?", text: "This doesn't affect you. Sign in as usual." },
+              ].map(({ icon: StepIcon, title, text }, i) => (
+                <div key={title} className={`flex items-start gap-3 py-3 ${i < 2 ? "border-b border-slate-100 dark:border-[#222]" : ""}`}>
+                  <div className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-slate-100 dark:bg-[#222]">
+                    <StepIcon className="size-4" strokeWidth={1.75} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-medium leading-5">{title}</div>
+                    <div className="mt-0.5 text-[13px] leading-[19px] text-slate-500 dark:text-[#8a8a8a]">{text}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
+
             <button
               type="button"
               onClick={() => { setWaitlist(null); setStep("email"); setMode("signin"); setError(""); }}
-              className="mt-7 inline-flex h-11 w-full items-center justify-center rounded-xl bg-slate-900 text-[15px] font-medium text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-slate-200 cursor-pointer"
+              className="mt-6 inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-full bg-slate-900 text-[15px] font-medium text-white transition-colors hover:bg-slate-800 dark:bg-white dark:text-black dark:hover:bg-slate-200"
             >
               Back to sign in
             </button>
