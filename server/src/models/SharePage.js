@@ -50,6 +50,21 @@ const videoSchema = new mongoose.Schema({
     sourceHtml: { type: String, default: "" },
 }, { _id: false });
 
+// A Library file shared with the Library's Share button (kind "file", owner, 2026-11-30: "the share button takes
+// the uploaded image, PDF, Excel... and it becomes sharable like a page"): the file itself stays in the Library
+// (AiLibraryFile); the page only points to it. Opened at the same /p/<id> link, in our own viewers.
+const fileSchema = new mongoose.Schema({
+    library_id: { type: mongoose.Schema.Types.ObjectId, ref: "AiLibraryFile", required: true },
+    url: { type: String, required: true }, // the file on the CDN
+    thumb: { type: String, default: "" },
+    name: { type: String, default: "" },
+    mime: { type: String, default: "" },
+    file_type: { type: String, default: "other" }, // the Library's own kind: image, video, pdf, pptx, doc, audio, other
+    size: { type: Number, default: 0 },
+    width: { type: Number, default: null },
+    height: { type: Number, default: null },
+}, { _id: false });
+
 const memberSchema = new mongoose.Schema({
     id: { type: String, required: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
@@ -73,10 +88,12 @@ const requestSchema = new mongoose.Schema({
 const sharePageSchema = new mongoose.Schema({
     owner: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     title: { type: String, default: "Untitled page", maxlength: 200 },
-    // "page": a web page in HTML; "video": a video the AI made (make_video). A page from before kinds is a page.
-    kind: { type: String, enum: ["page", "video"], default: "page" },
+    // "page": a web page in HTML; "video": a video the AI made (make_video); "file": a Library file shared from the
+    // Library. A page from before kinds is a page.
+    kind: { type: String, enum: ["page", "video", "file"], default: "page" },
     html: { type: String, required: function () { return (this.kind || "page") === "page"; } },
     video: { type: videoSchema, default: undefined },
+    file: { type: fileSchema, default: undefined },
     visibility: { type: String, enum: ["private", "link"], default: "private" },
     linkRole: { type: String, enum: ROLES, default: "commenter" },
     members: { type: [memberSchema], default: [] },
@@ -92,5 +109,6 @@ const sharePageSchema = new mongoose.Schema({
 sharePageSchema.index({ owner: 1, updatedAt: -1 });
 sharePageSchema.index({ "members.userId": 1 });
 sharePageSchema.index({ "members.email": 1 });
+sharePageSchema.index({ owner: 1, "file.library_id": 1 }, { partialFilterExpression: { kind: "file" } });
 
 export default mongoose.models.SharePage || mongoose.model("SharePage", sharePageSchema);

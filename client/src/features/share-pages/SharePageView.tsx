@@ -35,6 +35,7 @@ import * as api from "./pagesApi";
 import type { PageDoc } from "./pagesApi";
 import { readBridgeRequest, readPageNote, withPageScripts, type PageMark } from "./bridge";
 import { VideoArtifactView } from "./VideoArtifactView";
+import { FileArtifactView, downloadSharedFile } from "./FileArtifactView";
 import { downloadVideo } from "./videoTools";
 
 const POLL_MS = 10000;
@@ -355,8 +356,12 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     },
   ];
   const isVideo = page.kind === "video";
-  // (the word the boxes use: a video's own words, a page's as they always were)
-  const noun = isVideo ? "video" : "page";
+  const isFile = page.kind === "file";
+  // (the word the boxes use: a video's own words, a shared Library file's, a page's as they always were)
+  const noun = isVideo ? "video" : isFile ? "file" : "page";
+  const fileExports: ExportChoice[] = isFile
+    ? [{ id: "file", name: "Download", about: "The file itself, as it is in the Library", icon: Download, run: async () => downloadSharedFile(page) }]
+    : [];
   const videoUrl = page.video?.url;
   const videoExports: ExportChoice[] = videoUrl
     ? [{ id: "mp4", name: "Download MP4", about: "The video as one .mp4 file that plays anywhere", icon: Film, run: () => downloadVideo(videoUrl, page.title) }]
@@ -386,7 +391,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
         item={page}
         calls={api.PAGE_SHARE}
         noun={noun}
-        exports={isVideo ? videoExports : exports}
+        exports={isVideo ? videoExports : isFile ? fileExports : exports}
         meName={me?.name || ""}
         meEmail={me?.email || ""}
         mePhoto={me?.profilePicture || ""}
@@ -410,6 +415,37 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
       />
     </>
   );
+
+  if (isFile) {
+    if (!page.file) {
+      return (
+        <div className={cn("relative flex flex-col items-center justify-center gap-4 bg-background px-4 text-center text-foreground", inStudio ? "h-full" : "min-h-dvh")}>
+          <p className="max-w-sm text-[14px] text-muted-foreground">{"This file can't be opened. It may have been deleted from the Library."}</p>
+          {inStudio
+            ? <button type="button" className={boxBtnPlain} onClick={() => onGone?.()}>Close this tab</button>
+            : <Link to="/agent" className={boxBtnPlain}>Back to chat</Link>}
+          {boxes}
+        </div>
+      );
+    }
+    return (
+      <FileArtifactView
+        page={page}
+        readers={readers}
+        inStudio={inStudio}
+        onShare={(tab) => setShare({ open: true, tab })}
+        onPin={togglePin}
+        onRename={() => setRenaming(true)}
+        onDuplicate={duplicate}
+        onRefresh={async () => { if (await load()) say("Up to date."); }}
+        onReport={() => setReporting({ comment: null })}
+        onDelete={() => setDeleting(true)}
+        onOpenAlone={() => navigate(`/p/${page.id}`)}
+      >
+        {boxes}
+      </FileArtifactView>
+    );
+  }
 
   if (isVideo) {
     if (!page.video) {

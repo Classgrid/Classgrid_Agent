@@ -22,7 +22,7 @@ const quiet = { timestamps: false }; // (a change the readers need not be told a
 // The model a doc or a page is saved in, and the word for it
 const isPage = (doc) => doc?.constructor?.modelName === "SharePage";
 const modelOf = (doc) => (typeof doc?.constructor?.updateOne === "function" ? doc.constructor : LiveDoc);
-const kindOf = (doc) => (isPage(doc) ? (doc.kind === "video" ? "video" : "page") : "doc");
+const kindOf = (doc) => (isPage(doc) ? (doc.kind === "video" ? "video" : doc.kind === "file" ? "file" : "page") : "doc");
 
 // ── People's names and photos ──
 

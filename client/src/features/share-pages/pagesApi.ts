@@ -25,11 +25,26 @@ export type PageVideo = {
   scenes: VideoScene[];
 };
 
+/** The Library file a page of kind "file" shares (shared with the Library's Share button). */
+export type PageFile = {
+  libraryId: string;
+  url: string;
+  thumb: string;
+  name: string;
+  mime: string;
+  fileType: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+};
+
 /** A published page as the signed-in person is sent it. */
 export type PageDoc = Shared & {
-  /** "video": a video the AI made (`video`), with no HTML. Pages from before videos have no kind. */
-  kind?: "page" | "video";
+  /** "video": a video the AI made (`video`), with no HTML; "file": a Library file shared from the Library (`file`).
+   *  Pages from before videos have no kind. */
+  kind?: "page" | "video" | "file";
   video?: PageVideo | null;
+  file?: PageFile | null;
   /** The whole page (left out of the answers that only change who it is shared with). */
   html: string;
   versions: number;
@@ -71,6 +86,19 @@ export const resolveComment = async (id: string, commentId: string, resolved: bo
 /** Removes a comment with its replies (its writer, or an editor of the page). */
 export const deleteComment = async (id: string, commentId: string) =>
   (await apiClient.delete<{ page: PageDoc }>(`${base(id)}/comments/${part(commentId)}`)).data.page;
+
+/** The share page of one of the person's Library files (made the first time): the Library's Share button. */
+export const libraryFileShare = async (fileId: string) =>
+  (await apiClient.post<{ id: string; page: PageDoc }>(`/api/pages/library/${part(fileId)}`, {})).data;
+
+/** One shared Library file: its page, who can open it, and how often it was opened. */
+export type LibraryShare = { fileId: string; pageId: string; visibility: "private" | "link"; people: number; views: number; link: string; updatedAt: string };
+
+/** The person's shared Library files (the Library's Shared section). */
+export const libraryShares = async () => (await apiClient.get<{ shares: LibraryShare[] }>("/api/pages/library")).data.shares || [];
+
+/** Where a shared file's bytes are read from (the viewers, and Download with ?download=1). */
+export const pageFileUrl = (id: string) => `${String(apiClient.defaults.baseURL || "").replace(/\/+$/, "")}${base(id)}/file`;
 
 /** The sharing calls of /api/pages, for the Share box. */
 export const PAGE_SHARE = shareCalls<PageDoc>("page", "/api/pages", "page", "p");

@@ -35,11 +35,13 @@ function FolderArt({ size = 132 }: { size?: number }) {
 
 interface Props {
   open: boolean;
+  /** What is picked next: files (This PC's Add a folder) or a whole folder (the Gallery's Upload folder) */
+  pick?: 'files' | 'folder';
   onSubmit: (name: string) => void;
   onClose: () => void;
 }
 
-export default function FolderNameDialog({ open, onSubmit, onClose }: Props) {
+export default function FolderNameDialog({ open, pick = 'files', onSubmit, onClose }: Props) {
   const [name, setName] = useState('');
   useEffect(() => { if (open) setName(''); }, [open]);
   useEffect(() => {
@@ -85,7 +87,11 @@ export default function FolderNameDialog({ open, onSubmit, onClose }: Props) {
               />
               <div className="h-0.5 w-full rounded-full bg-black/20 dark:bg-white/20 transition-colors group-focus-within:bg-[var(--photos-blue-soft)] dark:group-focus-within:bg-[var(--photos-blue-soft)]" />
             </div>
-            <p className="mt-4 text-center text-[14px] text-muted-foreground">Next, pick the folder on your computer. Its files go inside this folder.</p>
+            <p className="mt-4 text-center text-[14px] text-muted-foreground">
+              {pick === 'folder'
+                ? 'Next, pick the folder on your computer. Its files go inside this folder.'
+                : 'Next, pick the files to put inside it (Ctrl+A picks every file in a folder).'}
+            </p>
             <div className="mt-8 flex justify-center">
               <button
                 type="submit"

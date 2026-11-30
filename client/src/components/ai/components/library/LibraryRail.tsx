@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { motion } from 'framer-motion';
-import { Image as ImageIcon, Star, HardDrive, Trash2, AlertTriangle, Images } from 'lucide-react';
+import { Image as ImageIcon, Star, HardDrive, Trash2, AlertTriangle, Images, Users } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/marketing_ui/popover';
 import type { LibraryView } from './types';
 import { SOURCES_TITLE } from './fileActions';
@@ -27,6 +27,7 @@ const ITEMS: Array<{ id: LibraryView; label: string; icon: Icon }> = [
   { id: 'albums', label: 'Albums', icon: Images },
   { id: 'favorites', label: 'Favorites', icon: Star },
   { id: 'sources', label: SOURCES_TITLE, icon: HardDrive },
+  { id: 'shared', label: 'Shared', icon: Users },
   { id: 'trash', label: 'Recycle bin', icon: Trash2 },
 ];
 

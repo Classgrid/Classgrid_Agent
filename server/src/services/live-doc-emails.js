@@ -12,7 +12,8 @@
 import { docLink, roleWords } from "./live-doc.helpers.js";
 
 // (a page and a video both open at chat.classgrid.in/p/<id>, and both are opened, not read)
-const opened = (kind) => kind === "page" || kind === "video";
+// (a Library file shared from the Library, kind "file", opens at the same link: 2026-11-30)
+const opened = (kind) => kind === "page" || kind === "video" || kind === "file";
 
 /** Where a doc, a page or a video opens. */
 export const sharedLink = (kind, id) => (opened(kind) ? `https://chat.classgrid.in/p/${id}` : docLink(id));

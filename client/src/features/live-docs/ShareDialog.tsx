@@ -43,6 +43,13 @@ const WORDS = {
     link: { viewer: "can watch it", commenter: "can watch it and comment", editor: "can watch it, comment and share it" } as Record<DocRole, string>,
     about: "Share this video with people, or download it as a file.",
   },
+  file: {
+    editor: "Renames the file, and can share it with others up to Editor.",
+    commenter: "Opens the file and can comment.",
+    viewer: "Opens the file.",
+    link: { viewer: "can open it", commenter: "can open it and comment", editor: "can open it, comment and share it" } as Record<DocRole, string>,
+    about: "Share this file with people, or download it.",
+  },
 };
 const REMOVE_CHOICE: PickChoice<"remove"> = { value: "remove", name: "Remove", danger: true };
 const ACCESS_CHOICES: PickChoice<Shared["visibility"]>[] = [
@@ -53,7 +60,9 @@ const heading = "text-[12px] font-medium text-muted-foreground";
 const name = "[overflow-wrap:anywhere] text-[13px] font-medium";
 const under = "[overflow-wrap:anywhere] text-[12px] text-muted-foreground";
 
-export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, exports, meName, meEmail, mePhoto, open, tab, onTab, onClose, onItem, onLeft, say }: {
+export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, exports, meName, meEmail, mePhoto, open, tab, onTab, onClose, onItem, onLeft, say, raised = false }: {
+  /** Opened over a full-screen viewer (the Library's): the box is put above it */
+  raised?: boolean;
   /** The doc or the page. */
   item: T;
   calls: ShareCalls<T>;
@@ -166,7 +175,7 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
 
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent showCloseButton={false} overlayClassName={boxOverlay} className={cn("flex max-h-[min(86vh,720px)] flex-col sm:max-w-[30rem]", boxCls)}>
+      <DialogContent showCloseButton={false} overlayClassName={cn(boxOverlay, raised && "z-[10300]")} className={cn("flex max-h-[min(86vh,720px)] flex-col sm:max-w-[30rem]", boxCls, raised && "z-[10300]")}>
         <div className={cn("flex items-start gap-3", boxHead)}>
           <div className="min-w-0 flex-1">
             <DialogTitle className={boxTitle}>{item.title}</DialogTitle>

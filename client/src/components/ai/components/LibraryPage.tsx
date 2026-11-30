@@ -31,6 +31,8 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { EMPTY_FILTER } from './library/types';
 import type { LibraryFile, LibraryFolder, GridPrefs, LibraryView, FilterState } from './library/types';
 import FolderNameDialog from './library/FolderNameDialog';
+import LibraryShareBox, { SHARES_CHANGED } from './library/LibraryShareBox';
+import { libraryShares, type LibraryShare } from '@/features/share-pages/pagesApi';
 import { DEFAULT_GRID } from './library/types';
 import LibraryRail from './library/LibraryRail';
 import GalleryGrid, { groupByMonth, type GridLayoutInfo } from './library/GalleryGrid';
@@ -78,7 +80,7 @@ const formatBytes = (bytes: number, decimals = 2) => {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 };
 
-const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: SOURCES_TITLE, trash: 'Recycle bin' };
+const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: SOURCES_TITLE, shared: 'Shared', trash: 'Recycle bin' };
 
 export function LibraryPage() {
   const [files, setFiles] = useState<LibraryFile[]>(() => readPageCache<{ files: LibraryFile[] }>(CACHE_KEY)?.files || []);
@@ -122,8 +124,14 @@ export function LibraryPage() {
   const [folders, setFolders] = useState<LibraryFolder[]>([]);
   const [folderNameOpen, setFolderNameOpen] = useState(false);
   const pendingFolderName = useRef<string | null>(null);
+  const pendingFolderId = useRef<string | null>(null);
+  const folderFilesInputRef = useRef<HTMLInputElement>(null);
   const [openFolderId, setOpenFolderId] = useState<string | null>(null);
-  const askFolderName = () => setFolderNameOpen(true);
+  // What comes after the name: This PC's Add a folder picks files (the normal picker shows them); the Gallery's
+  // Upload folder picks a whole folder from the computer
+  const [folderPick, setFolderPick] = useState<'files' | 'folder'>('files');
+  const askFolderName = () => { setFolderPick('files'); setFolderNameOpen(true); };
+  const askFolderNameForFolder = () => { setFolderPick('folder'); setFolderNameOpen(true); };
   const importInputRef = useRef<HTMLInputElement>(null);
   const openImportPicker = () => importInputRef.current?.click();
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -272,14 +280,19 @@ export function LibraryPage() {
     fetchLibrary();
   }, [endpointPrefix, quota, fetchLibrary]);
 
-  // The folder picked after its name was typed: the This PC folder is made (or the one of that name is used), its
-  // files are uploaded into it and This PC opens it
-  const onFolderPicked = useCallback(async (list: File[]) => {
+  // Files picked for a This PC folder (owner, 2026-11-30: the folder picker showed no files, so the files are picked
+  // with the normal file picker, which shows them): after "Name your folder" the folder is made (or the one of that
+  // name is used); from "Add files" inside a folder they go into that folder. This PC then shows the folder.
+  // (fromFolder: picked with the folder picker of the Gallery's Upload folder: only photos, videos and documents kept)
+  const onFilesForFolder = useCallback(async (list: File[], fromFolder = false) => {
     const name = pendingFolderName.current;
+    const intoId = pendingFolderId.current;
     pendingFolderName.current = null;
+    pendingFolderId.current = null;
     if (!list.length) return;
-    if (!name) { void onDrop(list, { fromFolder: true }); return; }
-    if (!keptFromFolder(list).kept.length) { toast.error('That folder has no photos, videos or documents to add.'); return; }
+    if (intoId) { await onDrop(list, { folderId: intoId }); return; }
+    if (!name) { void onDrop(list, { fromFolder }); return; }
+    if (fromFolder && !keptFromFolder(list).kept.length) { toast.error('That folder has no photos, videos or documents to add.'); return; }
     try {
       const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/folders`, {
         method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
@@ -290,13 +303,14 @@ export function LibraryPage() {
       setFolders(fs => (fs.some(f => f._id === folder._id) ? fs : [...fs, folder]));
       changeView('sources');
       setOpenFolderId(folder._id);
-      await onDrop(list, { fromFolder: true, folderId: folder._id });
+      await onDrop(list, { fromFolder, folderId: folder._id });
     } catch (err) {
       console.error('Create folder error', err);
       toast.error('Could not create the folder.');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [endpointPrefix, onDrop]);
+  const addFilesToFolder = (id: string) => { pendingFolderId.current = id; pendingFolderName.current = null; folderFilesInputRef.current?.click(); };
 
   const { getRootProps, getInputProps, isDragActive, open: openFilePicker } = useDropzone({ onDrop: (dropped: File[]) => { void onDrop(dropped); }, noClick: true, noKeyboard: true });
 
@@ -399,16 +413,29 @@ export function LibraryPage() {
   }, []);
   useEffect(() => () => { if (dimsTimer.current) window.clearTimeout(dimsTimer.current); }, []);
 
+  // The files shared with the Share button (the Shared section): read from the server, again after each change
+  const [shares, setShares] = useState<LibraryShare[]>([]);
+  const sharedIds = useMemo(() => new Set(shares.map(s => s.fileId)), [shares]);
+  const [shareFile, setShareFile] = useState<LibraryFile | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const load = () => { libraryShares().then(s => { if (alive) setShares(s); }).catch(() => {}); };
+    load();
+    window.addEventListener(SHARES_CHANGED, load);
+    return () => { alive = false; window.removeEventListener(SHARES_CHANGED, load); };
+  }, []);
+
   // files with measured sizes merged in (older files have no width/height from the server)
   const withDims = useMemo(() => files.map(f => { const d = dims[f._id]; return !f.width && d ? { ...f, width: d.w, height: d.h } : f; }), [files, dims]);
 
   const shownFiles = useMemo(() => {
     let list = withDims;
     if (view === 'favorites') list = list.filter(f => f.is_favorite);
+    if (view === 'shared') list = list.filter(f => sharedIds.has(f._id));
     const q = search.trim().toLowerCase();
     if (q) list = list.filter(f => f.original_name.toLowerCase().includes(q));
     return applyFilters(list, filter);
-  }, [withDims, view, search, filter]);
+  }, [withDims, view, search, filter, sharedIds]);
 
   const groups = useMemo(() => groupByMonth(shownFiles), [shownFiles]);
   const activeMonth = useMemo(() => {
@@ -533,7 +560,7 @@ export function LibraryPage() {
   }, [shownFiles]);
   const selectedFiles = useMemo(() => shownFiles.filter(f => selected.has(f._id)), [shownFiles, selected]);
   const selecting = selected.size > 0;
-  const showGridView = view === 'gallery' || view === 'favorites';
+  const showGridView = view === 'gallery' || view === 'favorites' || view === 'shared';
   // Ctrl+A selects every file shown, Esc clears (not while typing, the viewer is open or a dialog is up)
   useEffect(() => {
     if (!showGridView || openId || batchConfirm || deleteId) return;
@@ -645,7 +672,7 @@ export function LibraryPage() {
     );
   }
 
-  const showGrid = view === 'gallery' || view === 'favorites';
+  const showGrid = view === 'gallery' || view === 'favorites' || view === 'shared';
   const fCount = activeFilterCount(filter);
 
   return (
@@ -667,7 +694,15 @@ export function LibraryPage() {
         className="hidden"
         // @ts-expect-error webkitdirectory is not in the React types
         webkitdirectory=""
-        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; void onFolderPicked(list); }}
+        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; void onFilesForFolder(list, true); }}
+      />
+      {/* The files for a This PC folder: the normal file picker, so the files can be seen and picked (Ctrl+A for all) */}
+      <input
+        ref={folderFilesInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; void onFilesForFolder(list); }}
       />
       <LibraryRail view={view} onChange={changeView} quota={quota} formatBytes={formatBytes} />
 
@@ -730,7 +765,7 @@ export function LibraryPage() {
                   layout={layout}
                   onLayout={setLayout}
                   onUploadFiles={openFilePicker}
-                  onUploadFolder={askFolderName}
+                  onUploadFolder={askFolderNameForFolder}
                   onNewAlbum={newAlbum}
                   onImport={openImportPicker}
                 />
@@ -738,7 +773,7 @@ export function LibraryPage() {
                 <CreateUploadMenu
                   compact={scrolled}
                   onUploadFiles={openFilePicker}
-                  onUploadFolder={askFolderName}
+                  onUploadFolder={askFolderNameForFolder}
                   onNewAlbum={newAlbum}
                   onImport={openImportPicker}
                 />
@@ -756,12 +791,14 @@ export function LibraryPage() {
             ) : shownFiles.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-center">
                 <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted"><FileIcon className="h-8 w-8 text-muted-foreground" /></div>
-                <h3 className="[font-family:inherit] mb-2 text-lg font-medium">{view === 'favorites' ? 'No favorites yet' : 'No files found'}</h3>
+                <h3 className="[font-family:inherit] mb-2 text-lg font-medium">{view === 'favorites' ? 'No favorites yet' : view === 'shared' ? 'Nothing shared yet' : 'No files found'}</h3>
                 <p className="max-w-sm text-sm text-muted-foreground">
                   {search || fCount
                     ? "We couldn't find any files matching your search or filters."
                     : view === 'favorites'
                       ? 'Star a file and it shows up here.'
+                      : view === 'shared'
+                      ? 'Open a file and press Share. The files you share show up here.'
                       : "You haven't uploaded any files yet. Drag and drop a file anywhere or use Create or upload to get started."}
                 </p>
               </div>
@@ -799,6 +836,7 @@ export function LibraryPage() {
               folders={folders}
               openFolderId={openFolderId}
               onOpenFolder={setOpenFolderId}
+              onAddFilesToFolder={addFilesToFolder}
               files={withDims}
               onOpenSource={s => { setFilter({ ...EMPTY_FILTER, sources: [s] }); changeView('gallery'); }}
               onOpenFile={f => setOpenId(f._id)}
@@ -811,12 +849,19 @@ export function LibraryPage() {
         <UploadProgress state={upload} formatBytes={formatBytes} onClose={() => { window.clearTimeout(uploadHide.current); setUpload(null); }} />
       </div>
 
+      {/* Share: the same Share box a page has; the file gets its own Classgrid link */}
+      <LibraryShareBox file={shareFile} endpointPrefix={endpointPrefix} onClose={() => setShareFile(null)} />
+
       {/* "Add a folder": its name first, then the folder on the computer (opened from the button's click, so the
           picker is allowed to open) */}
       <FolderNameDialog
         open={folderNameOpen}
         onClose={() => setFolderNameOpen(false)}
-        onSubmit={(name) => { pendingFolderName.current = name; setFolderNameOpen(false); folderInputRef.current?.click(); }}
+        pick={folderPick}
+        onSubmit={(name) => {
+          pendingFolderName.current = name; pendingFolderId.current = null; setFolderNameOpen(false);
+          (folderPick === 'folder' ? folderInputRef : folderFilesInputRef).current?.click();
+        }}
       />
 
       {isDragActive && (
@@ -871,6 +916,7 @@ export function LibraryPage() {
               onDelete={() => requestDelete(openFile)}
               onRename={(name) => saveDetails(openFile, { name })}
               onToggleFavorite={() => toggleFavorite(openFile)}
+              onShare={() => setShareFile(openFile)}
               onInfo={() => setInfoOpen(o => !o)}
               onFullscreen={() => {
                 if (document.fullscreenElement) document.exitFullscreen();
@@ -908,6 +954,7 @@ export function LibraryPage() {
             onDelete={() => requestDelete(openFile)}
             onRename={(name) => saveDetails(openFile, { name })}
             onToggleFavorite={() => toggleFavorite(openFile)}
+              onShare={() => setShareFile(openFile)}
             onInfo={() => setInfoOpen(o => !o)}
             onFullscreen={() => {
               if (document.fullscreenElement) document.exitFullscreen();

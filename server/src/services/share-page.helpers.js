@@ -27,7 +27,44 @@ const idOf = (v) => (v && typeof v === "object" && v._id ? String(v._id) : v == 
 // ── Kinds: a web page, or a video the AI made (make_video, 2026-11-27) ──
 // A video is a page with kind "video": the same link, sharing, pins, reports and comments, with `video` in place of
 // the HTML. A page saved before kinds has no kind and is a page.
-export const kindOf = (page) => (page?.kind === "video" ? "video" : "page");
+// A Library file shared from the Library is a page with kind "file" (2026-11-30): the same link and sharing, with
+// `file` (the Library file it points to) in place of the HTML.
+export const kindOf = (page) => (page?.kind === "video" ? "video" : page?.kind === "file" ? "file" : "page");
+
+/** The shared Library file as the screens get it. */
+export function fileForClient(file) {
+    if (!file) return null;
+    const num = (n) => (Number.isFinite(Number(n)) ? Number(n) : null);
+    return {
+        libraryId: file.library_id ? String(file.library_id) : "",
+        url: String(file.url || ""),
+        thumb: String(file.thumb || ""),
+        name: String(file.name || ""),
+        mime: String(file.mime || ""),
+        fileType: String(file.file_type || "other"),
+        size: num(file.size) || 0,
+        width: num(file.width),
+        height: num(file.height),
+    };
+}
+
+/**
+ * A shared file's page for a screen that only knows pages (the phone app before files): the picture or video in the
+ * page, or the file's name with a link to open it.
+ */
+export function filePageHtml(page) {
+    const f = page?.file || {};
+    const url = escapeHtml(f.url);
+    const name = escapeHtml(f.name || page?.title);
+    const body = f.file_type === "image"
+        ? `<img src="${url}" alt="${name}">`
+        : f.file_type === "video"
+            ? `<video src="${url}" controls playsinline preload="metadata"></video>`
+            : `<a href="${url}" target="_blank" rel="noopener">${name}</a>`;
+    return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(page?.title)}</title>`
+        + "<style>html,body{margin:0;height:100%;background:#111;color:#eee;font:16px system-ui,sans-serif}body{display:flex;align-items:center;justify-content:center}img,video{max-width:100%;max-height:100%}a{color:#8ab4f8}</style></head>"
+        + `<body>${body}</body></html>`;
+}
 
 /** The video as the screens get it: everything but the HTML it was recorded from. */
 export function videoForClient(video) {
@@ -230,8 +267,9 @@ export function pageForClient(page, who, profiles = {}) {
         ...rest,
         kind,
         // (a video has no HTML of its own: a screen that only knows pages is sent a page that plays the video)
-        html: kind === "video" ? videoPageHtml(page) : page.html,
+        html: kind === "video" ? videoPageHtml(page) : kind === "file" ? filePageHtml(page) : page.html,
         ...(kind === "video" ? { video: videoForClient(page.video) } : {}),
+        ...(kind === "file" ? { file: fileForClient(page.file) } : {}),
         versions: page.versions || 1,
         link: pageLink(page._id),
         // (a page has no text to edit by hand: "edit" is renaming it, and it comes with sharing)
@@ -249,6 +287,7 @@ export function pageRow(page, who, profiles = {}) {
         title: page.title,
         kind,
         ...(kind === "video" ? { video: { poster: String(page.video?.poster || ""), seconds: Number(page.video?.seconds) || 0, url: String(page.video?.url || "") } } : {}),
+        ...(kind === "file" ? { file: fileForClient(page.file) } : {}),
         visibility: page.visibility,
         role: roleOf(page, who),
         shared: (page.members || []).length > 0 || page.visibility === "link",

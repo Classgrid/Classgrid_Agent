@@ -31,6 +31,7 @@
 import AiLibraryFile from '../models/AiLibraryFile.js';
 import AiLibraryAlbum from '../models/AiLibraryAlbum.js';
 import AiLibraryFolder from '../models/AiLibraryFolder.js';
+import { dropLibraryShares } from '../services/share-page.service.js';
 import mongoose from 'mongoose';
 import UserStorageQuota from '../models/UserStorageQuota.js';
 import { libraryStorageFor } from '../services/plan-limits.service.js';
@@ -177,6 +178,9 @@ async function deleteTrashed(filter) {
   const { deletedCount } = await AiLibraryFile.deleteMany({ ...filter, _id: { $in: ids } });
   AiLibraryAlbum.updateMany({}, { $pull: { file_ids: { $in: ids } } }).catch(() => {});
   AiLibraryFile.find({ _id: { $in: ids } }).select('_id').lean()
+    .then((left) => { const stillThere = new Set(left.map((r) => String(r._id))); return dropLibraryShares(ids.filter((i) => !stillThere.has(String(i)))); })
+    .catch(() => {});
+  AiLibraryFile.find({ _id: { $in: ids } }).select('_id').lean()
     .then((left) => {
       const stillThere = new Set(left.map((r) => String(r._id)));
       return deleteAiMadeObjects(rows.filter((r) => !stillThere.has(String(r._id))));
@@ -250,6 +254,8 @@ export const deleteFromLibrary = async (req, res) => {
     }
     await AiLibraryFile.deleteOne({ _id: id });
     await AiLibraryAlbum.updateMany({ user_id: userId }, { $pull: { file_ids: file._id } }).catch(() => {});
+    // (its share link goes with it: it would open nothing)
+    await dropLibraryShares([file._id]);
     // (a file in the Trash deleted for good: the AI-made file's own object on the CDN bucket goes too, once its
     // record is gone)
     await deleteAiMadeObjects([file]);

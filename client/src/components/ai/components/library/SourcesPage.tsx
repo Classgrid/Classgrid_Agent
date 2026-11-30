@@ -8,7 +8,7 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ChevronRight, FileText, FileUp, Film, Folder, FolderPlus, Images, ImageIcon, Music, Sparkles,
+  ChevronRight, FilePlus, FileText, FileUp, Film, Folder, FolderPlus, Images, ImageIcon, Music, Sparkles,
   FileArchive, FileCode, FileSpreadsheet, Presentation, Type, Smartphone, PenTool, FileType2, File as FileGeneric,
 } from 'lucide-react';
 import { LibraryTileContent } from './GalleryGrid';
@@ -31,6 +31,8 @@ interface Props {
   /** The folder open now (null = none); set by the parent too, so a folder just added opens */
   openFolderId?: string | null;
   onOpenFolder?: (id: string | null) => void;
+  /** Inside a folder: Add files (the file picker; the picked files go into this folder) */
+  onAddFilesToFolder?: (id: string) => void;
 }
 
 // "This PC" in the desktop app, "Sources" on the website
@@ -111,7 +113,7 @@ function FolderCard({
       type="button"
       onClick={onClick}
       aria-label={`${name}, ${count}`}
-      className={`group/card relative shrink-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-2xl ${lg ? 'h-[230px] w-[290px]' : 'h-[165px] w-[207px]'}`}
+      className={`group/card relative shrink-0 cursor-pointer text-left transition-transform duration-150 hover:-translate-y-0.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-2xl ${lg ? 'h-[230px] w-[290px]' : 'aspect-[1.26] w-full'}`}
     >
       <div className="absolute inset-0" style={{ clipPath: `url(#${CLIP_ID})` }}>
         {cover ? (
@@ -127,7 +129,10 @@ function FolderCard({
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-[55%] bg-gradient-to-t from-black/80 via-black/35 to-transparent" />
           </>
         ) : (
-          <div className="absolute inset-0 bg-secondary" />
+          <div className="absolute inset-0 bg-secondary">
+            {/* a folder with nothing to draw still shows what it holds: its kind icon, big, in the middle */}
+            <Ico className={`absolute left-1/2 text-muted-foreground/60 -translate-x-1/2 ${lg ? 'top-[34%] size-14' : 'top-[26%] size-12'}`} />
+          </div>
         )}
         <div className="pointer-events-none absolute inset-0 bg-foreground/0 transition-colors group-hover/card:bg-foreground/[0.04]" />
       </div>
@@ -168,7 +173,7 @@ function FileTile({ file, onOpen }: { file: LibraryFile; onOpen: () => void }) {
 
 type Level = { source: null; bucket: null } | { source: Source; bucket: null } | { source: Source; bucket: Bucket };
 
-export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFolder, folders = [], openFolderId = null, onOpenFolder }: Props) {
+export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFolder, folders = [], openFolderId = null, onOpenFolder, onAddFilesToFolder }: Props) {
   const [level, setLevel] = useState<Level>({ source: null, bucket: null });
   const [dir, setDir] = useState(1);
 
@@ -225,7 +230,7 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
       <FolderDefs />
       {/* Title row: "This PC", or the breadcrumb with Show in Gallery right next to it (like Photos' Open in File Explorer) */}
       <div className="flex min-h-[72px] items-center gap-4 pb-4 pt-4">
-        {openFolder ? (
+        {openFolder ? (<>
           <nav aria-label="Breadcrumb" className="min-w-0">
             <h2 className="[font-family:inherit] flex min-w-0 items-center gap-2">
               <button type="button" onClick={() => go({ source: null, bucket: null }, 0)} className={crumbLink}>{ROOT_TITLE}</button>
@@ -236,7 +241,12 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
               <span aria-current="page" className={`${title} min-w-0 text-foreground`}>{openFolder.name}</span>
             </h2>
           </nav>
-        ) : !level.source ? (
+          {onAddFilesToFolder && (
+            <button type="button" onClick={() => onAddFilesToFolder(openFolder._id)} className="ml-auto flex h-11 shrink-0 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap">
+              <FilePlus className="size-5" />Add files
+            </button>
+          )}
+        </>) : !level.source ? (
           <>
             <h2 className={`[font-family:inherit] ${title} min-w-0 flex-1 text-foreground`}>{ROOT_TITLE}</h2>
             {onAddFolder && (
@@ -311,7 +321,7 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
 
           {!openFolder && level.source && !level.bucket && (
             buckets.length ? (
-              <div className="flex flex-wrap gap-x-8 gap-y-6">
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(207px,1fr))] gap-x-8 gap-y-6">
                 {buckets.map((b) => (
                   <FolderCard key={b.id} name={b.name} icon={b.icon} list={b.list} size="sm" onClick={() => go({ source: level.source as Source, bucket: b.id }, 2)} />
                 ))}

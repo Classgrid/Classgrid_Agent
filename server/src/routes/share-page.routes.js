@@ -11,10 +11,11 @@ import SharePage from "../models/SharePage.js";
 import User from "../models/User.js";
 import {
     pageLink, isOwner, canView, canWriteData, canComment, canShare, canRename, canResolveComment, canDeleteComment, cleanTitle, checkVisibility,
-    checkCommentText, checkCommentPlace, pageRow, kindOf, videoSecondsOf, DATA_KEY_RE,
+    checkCommentText, checkCommentPlace, pageRow, kindOf, videoSecondsOf, fileForClient, DATA_KEY_RE,
 } from "../services/share-page.helpers.js";
 import {
     findPage, commentView, summaryView, addComment, setCommentResolved, removeComment, writeData, dataObject, pageFor, duplicatePage, pagesOf,
+    libraryFileShare, libraryShares,
 } from "../services/share-page.service.js";
 import { requestOf } from "../services/live-doc.helpers.js";
 import {
@@ -63,20 +64,59 @@ router.get("/", isAuthenticated, wrap(async (req, res) => {
     res.json({ pages: mine.map((p) => ({ ...summaryView(p), ...pageRow(p, req.user) })), shared: shared.map((p) => pageRow(p, req.user, profiles)) });
 }));
 
+// ── The Library's Share button (kind "file", 2026-11-30) ──
+// (before /:id, so "library" is never taken for a page id)
+
+// The person's shared Library files: { shares: [{ fileId, pageId, visibility, people, views, link }] }
+router.get("/library", isAuthenticated, wrap(async (req, res) => {
+    res.json({ shares: await libraryShares(req.user) });
+}));
+
+// The share page of one of the person's Library files (made the first time): { id, page }
+router.post("/library/:fileId", isAuthenticated, wrap(async (req, res) => {
+    const id = await libraryFileShare(req.user, req.params.fileId);
+    res.json({ id, page: await pageFor(await findPage(id, LIGHT), req.user) });
+}));
+
 // ?card=1: only what the card of a /p/ link in the chat needs to draw itself (2026-11-27), with the same access
 // check; it is not opening the page, so no view is counted, no invite is tied to the account and nobody is shown
 // as reading it
 router.get("/:id", isAuthenticated, wrap(async (req, res, next) => {
     if (req.query.card !== "1") return next();
-    const page = await load(req, res, { select: "owner kind title visibility linkRole members requests video.poster video.seconds video.url" });
+    const page = await load(req, res, { select: "owner kind title visibility linkRole members requests video.poster video.seconds video.url file" });
     if (!page) return;
     const kind = kindOf(page);
     res.json({
         page: {
             _id: String(page._id), kind, title: page.title,
             ...(kind === "video" ? { video: { poster: String(page.video?.poster || ""), seconds: Number(page.video?.seconds) || 0, url: String(page.video?.url || "") } } : {}),
+            ...(kind === "file" ? { file: fileForClient(page.file) } : {}),
         },
     });
+}));
+
+// A shared Library file's bytes, for the viewers that read the file itself (PDF, PowerPoint, Excel) and for
+// Download (?download=1): everyone who can open the page. Only the file the page points to, nothing else.
+const FILE_PREVIEW_MAX_BYTES = 60 * 1024 * 1024;
+router.get("/:id/file", isAuthenticated, wrap(async (req, res) => {
+    const page = await load(req, res, { select: "owner kind title visibility linkRole members requests file" });
+    if (!page) return;
+    const f = page.file;
+    if (kindOf(page) !== "file" || !/^https:\/\//i.test(String(f?.url || ""))) return fail(res, 404, "This page has no file.");
+    const asDownload = req.query.download === "1";
+    if (!asDownload && f.size && f.size > FILE_PREVIEW_MAX_BYTES) return fail(res, 413, "This file is too large to show here. Download it instead.");
+    if (asDownload) {
+        const name = String(f.name || page.title || "file").replace(/[\r\n"]/g, "");
+        res.setHeader("Content-Disposition", `attachment; filename="${name.replace(/[^\x20-\x7e]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    }
+    const upstream = await fetch(f.url, { redirect: "error" });
+    if (!upstream.ok || !upstream.body) return fail(res, 502, "The file could not be read. Please try again.");
+    res.setHeader("Content-Type", f.mime || upstream.headers.get("content-type") || "application/octet-stream");
+    const len = upstream.headers.get("content-length");
+    if (len) res.setHeader("Content-Length", len);
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    const { Readable } = await import("stream");
+    Readable.fromWeb(upstream.body).pipe(res);
 }));
 
 router.get("/:id", isAuthenticated, wrap(async (req, res) => {

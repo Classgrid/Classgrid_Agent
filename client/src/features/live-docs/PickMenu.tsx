@@ -45,7 +45,7 @@ export function PickMenu<T extends string>({ label, value, shown, choices, onPic
         <ChevronDown aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner align={align} side="bottom" sideOffset={6} className="isolate z-[10010] outline-none">
+        <Menu.Positioner align={align} side="bottom" sideOffset={6} className="isolate z-[10400] outline-none">
           <Menu.Popup className={cn("w-[min(280px,calc(100vw-24px))] origin-(--transform-origin) outline-none", menuCard)}>
             {choices.map((choice) => (
               <div key={choice.value}>

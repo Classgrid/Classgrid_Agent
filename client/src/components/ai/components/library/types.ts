@@ -63,4 +63,5 @@ export interface Album {
   created_at: string;
 }
 
-export type LibraryView = 'gallery' | 'albums' | 'favorites' | 'sources' | 'trash';
+// ('shared': the files shared with the Share button, above the Recycle bin: owner, 2026-11-30)
+export type LibraryView = 'gallery' | 'albums' | 'favorites' | 'sources' | 'shared' | 'trash';

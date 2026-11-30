@@ -44,6 +44,8 @@ export async function removeComment(pageId, commentId) {
  */
 export function duplicatePage(page, user) {
     const base = { owner: user._id, title: copyPageTitle(page.title), visibility: "private" };
+    // (a shared Library file's copy points to the same file)
+    if (kindOf(page) === "file") return SharePage.create({ ...base, kind: "file", file: typeof page.file?.toObject === "function" ? page.file.toObject() : { ...page.file } });
     if (kindOf(page) !== "video") return SharePage.create({ ...base, html: page.html });
     const video = typeof page.video?.toObject === "function" ? page.video.toObject() : { ...page.video };
     if (!canShare(page, user)) video.sourceHtml = "";
@@ -53,7 +55,7 @@ export function duplicatePage(page, user) {
 /** The pages this person owns and the pages shared with them by name (not the ones only a link opens). */
 export async function pagesOf(user) {
     const email = normEmail(user.email);
-    const fields = "title kind video.poster video.seconds video.url visibility linkRole owner members pinnedBy versions comments.resolved comments.replyTo createdAt updatedAt";
+    const fields = "title kind video.poster video.seconds video.url file visibility linkRole owner members pinnedBy versions comments.resolved comments.replyTo createdAt updatedAt";
     const [mine, shared] = await Promise.all([
         SharePage.find({ owner: user._id }).select(fields).sort({ updatedAt: -1 }).limit(200).lean(),
         SharePage.find({ owner: { $ne: user._id }, $or: [{ "members.userId": user._id }, ...(email ? [{ "members.email": email }] : [])] }).select(fields).sort({ updatedAt: -1 }).limit(200).lean(),
@@ -208,6 +210,7 @@ export async function runPublishPage(user, args = {}) {
         if (!page) return `FAILED to publish the page: page ${pageId} was not found.`;
         if (!isOwner(page, user._id)) return "FAILED to publish the page: only the person who owns this page can change it.";
         if (kindOf(page) === "video") return `FAILED to publish the page: ${pageId} is a video, not a web page. To change the video, call make_video with artifactId ${pageId} (read_page gives the HTML it was made from).`;
+        if (kindOf(page) === "file") return `FAILED to publish the page: ${pageId} is a Library file shared from the Library, not a web page. Leave page_id out to publish a new page.`;
         const set = { html: args.html };
         if (String(args.title ?? "").trim()) set.title = cleanTitle(args.title);
         if (visibility) set.visibility = visibility;
@@ -231,10 +234,14 @@ export const READ_PAGE_PART = 90000;
 export async function runReadPage(user, args = {}) {
     if (!user?._id) return "FAILED: no signed-in user.";
     const pageId = idFrom(args.page_id);
-    const page = await findPage(pageId, "owner title kind visibility linkRole members versions html video updatedAt");
+    const page = await findPage(pageId, "owner title kind visibility linkRole members versions html video file updatedAt");
     if (!page) return `FAILED: page ${pageId || "(empty)"} was not found.`;
     if (!canView(page, user)) return "FAILED: this page is not shared with the user.";
     if (kindOf(page) === "video") return readVideoPage(page, user, args);
+    if (kindOf(page) === "file") {
+        const f = page.file || {};
+        return `Shared Library file "${page.title}" (page_id: ${page._id}): ${f.name || "a file"}, ${f.mime || f.file_type || "unknown type"}, ${Math.round((Number(f.size) || 0) / 1024)} KB. Link: ${pageLink(page._id)}\nFile: ${f.url || ""}\nIt is a file, not HTML: it has no page code to read or publish.`;
+    }
     const html = String(page.html || "");
     const start = Math.max(0, Math.min(html.length, Math.floor(Number(args.start) || 0)));
     const part = html.slice(start, start + READ_PAGE_PART);
@@ -355,4 +362,49 @@ export async function saveVideoArtifact(user, { artifactId = "", title = "", vid
     }
     const page = await SharePage.create({ owner: user._id, title: cleanTitle(title), kind: "video", video, visibility: "private" });
     return { id: String(page._id), title: page.title, versions: page.versions, link: pageLink(page._id) };
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// The Library's Share button: a Library file shared like a page (kind "file", owner, 2026-11-30)
+
+/**
+ * The share page of one of the person's own Library files: the one already made for it, or a new private one (its
+ * title is the file's name). Answers the page id, or throws when the file is not the person's or not in the Library.
+ */
+export async function libraryFileShare(user, fileId) {
+    if (!user?._id || !mongoose.isValidObjectId(fileId)) throw new Error("That file was not found in your Library.");
+    const { default: AiLibraryFile } = await import("../models/AiLibraryFile.js");
+    const file = await AiLibraryFile.findOne({ _id: fileId, user_id: user._id, deleted_at: null }).lean();
+    if (!file) throw new Error("That file was not found in your Library.");
+    const had = await SharePage.findOne({ owner: user._id, kind: "file", "file.library_id": file._id }).select("_id").lean();
+    if (had) return String(had._id);
+    const page = await SharePage.create({
+        owner: user._id,
+        title: cleanTitle(file.original_name || "Shared file"),
+        kind: "file",
+        file: {
+            library_id: file._id, url: file.cdn_url, thumb: file.thumbnail_url || "", name: file.original_name || "", mime: file.mime_type || "",
+            file_type: file.file_type || "other", size: file.size_bytes || 0, width: file.width ?? null, height: file.height ?? null,
+        },
+        visibility: "private",
+    });
+    return String(page._id);
+}
+
+/**
+ * The person's Library files that are shared: [{ fileId, pageId, visibility, people, views, link }] (a file counts
+ * as shared once its page is open to the link or to at least one person).
+ */
+export async function libraryShares(user) {
+    const pages = await SharePage.find({ owner: user._id, kind: "file" }).select("file.library_id visibility members views updatedAt").sort({ updatedAt: -1 }).lean();
+    return pages
+        .filter((p) => p.file?.library_id && (p.visibility === "link" || (p.members || []).length > 0))
+        .map((p) => ({ fileId: String(p.file.library_id), pageId: String(p._id), visibility: p.visibility, people: (p.members || []).length, views: p.views || 0, link: pageLink(p._id), updatedAt: p.updatedAt }));
+}
+
+/** A Library file deleted for good: its share pages go too (their link would point to nothing). */
+export async function dropLibraryShares(fileIds) {
+    const ids = (fileIds || []).filter(Boolean);
+    if (!ids.length) return;
+    await SharePage.deleteMany({ kind: "file", "file.library_id": { $in: ids } }).catch((e) => console.error("[share-pages] dropping file shares:", e?.message || e));
 }

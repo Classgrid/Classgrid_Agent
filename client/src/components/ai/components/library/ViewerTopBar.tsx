@@ -21,6 +21,8 @@ interface Props {
   onFullscreen(): void;
   /** API base, for the More menu's Add to album list */
   endpointPrefix?: string;
+  /** Share: the Share box (a Classgrid link to the file, like a page's); without it, the computer's share window */
+  onShare?(): void;
 }
 
 
@@ -31,7 +33,7 @@ const paintable = (f: LibraryFile) => isPic(f) && /\.(png|jpe?g|gif|bmp)$/i.test
 const photosOk = (f: LibraryFile) => isPic(f) || f.file_type === 'video';
 
 
-export default function ViewerTopBar({ file, onClose, onDelete, onRename, onToggleFavorite, onInfo, onFullscreen, endpointPrefix = '' }: Props) {
+export default function ViewerTopBar({ file, onClose, onDelete, onRename, onToggleFavorite, onInfo, onFullscreen, endpointPrefix = '', onShare }: Props) {
   const fav = !!file.is_favorite;
   // Rename: the name is edited in place in the bar (the ending stays as it is)
   const ext = (file.original_name.match(/\.[A-Za-z0-9]{1,8}$/) || [''])[0];
@@ -52,7 +54,7 @@ export default function ViewerTopBar({ file, onClose, onDelete, onRename, onTogg
     >
       <div className="flex items-center gap-0.5">
         <button type="button" className={btn} title="Delete" aria-label="Delete" onClick={onDelete}><Trash2 className="size-[18px]" /></button>
-        <button type="button" className={btn} title="Share" aria-label="Share" onClick={() => { void shareLibraryFile(file, endpointPrefix); }}><Share className="size-[18px]" /></button>
+        <button type="button" className={btn} title="Share" aria-label="Share" onClick={() => { if (onShare) onShare(); else void shareLibraryFile(file, endpointPrefix); }}><Share className="size-[18px]" /></button>
         <button type="button" className={btn} title={fav ? 'Remove from favorites' : 'Add to favorites'} aria-label="Favorite" aria-pressed={fav} onClick={onToggleFavorite}>
           <Star className={`size-[18px] ${fav ? 'fill-current' : ''}`} />
         </button>
