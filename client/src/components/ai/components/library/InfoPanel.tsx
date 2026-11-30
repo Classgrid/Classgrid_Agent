@@ -9,6 +9,7 @@ import { X, Plus, Upload, Sparkles, FileImage, Film, FileText, Music, File as Fi
 import { IS_DESKTOP, pcFile, openInNewTab } from './fileActions';
 import { toast } from 'sonner';
 import type { LibraryFile } from './types';
+import { kindOf, KIND_NAME } from './fileKinds';
 
 interface Props {
   file: LibraryFile;
@@ -21,7 +22,25 @@ interface Props {
 const typeIcon = (f: LibraryFile) =>
   f.file_type === 'image' ? FileImage : f.file_type === 'video' ? Film : f.file_type === 'audio' ? Music : f.file_type === 'pdf' || f.file_type === 'doc' || f.file_type === 'pptx' ? FileText : FileIcon;
 
-const typeName: Record<LibraryFile['file_type'], string> = { image: 'photo', video: 'video', pdf: 'PDF', pptx: 'presentation', doc: 'document', audio: 'audio file', other: 'file' };
+// "About this photo / PDF / ZIP / APK…": the exact kind, read from the file's name
+const typeNameOf = (f: LibraryFile) => {
+  const k = kindOf(f);
+  if (k === 'image') return 'photo';
+  if (k === 'video') return 'video';
+  if (k === 'audio') return 'audio file';
+  if (k === 'pdf') return 'PDF';
+  if (k === 'svg') return 'SVG';
+  if (k === 'powerpoint') return 'presentation';
+  if (k === 'excel') return 'spreadsheet';
+  if (k === 'word') return 'document';
+  if (k === 'text') return 'text file';
+  if (k === 'archive') return 'archive';
+  if (k === 'app') return 'app file';
+  if (k === 'design') return 'design file';
+  if (k === 'font') return 'font';
+  if (k === 'code') return 'code file';
+  return 'file';
+};
 
 const titleDate = (iso: string) =>
   new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -99,7 +118,7 @@ export default function InfoPanel({ file, formatBytes, onClose, onSave, classNam
         className="mx-4 mt-5 h-9 rounded-md bg-transparent px-2 text-center text-[14px] text-foreground placeholder:text-muted-foreground hover:bg-foreground/[0.05] focus:bg-foreground/[0.06] focus:text-left focus:outline-none"
       />
 
-      <p className="mt-5 px-4 text-[13px] font-semibold text-muted-foreground">About this {typeName[file.file_type]}</p>
+      <p className="mt-5 px-4 text-[13px] font-semibold text-muted-foreground">About this {typeNameOf(file)}</p>
 
       <div className="mt-3 flex flex-col gap-4 px-4 text-[14px]">
         <div className="flex gap-3">

@@ -27,7 +27,8 @@ const overlayCls = 'supports-backdrop-filter:backdrop-blur-none !backdrop-blur-n
 // Theme tokens per surface: primary action = --primary; icon buttons hover --accent; buttons over a picture =
 // --popover/90 with --border; album cards = --card with --border, hover --accent; menus = the shared Library menu.
 const primaryBtn = 'inline-flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap';
-const iconBtn = 'flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
+const cancelBtn = 'inline-flex h-11 items-center rounded-full bg-black/[0.06] px-5 text-[15px] font-semibold text-foreground transition-colors hover:bg-black/[0.1] dark:bg-white/[0.09] dark:hover:bg-white/[0.14] cursor-pointer whitespace-nowrap';
+const iconBtn ='flex size-8 shrink-0 items-center justify-center rounded-full text-foreground transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
 const tileBtn = 'flex size-8 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground cursor-pointer';
 
 
@@ -260,7 +261,8 @@ export default function AlbumsPage({ files, endpointPrefix, onOpenFile }: Props)
               })}
             </div>
             <DialogFooter className="mt-2">
-              <button type="button" className={btnGrey} onClick={() => setPicking(false)}>Cancel</button>
+              {/* (Cancel the same size as Add: owner, 2026-11-30) */}
+              <button type="button" className={cancelBtn} onClick={() => setPicking(false)}>Cancel</button>
               <button type="button" className={`${primaryBtn} disabled:opacity-40`} disabled={!picked.length} onClick={addFiles}>Add{picked.length ? ` (${picked.length})` : ''}</button>
             </DialogFooter>
           </DialogContent>

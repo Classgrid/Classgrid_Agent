@@ -80,6 +80,11 @@ export default function FilterPanel({ open, onClose, value, onChange }: Props) {
             <Chip key={k} label={l} checked={value.types.includes(k)} onClick={() => set({ types: toggle(value.types, k) })} />
           ))}
         </Section>
+        <Section title="File kind">
+          {([['svg', 'SVG'], ['powerpoint', 'PowerPoint'], ['excel', 'Excel'], ['word', 'Word'], ['text', 'Text'], ['archive', 'Archives'], ['app', 'Apps & installers'], ['design', 'Design files'], ['font', 'Fonts'], ['code', 'Code']] as const).map(([k, l]) => (
+            <Chip key={k} label={l} checked={value.kinds.includes(k)} onClick={() => set({ kinds: toggle(value.kinds, k) })} />
+          ))}
+        </Section>
         <div className="px-4 pt-5">
           <div className="flex items-center justify-between gap-4 rounded-[10px] border border-transparent bg-accent p-3.5">
             <div className="text-sm font-medium text-foreground">Only favorites</div>

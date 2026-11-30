@@ -1,8 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { FileText, File as FileIcon, Music, Play, Presentation, Check } from 'lucide-react';
+import { FileText, File as FileIcon, Music, Play, Presentation, Check, FileArchive, FileCode, FileSpreadsheet, Type, Smartphone, PenTool, FileType2 } from 'lucide-react';
 import pdfWorker from '../../../../../node_modules/react-pdf/node_modules/pdfjs-dist/build/pdf.worker.min.mjs?url';
 import type { LibraryFile, GridPrefs } from './types';
 import OfficeTile, { isPptxFile, isSheetFile, officeBadge } from './OfficeTile';
+import { kindOf, kindBadge, hasPicture as kindHasPicture } from './fileKinds';
 
 export const monthKey = (iso: string) => {
   const d = new Date(iso);
@@ -57,6 +58,7 @@ function metricsOf(p: GridPrefs) {
 const HEADER_H = 48;
 
 const isImg = (f: LibraryFile) => f.file_type === 'image' || (f.mime_type || '').startsWith('image/');
+const isSvg = (f: LibraryFile) => kindOf(f) === 'svg';
 const isVid = (f: LibraryFile) => f.file_type === 'video' || (f.mime_type || '').startsWith('video/');
 const isAud = (f: LibraryFile) => f.file_type === 'audio' || (f.mime_type || '').startsWith('audio/');
 
@@ -164,8 +166,8 @@ export function TilePreview({ file, onMeasure, onDone, className = '' }: {
       setLoaded(true);
       keepTile(tileKey(file), canvas);
     };
-    const needMeasure = isImg(file) && (!file.width || !file.height);
-    const src = file.thumbnail_url || (isImg(file) ? file.cdn_url : undefined);
+    const needMeasure = (isImg(file) || isSvg(file)) && (!file.width || !file.height);
+    const src = file.thumbnail_url || (isImg(file) || isSvg(file) ? file.cdn_url : undefined);
     let stop = () => {};
     if (!src && isPdf(file)) {
       // first page of the PDF, read through our own server (the CDN sends no CORS headers), at tile size
@@ -266,16 +268,25 @@ async function renderPdfFirstPage(file: LibraryFile, signal: AbortSignal, paint:
   }
 }
 
-// Type tiles for files we can't draw a picture of: neutral theme tokens only (muted tile, card icon box)
+// Type tiles for files we can't draw a picture of: neutral theme tokens only (muted tile, card icon box). Every kind
+// has its own icon, so a ZIP, an APK, a font and a code file never look the same.
 const TYPE_STYLE: Record<string, { Icon: typeof FileIcon }> = {
   pdf: { Icon: FileText },
-  doc: { Icon: FileText },
-  pptx: { Icon: Presentation },
+  word: { Icon: FileText },
+  excel: { Icon: FileSpreadsheet },
+  powerpoint: { Icon: Presentation },
+  text: { Icon: Type },
+  svg: { Icon: PenTool },
+  archive: { Icon: FileArchive },
+  app: { Icon: Smartphone },
+  design: { Icon: PenTool },
+  font: { Icon: FileType2 },
+  code: { Icon: FileCode },
   audio: { Icon: Music },
   other: { Icon: FileIcon },
 };
 function TypeTile({ file }: { file: LibraryFile }) {
-  const s = TYPE_STYLE[file.file_type] || TYPE_STYLE.other!;
+  const s = TYPE_STYLE[kindOf(file)] || TYPE_STYLE.other!;
   const ext = (file.original_name.split('.').pop() || '').toUpperCase().slice(0, 5) || 'FILE';
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted px-3 text-center">
@@ -289,7 +300,7 @@ function TypeTile({ file }: { file: LibraryFile }) {
 }
 
 const isPdf = (f: LibraryFile) => f.file_type === 'pdf' || f.mime_type === 'application/pdf';
-const hasPicture = (f: LibraryFile) => isImg(f) || isVid(f) || isPdf(f) || !!f.thumbnail_url;
+const hasPicture = (f: LibraryFile) => kindHasPicture(f);
 
 /** Is this element near the screen? (for tiles in lists that are not virtualised: Sources, Recycle bin, Albums) */
 function useNear<T extends HTMLElement>() {
@@ -345,8 +356,14 @@ export const LibraryTileContent = React.memo(function LibraryTileContent({ file,
       {isPdf(file) && hasPicture(file) && (
         <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">PDF</div>
       )}
+      {isSvg(file) && hasPicture(file) && (
+        <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">SVG</div>
+      )}
       {!hasPicture(file) && officeBadge(file) && near && (
         <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">{officeBadge(file)}</div>
+      )}
+      {!hasPicture(file) && !officeBadge(file) && kindBadge(file) && (
+        <div className="absolute left-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-white backdrop-blur-sm">{kindBadge(file)}</div>
       )}
     </div>
   );

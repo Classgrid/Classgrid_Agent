@@ -8,6 +8,7 @@ import { AddToAlbumButton } from './SelectionBar';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
 import { IconTile, menuCard, menuItem } from './CreateUploadMenu';
 import type { LibraryFile } from './types';
+import { kindOf } from './fileKinds';
 
 interface Props {
   file: LibraryFile;
@@ -25,7 +26,7 @@ interface Props {
 
 const btn = 'size-9 shrink-0 rounded-full flex items-center justify-center text-sidebar-accent-foreground hover:bg-foreground/[0.08] transition-colors cursor-pointer';
 
-const isPic = (f: LibraryFile) => f.file_type === 'image' || (f.mime_type || '').startsWith('image/');
+const isPic = (f: LibraryFile) => f.file_type === 'image' || (f.mime_type || '').startsWith('image/') || kindOf(f) === 'svg';
 const paintable = (f: LibraryFile) => isPic(f) && /\.(png|jpe?g|gif|bmp)$/i.test(f.original_name);
 const photosOk = (f: LibraryFile) => isPic(f) || f.file_type === 'video';
 

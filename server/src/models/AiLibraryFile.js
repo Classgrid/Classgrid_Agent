@@ -41,6 +41,8 @@ const aiLibraryFileSchema = new mongoose.Schema({
   file_type: { type: String, enum: ['image', 'video', 'pdf', 'pptx', 'doc', 'audio', 'other'], default: 'other' },
   size_bytes: { type: Number, default: 0 },
   source: { type: String, enum: ['uploaded', 'generated'], default: 'uploaded' },
+  // The This PC folder it was added into with "Add a folder" (AiLibraryFolder); null = under Uploaded
+  folder_id: { type: mongoose.Schema.Types.ObjectId, ref: 'AiLibraryFolder', default: null },
   thumbnail_url: { type: String },
   created_at: { type: Date, default: Date.now },
   // In the Trash since (an AI-generated file only: owner, 2026-11-19, "trash only for AI-generated files; a file you

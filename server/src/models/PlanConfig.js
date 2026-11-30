@@ -143,7 +143,7 @@ export const DEFAULT_PLANS = [
         calls_per_week: 300, calls_per_month: 1000, call_tasks_per_call: 25, call_tasks_at_once: 10, call_task_max_minutes: 180,
         whatsapp_per_day: 300, whatsapp_per_period: 2000, whatsapp_reset_value: 1, whatsapp_reset_unit: "month",
         projects_max: -1, sandbox_hours_per_month: 100, sandbox_sessions: 2,
-        uploads_per_window: 500, upload_max_mb: 150, files_per_message: 15, library_storage_mb: 20480, devices_max: 10,
+        uploads_per_window: 500, upload_max_mb: 150, files_per_message: 15, library_storage_mb: 20480, devices_max: 20,
         priority: true, support_level: "priority email",
         features_text: ["Unlimited chats, no limit inside a chat", "Claude models: 5x the usage of Pro", "Claude Fable up to half of your Claude credits", "300 images and photo edits a month", "400 free WhatsApp call minutes a month, 15-minute calls, 25 tasks a call", "Unlimited cloud projects", "400K context window, priority at peak"],
     },

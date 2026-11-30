@@ -1,4 +1,5 @@
-﻿import type { LibraryFile, FilterState } from './types';
+import type { LibraryFile, FilterState } from './types';
+import { kindOf } from './fileKinds';
 
 const MP = 1_000_000;
 
@@ -8,6 +9,8 @@ export function applyFilters(files: LibraryFile[], f: FilterState): LibraryFile[
       const t = file.file_type === 'pptx' ? 'doc' : file.file_type;
       if (!(f.types as string[]).includes(t)) return false;
     }
+    // The exact kind (SVG, PowerPoint, Excel, Word, Text, Archives, Apps, Design, Fonts, Code): read from the name
+    if (f.kinds?.length && !f.kinds.includes(kindOf(file))) return false;
     if (f.onlyFavorites && !file.is_favorite) return false;
     if (f.sources.length && !f.sources.includes(file.source)) return false;
     const w = file.width, h = file.height;
@@ -26,5 +29,5 @@ export function applyFilters(files: LibraryFile[], f: FilterState): LibraryFile[
 }
 
 export function activeFilterCount(f: FilterState): number {
-  return f.types.length + (f.onlyFavorites ? 1 : 0) + f.sources.length + f.orientations.length + f.resolutions.length;
+  return f.types.length + (f.kinds?.length ?? 0) + (f.onlyFavorites ? 1 : 0) + f.sources.length + f.orientations.length + f.resolutions.length;
 }

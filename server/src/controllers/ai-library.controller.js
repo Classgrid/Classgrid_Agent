@@ -30,6 +30,7 @@
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import AiLibraryFile from '../models/AiLibraryFile.js';
 import AiLibraryAlbum from '../models/AiLibraryAlbum.js';
+import AiLibraryFolder from '../models/AiLibraryFolder.js';
 import mongoose from 'mongoose';
 import UserStorageQuota from '../models/UserStorageQuota.js';
 import { libraryStorageFor } from '../services/plan-limits.service.js';
@@ -90,6 +91,15 @@ export const uploadToLibrary = async (req, res) => {
       quota = new UserStorageQuota({ user_id: userId, user_email: userEmail });
     }
 
+    // "Add a folder": the This PC folder it goes into (only one of the person's own folders; else under Uploaded)
+    let folderId = null;
+    if (req.body?.folder_id) {
+      if (!mongoose.isValidObjectId(req.body.folder_id)) return res.status(400).json({ error: 'Folder not found' });
+      const folder = await AiLibraryFolder.findOne({ _id: req.body.folder_id, user_id: userId }).select('_id').lean();
+      if (!folder) return res.status(400).json({ error: 'Folder not found' });
+      folderId = folder._id;
+    }
+
     const fileType = getFileType(file.mimetype);
     const ext = path.extname(file.originalname);
     const customKey = `ai-library/${userId}/${uuidv4()}${ext}`;
@@ -107,6 +117,7 @@ export const uploadToLibrary = async (req, res) => {
       file_type: fileType,
       size_bytes: fileSizeBytes,
       source: 'uploaded',
+      folder_id: folderId,
       // image size, measured by the client (no image library on the server)
       width: fileType === 'image' ? cleanDimension(req.body?.width) : null,
       height: fileType === 'image' ? cleanDimension(req.body?.height) : null
@@ -546,6 +557,39 @@ export const removeFilesFromAlbum = async (req, res) => {
     return res.status(200).json({ album: (await albumsView(userId, [album]))[0], removed: before - album.file_ids.length });
   } catch (error) {
     console.error('Error in removeFilesFromAlbum:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// ───────────── This PC folders ("Add a folder") ─────────────
+const folderView = (f) => ({ _id: f._id, name: f.name, created_at: f.created_at, updated_at: f.updated_at });
+
+// GET /api/ai/library/folders  ->  { folders: [{ _id, name, created_at, updated_at }] }  (oldest first)
+export const listFolders = async (req, res) => {
+  try {
+    const folders = await AiLibraryFolder.find({ user_id: req.user._id }).sort({ created_at: 1 }).lean();
+    return res.status(200).json({ folders: folders.map(folderView) });
+  } catch (error) {
+    console.error('Error in listFolders:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
+// POST /api/ai/library/folders  { name }  ->  201 { folder }  (a folder of the same name, any case, is used as it is:
+// 200 { folder, existing: true }, so adding to "Holiday" again puts the files in the same folder)
+export const createFolder = async (req, res) => {
+  try {
+    const userId = req.user._id;
+    const name = cleanAlbumName(req.body?.name);
+    if (!name) return res.status(400).json({ error: 'Folder name is required' });
+    const same = new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const existing = await AiLibraryFolder.findOne({ user_id: userId, name: same });
+    if (existing) return res.status(200).json({ folder: folderView(existing), existing: true });
+    const folder = await AiLibraryFolder.create({ user_id: userId, name });
+    libraryChanged(userId);
+    return res.status(201).json({ folder: folderView(folder) });
+  } catch (error) {
+    console.error('Error in createFolder:', error);
     return res.status(500).json({ error: 'Internal server error' });
   }
 };

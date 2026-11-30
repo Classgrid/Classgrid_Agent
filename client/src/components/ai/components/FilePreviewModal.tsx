@@ -36,6 +36,7 @@ import {
   Music,
   ChevronLeft,
   ChevronRight,
+  FileArchive,
 } from "lucide-react";
 
 import { CustomVideoPlayer } from "@/features/shared/components/CustomVideoPlayer";
@@ -98,6 +99,16 @@ function getMimeType(file: FilePreviewSource): string {
     ppt: "application/vnd.ms-powerpoint",
     mp4: "video/mp4", webm: "video/webm", ogg: "video/ogg", mov: "video/quicktime",
     mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4",
+    // (the rest, so each kind gets its own viewer instead of "cannot be previewed")
+    md: "text/markdown", json: "application/json", xml: "application/xml", yaml: "text/yaml", yml: "text/yaml",
+    html: "text/html", htm: "text/html", log: "text/plain", tex: "text/plain", rtf: "application/rtf",
+    xls: "application/vnd.ms-excel", xlsm: "application/vnd.ms-excel", ods: "application/vnd.oasis.opendocument.spreadsheet",
+    zip: "application/zip", rar: "application/vnd.rar", "7z": "application/x-7z-compressed", tar: "application/x-tar",
+    gz: "application/gzip", tgz: "application/gzip", bz2: "application/x-bzip2", xz: "application/x-xz", iso: "application/x-iso9660-image",
+    apk: "application/vnd.android.package-archive", aab: "application/octet-stream", exe: "application/vnd.microsoft.portable-executable",
+    msi: "application/x-msi", dmg: "application/x-apple-diskimage", deb: "application/vnd.debian.binary-package",
+    ttf: "font/ttf", otf: "font/otf", woff: "font/woff", woff2: "font/woff2",
+    psd: "image/vnd.adobe.photoshop", ai: "application/postscript", fig: "application/octet-stream", sketch: "application/octet-stream",
   };
   return map[ext] || "application/octet-stream";
 }
@@ -112,15 +123,26 @@ function isSheet(mime: string) {
   return [
     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     "application/vnd.ms-excel",
+    "application/vnd.oasis.opendocument.spreadsheet",
     "text/csv",
     "application/csv",
   ].includes(mime);
 }
-function isText(mime: string) { return mime.startsWith("text/"); }
+function isText(mime: string) { return mime.startsWith("text/") || ["application/json", "application/xml", "application/rtf"].includes(mime); }
 function isOfficeDoc(mime: string) {
   return [
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ].includes(mime);
+}
+// Archives, installers, fonts, design files: nothing to draw, so the viewer shows what the file is and offers it
+function isArchive(mime: string) {
+  return [
+    "application/zip", "application/vnd.rar", "application/x-7z-compressed", "application/x-tar", "application/gzip",
+    "application/x-bzip2", "application/x-xz", "application/x-iso9660-image", "application/vnd.android.package-archive",
+    "application/vnd.microsoft.portable-executable", "application/x-msi", "application/x-apple-diskimage",
+    "application/vnd.debian.binary-package", "font/ttf", "font/otf", "font/woff", "font/woff2",
+    "image/vnd.adobe.photoshop", "application/postscript",
   ].includes(mime);
 }
 
@@ -149,13 +171,17 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
     return () => URL.revokeObjectURL(url);
   }, [file]);
 
-  // Load text files inline
+  // Load text files inline (through our own server when the CDN doesn't allow reading the file back)
   useEffect(() => {
     if (!file || !isText(mime)) { setTextContent(null); return; }
     if (typeof file.src !== "string") {
       (file.src as Blob).text().then(setTextContent);
     } else {
-      fetch(file.src).then(r => r.text()).then(setTextContent).catch(() => setTextContent(null));
+      const read = (url: string) => fetch(url, { credentials: "include" }).then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))));
+      read(file.src)
+        .catch(() => (file.contentUrl ? read(file.contentUrl) : Promise.reject(new Error("no content url"))))
+        .then((t) => setTextContent(t.length > 2_000_000 ? `${t.slice(0, 2_000_000)}\n\n… (the rest of this file is not shown here)` : t))
+        .catch(() => setTextContent(null));
     }
   }, [file, mime]);
 
@@ -394,8 +420,30 @@ export default function FilePreviewModal({ file, onClose, onDelete, topBar, onPr
             </div>
           )}
 
+          {/* Archives, installers, fonts, design files: what it is, its size, and a real download */}
+          {isArchive(mime) && (
+            <div className="flex flex-col items-center gap-5 text-center">
+              <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
+                <FileArchive className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />
+              </div>
+              <div>
+                <p className="text-zinc-900 dark:text-white font-semibold text-lg mb-1 break-all max-w-[70vw]">{file.name}</p>
+                <p className="text-zinc-500 dark:text-zinc-400 text-sm">
+                  {(file.name.split(".").pop() || "file").toUpperCase()} file{typeof file.src === "string" ? "" : ` · ${formatSize((file.src as { size: number }).size)}`}. Nothing to show inside it here, so download it to open it.
+                </p>
+              </div>
+              <button
+                onClick={handleDownload}
+                className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-semibold hover:bg-emerald-700 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                Download file
+              </button>
+            </div>
+          )}
+
           {/* Unsupported file type (or local office docs) */}
-          {!isImage(mime) && !isPDF(mime) && !isPptx(mime) && !isSheet(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
+          {!isImage(mime) && !isPDF(mime) && !isPptx(mime) && !isSheet(mime) && !isText(mime) && !isVideo(mime) && !isAudio(mime) && !isArchive(mime) && !(isOfficeDoc(mime) && srcUrl && !srcUrl.startsWith("blob:")) && (
             <div className="flex flex-col items-center gap-5 text-center">
               <div className="w-20 h-20 rounded-2xl bg-zinc-100 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 flex items-center justify-center">
                 <File className="w-10 h-10 text-zinc-500 dark:text-zinc-400" />

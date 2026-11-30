@@ -8,22 +8,29 @@
 import React, { useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
-  ChevronRight, FileText, FileUp, Film, Folder, FolderPlus, Images, ImageIcon, Music, Sparkles, File as FileIcon,
+  ChevronRight, FileText, FileUp, Film, Folder, FolderPlus, Images, ImageIcon, Music, Sparkles,
+  FileArchive, FileCode, FileSpreadsheet, Presentation, Type, Smartphone, PenTool, FileType2, File as FileGeneric,
 } from 'lucide-react';
 import { LibraryTileContent } from './GalleryGrid';
-import type { LibraryFile } from './types';
+import type { LibraryFile, LibraryFolder } from './types';
 import { SOURCES_TITLE } from './fileActions';
+import { kindOf, KIND_NAME, KIND_ORDER, type Kind } from './fileKinds';
 
 type Source = 'uploaded' | 'generated';
-type Bucket = 'photos' | 'videos' | 'documents' | 'audio' | 'other';
+type Bucket = Kind;
 type Icon = React.ComponentType<{ className?: string }>;
 
 interface Props {
   files: LibraryFile[];
   onOpenSource: (s: Source) => void;
   onOpenFile: (f: LibraryFile) => void;
-  /** This PC: Add a folder (its files are uploaded to the Library) */
+  /** This PC: Add a folder (its name is asked, then its files are uploaded into that folder) */
   onAddFolder?: () => void;
+  /** The folders made with Add a folder, shown next to Uploaded and AI-generated */
+  folders?: LibraryFolder[];
+  /** The folder open now (null = none); set by the parent too, so a folder just added opens */
+  openFolderId?: string | null;
+  onOpenFolder?: (id: string | null) => void;
 }
 
 // "This PC" in the desktop app, "Sources" on the website
@@ -34,29 +41,22 @@ const SOURCES: Array<{ id: Source; name: string; icon: Icon }> = [
   { id: 'generated', name: 'AI-generated', icon: Sparkles },
 ];
 
-const BUCKETS: Array<{ id: Bucket; name: string; icon: Icon }> = [
-  { id: 'photos', name: 'Photos', icon: ImageIcon },
-  { id: 'videos', name: 'Videos', icon: Film },
-  { id: 'documents', name: 'Documents', icon: FileText },
-  { id: 'audio', name: 'Audio', icon: Music },
-  { id: 'other', name: 'Other', icon: FileIcon },
-];
+// Every kind on its own folder (owner, 2026-11-30: PDF, PowerPoint, Excel, Word, SVG, ZIP, APK… all separate), in the
+// order people look for them; a folder with no files is not shown.
+const KIND_ICON: Record<Kind, Icon> = {
+  image: ImageIcon, svg: PenTool, video: Film, audio: Music,
+  pdf: FileText, word: FileText, excel: FileSpreadsheet, powerpoint: Presentation, text: Type,
+  archive: FileArchive, app: Smartphone, design: PenTool, font: FileType2, code: FileCode, other: FileGeneric,
+};
+const BUCKETS: Array<{ id: Bucket; name: string; icon: Icon }> = KIND_ORDER.map((k) => ({ id: k, name: KIND_NAME[k], icon: KIND_ICON[k] }));
 
-function bucketOf(f: LibraryFile): Bucket {
-  switch (f.file_type) {
-    case 'image': return 'photos';
-    case 'video': return 'videos';
-    case 'pdf': case 'pptx': case 'doc': return 'documents';
-    case 'audio': return 'audio';
-    default: return 'other';
-  }
-}
+const bucketOf = (f: LibraryFile): Bucket => kindOf(f);
 
 const plural = (n: number, one: string) => `${n.toLocaleString()} ${one}${n === 1 ? '' : 's'}`;
 
 function countLine(list: LibraryFile[]) {
-  const images = list.filter((f) => f.file_type === 'image').length;
-  const videos = list.filter((f) => f.file_type === 'video').length;
+  const images = list.filter((f) => kindOf(f) === 'image').length;
+  const videos = list.filter((f) => kindOf(f) === 'video').length;
   const others = list.length - images - videos;
   const parts: string[] = [];
   if (images) parts.push(plural(images, 'photo'));
@@ -67,10 +67,14 @@ function countLine(list: LibraryFile[]) {
 
 const newestFirst = (a: LibraryFile, b: LibraryFile) => String(b.created_at).localeCompare(String(a.created_at));
 
-// The folder's cover: the newest photo or video (Photos shows one picture), else the newest picture-able file (PDF page).
+// The folder's cover: the newest photo or video (Photos shows one picture), else the newest picture-able file (PDF page,
+// SVG, a PowerPoint's first slide, an Excel sheet).
 function coverOf(list: LibraryFile[]) {
   const sorted = [...list].sort(newestFirst);
-  return sorted.find((f) => f.file_type === 'image' || f.file_type === 'video') || sorted.find((f) => f.file_type === 'pdf') || null;
+  const k = (f: LibraryFile) => kindOf(f);
+  return sorted.find((f) => k(f) === 'image' || k(f) === 'video')
+    || sorted.find((f) => k(f) === 'pdf' || k(f) === 'svg' || k(f) === 'powerpoint' || k(f) === 'excel')
+    || null;
 }
 
 // Folder outline (0..1 box): a tab on the top left that slopes down into the body, every corner rounded. The cards
@@ -164,20 +168,38 @@ function FileTile({ file, onOpen }: { file: LibraryFile; onOpen: () => void }) {
 
 type Level = { source: null; bucket: null } | { source: Source; bucket: null } | { source: Source; bucket: Bucket };
 
-export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFolder }: Props) {
+export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFolder, folders = [], openFolderId = null, onOpenFolder }: Props) {
   const [level, setLevel] = useState<Level>({ source: null, bucket: null });
   const [dir, setDir] = useState(1);
 
   const live = useMemo(() => files.filter((f) => !f.deleted_at), [files]);
+  // A file added with Add a folder is in its folder, not under Uploaded (while that folder exists)
+  const folderIds = useMemo(() => new Set(folders.map((f) => f._id)), [folders]);
+  const inFolder = (f: LibraryFile) => !!f.folder_id && folderIds.has(String(f.folder_id));
   const bySource = useMemo(() => ({
-    uploaded: live.filter((f) => f.source !== 'generated'),
+    uploaded: live.filter((f) => f.source !== 'generated' && !inFolder(f)),
     generated: live.filter((f) => f.source === 'generated'),
-  }), [live]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [live, folderIds]);
+  const byFolder = useMemo(() => {
+    const m = new Map<string, LibraryFile[]>();
+    for (const f of live) if (inFolder(f)) { const k = String(f.folder_id); m.set(k, [...(m.get(k) || []), f]); }
+    return m;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [live, folderIds]);
+  const openFolder = openFolderId ? folders.find((f) => f._id === openFolderId) || null : null;
+  const folderFiles = useMemo(() => (openFolder ? [...(byFolder.get(openFolder._id) || [])].sort(newestFirst) : []), [openFolder, byFolder]);
 
   const go = (next: Level, depth: number) => {
-    const cur = level.bucket ? 2 : level.source ? 1 : 0;
+    const cur = level.bucket ? 2 : level.source || openFolder ? 1 : 0;
     setDir(depth >= cur ? 1 : -1);
+    onOpenFolder?.(null);
     setLevel(next);
+  };
+  const goFolder = (id: string) => {
+    setDir(1);
+    setLevel({ source: null, bucket: null });
+    onOpenFolder?.(id);
   };
 
   const sourceMeta = level.source ? SOURCES.find((s) => s.id === level.source)! : null;
@@ -192,7 +214,7 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
     [sourceFiles, level.bucket],
   );
 
-  const key = `${level.source ?? 'root'}/${level.bucket ?? ''}`;
+  const key = openFolder ? `folder/${openFolder._id}` : `${level.source ?? 'root'}/${level.bucket ?? ''}`;
   // (Photos: 40px bold titles, the breadcrumb's earlier parts grey)
   const title = 'cg-photos-title truncate';
   const crumbLink = `${title} shrink-0 cursor-pointer text-muted-foreground transition-colors hover:text-foreground`;
@@ -203,7 +225,18 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
       <FolderDefs />
       {/* Title row: "This PC", or the breadcrumb with Show in Gallery right next to it (like Photos' Open in File Explorer) */}
       <div className="flex min-h-[72px] items-center gap-4 pb-4 pt-4">
-        {!level.source ? (
+        {openFolder ? (
+          <nav aria-label="Breadcrumb" className="min-w-0">
+            <h2 className="[font-family:inherit] flex min-w-0 items-center gap-2">
+              <button type="button" onClick={() => go({ source: null, bucket: null }, 0)} className={crumbLink}>{ROOT_TITLE}</button>
+              <ChevronRight className="size-5 shrink-0 text-muted-foreground" />
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-border bg-secondary text-secondary-foreground">
+                <Folder className="size-[18px]" />
+              </span>
+              <span aria-current="page" className={`${title} min-w-0 text-foreground`}>{openFolder.name}</span>
+            </h2>
+          </nav>
+        ) : !level.source ? (
           <>
             <h2 className={`[font-family:inherit] ${title} min-w-0 flex-1 text-foreground`}>{ROOT_TITLE}</h2>
             {onAddFolder && (
@@ -255,15 +288,28 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
           exit={{ opacity: 0, x: dir * -20 }}
           transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
         >
-          {!level.source && (
+          {openFolder && (
+            folderFiles.length ? (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1">
+                {folderFiles.map((f) => <FileTile key={f._id} file={f} onOpen={() => onOpenFile(f)} />)}
+              </div>
+            ) : (
+              <EmptyState text="The files you add to this folder show up here." />
+            )
+          )}
+
+          {!openFolder && !level.source && (
             <div className="flex flex-wrap gap-8">
               {SOURCES.map((s) => (
                 <FolderCard key={s.id} name={s.name} icon={s.icon} list={bySource[s.id]} size="lg" onClick={() => go({ source: s.id, bucket: null }, 1)} />
               ))}
+              {folders.map((f) => (
+                <FolderCard key={f._id} name={f.name} icon={Folder} list={byFolder.get(f._id) || []} size="lg" onClick={() => goFolder(f._id)} />
+              ))}
             </div>
           )}
 
-          {level.source && !level.bucket && (
+          {!openFolder && level.source && !level.bucket && (
             buckets.length ? (
               <div className="flex flex-wrap gap-x-8 gap-y-6">
                 {buckets.map((b) => (
@@ -275,7 +321,7 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
             )
           )}
 
-          {level.bucket && (
+          {!openFolder && level.bucket && (
             bucketFiles.length ? (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-1">
                 {bucketFiles.map((f) => <FileTile key={f._id} file={f} onOpen={() => onOpenFile(f)} />)}

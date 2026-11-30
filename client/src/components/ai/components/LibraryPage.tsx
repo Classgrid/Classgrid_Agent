@@ -29,7 +29,8 @@ import { AnimatePresence, motion } from 'framer-motion';
 import gsap from 'gsap';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { EMPTY_FILTER } from './library/types';
-import type { LibraryFile, GridPrefs, LibraryView, FilterState } from './library/types';
+import type { LibraryFile, LibraryFolder, GridPrefs, LibraryView, FilterState } from './library/types';
+import FolderNameDialog from './library/FolderNameDialog';
 import { DEFAULT_GRID } from './library/types';
 import LibraryRail from './library/LibraryRail';
 import GalleryGrid, { groupByMonth, type GridLayoutInfo } from './library/GalleryGrid';
@@ -41,6 +42,7 @@ import { applyFilters, activeFilterCount } from './library/filters';
 import TileActions from './library/TileActions';
 import AlbumsPage from './library/AlbumsPage';
 import SourcesPage from './library/SourcesPage';
+import { kindOf } from './library/fileKinds';
 import InfoPanel from './library/InfoPanel';
 import { downloadLibraryFile, SOURCES_TITLE, IS_DESKTOP, pcFile } from './library/fileActions';
 import ViewerTopBar from './library/ViewerTopBar';
@@ -115,6 +117,13 @@ export function LibraryPage() {
   const [progress, setProgress] = useState(0);
   const [activeDate, setActiveDate] = useState<string>('');
   const folderInputRef = useRef<HTMLInputElement>(null);
+  // "Add a folder" / "Upload folder" (owner, 2026-11-30): the folder's name is asked first, then the folder is picked
+  // on the computer, a This PC folder of that name is made and its files go inside it (not under Uploaded)
+  const [folders, setFolders] = useState<LibraryFolder[]>([]);
+  const [folderNameOpen, setFolderNameOpen] = useState(false);
+  const pendingFolderName = useRef<string | null>(null);
+  const [openFolderId, setOpenFolderId] = useState<string | null>(null);
+  const askFolderName = () => setFolderNameOpen(true);
   const importInputRef = useRef<HTMLInputElement>(null);
   const openImportPicker = () => importInputRef.current?.click();
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -153,6 +162,7 @@ export function LibraryPage() {
   const changeView = (v: LibraryView) => {
     setOpenId(null);
     clearSelection();
+    setOpenFolderId(null);
     if (v === 'trash') { navigate(`${baseAgentPath}/library/trash`); return; }
     if (onTrashRoute) navigate(`${baseAgentPath}/library`);
     setViewState(v);
@@ -180,19 +190,28 @@ export function LibraryPage() {
     }
   }, [endpointPrefix]);
 
-  useEffect(() => { fetchLibrary(); }, [fetchLibrary]);
+  const fetchFolders = useCallback(async () => {
+    try {
+      const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/folders`, { credentials: 'include' });
+      if (res.ok) setFolders((await res.json()).folders || []);
+    } catch (err) {
+      console.error('Failed to fetch library folders', err);
+    }
+  }, [endpointPrefix]);
+
+  useEffect(() => { fetchLibrary(); fetchFolders(); }, [fetchLibrary, fetchFolders]);
 
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return;
-    const handleLibraryUpdate = () => { fetchLibrary(); };
+    const handleLibraryUpdate = () => { fetchLibrary(); fetchFolders(); };
     socket.on('ai_library_updated', handleLibraryUpdate);
     return () => { socket.off('ai_library_updated', handleLibraryUpdate); };
-  }, [fetchLibrary]);
+  }, [fetchLibrary, fetchFolders]);
 
   // Upload one or many files (the quota is checked against the running total). From a folder (Add a folder, Upload
   // folder, Import photos, a dropped folder) only photos, videos, audio and documents are kept (library/uploadKinds.ts).
-  const onDrop = useCallback(async (picked: File[], opts: { fromFolder?: boolean } = {}) => {
+  const onDrop = useCallback(async (picked: File[], opts: { fromFolder?: boolean; folderId?: string } = {}) => {
     if (picked.length === 0) return;
     const fromFolder = opts.fromFolder || picked.some(f => !!(f as File & { webkitRelativePath?: string }).webkitRelativePath || /[\\/]/.test((f as File & { path?: string }).path || ''));
     const { kept, skipped } = fromFolder ? keptFromFolder(picked) : { kept: picked, skipped: 0 };
@@ -218,6 +237,7 @@ export function LibraryPage() {
       setUpload(u => (u ? { ...u, current: (list[i] as File).name } : u));
       const formData = new FormData();
       formData.append('file', list[i] as File);
+      if (opts.folderId) formData.append('folder_id', opts.folderId);
       // Image size, so the Orientation and Resolution filters work on new uploads
       if ((list[i] as File).type.startsWith('image/')) {
         const dim = await new Promise<{ w: number; h: number } | null>(resolve => {
@@ -251,6 +271,32 @@ export function LibraryPage() {
     uploadHide.current = window.setTimeout(() => setUpload(null), failedCount ? 9000 : 4000);
     fetchLibrary();
   }, [endpointPrefix, quota, fetchLibrary]);
+
+  // The folder picked after its name was typed: the This PC folder is made (or the one of that name is used), its
+  // files are uploaded into it and This PC opens it
+  const onFolderPicked = useCallback(async (list: File[]) => {
+    const name = pendingFolderName.current;
+    pendingFolderName.current = null;
+    if (!list.length) return;
+    if (!name) { void onDrop(list, { fromFolder: true }); return; }
+    if (!keptFromFolder(list).kept.length) { toast.error('That folder has no photos, videos or documents to add.'); return; }
+    try {
+      const res = await fetchWithRescue(`${endpointPrefix}/api/ai/library/folders`, {
+        method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.folder?._id) { toast.error(data.error || 'Could not create the folder.'); return; }
+      const folder = data.folder as LibraryFolder;
+      setFolders(fs => (fs.some(f => f._id === folder._id) ? fs : [...fs, folder]));
+      changeView('sources');
+      setOpenFolderId(folder._id);
+      await onDrop(list, { fromFolder: true, folderId: folder._id });
+    } catch (err) {
+      console.error('Create folder error', err);
+      toast.error('Could not create the folder.');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [endpointPrefix, onDrop]);
 
   const { getRootProps, getInputProps, isDragActive, open: openFilePicker } = useDropzone({ onDrop: (dropped: File[]) => { void onDrop(dropped); }, noClick: true, noKeyboard: true });
 
@@ -426,7 +472,9 @@ export function LibraryPage() {
 
   // Viewer
   const openFile = openId ? shownFiles.find(f => f._id === openId) || withDims.find(f => f._id === openId) || null : null;
-  const viewerImages = shownFiles.filter(f => f.file_type === 'image');
+  // (an SVG is a picture too: it opens in the same viewer, with zoom, arrows and Info)
+  const isPicture = (f: LibraryFile) => f.file_type === 'image' || kindOf(f) === 'svg';
+  const viewerImages = shownFiles.filter(isPicture);
   const openIdx = openFile ? viewerImages.findIndex(f => f._id === openFile._id) : -1;
   const goRel = useCallback((d: number) => {
     if (openIdx < 0) return;
@@ -441,7 +489,7 @@ export function LibraryPage() {
     if (n) setOpenId(n._id);
   }, [openAllIdx, shownFiles]);
   useEffect(() => {
-    if (!openFile || openFile.file_type !== 'image') return;
+    if (!openFile || !isPicture(openFile)) return;
     const key = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !document.fullscreenElement) setOpenId(null);
       else if (e.key === 'ArrowLeft') goRel(-1);
@@ -619,7 +667,7 @@ export function LibraryPage() {
         className="hidden"
         // @ts-expect-error webkitdirectory is not in the React types
         webkitdirectory=""
-        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; onDrop(list, { fromFolder: true }); }}
+        onChange={(e) => { const list = Array.from(e.target.files || []); e.target.value = ''; void onFolderPicked(list); }}
       />
       <LibraryRail view={view} onChange={changeView} quota={quota} formatBytes={formatBytes} />
 
@@ -682,7 +730,7 @@ export function LibraryPage() {
                   layout={layout}
                   onLayout={setLayout}
                   onUploadFiles={openFilePicker}
-                  onUploadFolder={() => folderInputRef.current?.click()}
+                  onUploadFolder={askFolderName}
                   onNewAlbum={newAlbum}
                   onImport={openImportPicker}
                 />
@@ -690,7 +738,7 @@ export function LibraryPage() {
                 <CreateUploadMenu
                   compact={scrolled}
                   onUploadFiles={openFilePicker}
-                  onUploadFolder={() => folderInputRef.current?.click()}
+                  onUploadFolder={askFolderName}
                   onNewAlbum={newAlbum}
                   onImport={openImportPicker}
                 />
@@ -747,7 +795,10 @@ export function LibraryPage() {
           )}
           {view === 'sources' && (
             <SourcesPage
-              onAddFolder={() => folderInputRef.current?.click()}
+              onAddFolder={askFolderName}
+              folders={folders}
+              openFolderId={openFolderId}
+              onOpenFolder={setOpenFolderId}
               files={withDims}
               onOpenSource={s => { setFilter({ ...EMPTY_FILTER, sources: [s] }); changeView('gallery'); }}
               onOpenFile={f => setOpenId(f._id)}
@@ -759,6 +810,14 @@ export function LibraryPage() {
         <FilterPanel open={filterOpen} onClose={() => setFilterOpen(false)} value={filter} onChange={setFilter} />
         <UploadProgress state={upload} formatBytes={formatBytes} onClose={() => { window.clearTimeout(uploadHide.current); setUpload(null); }} />
       </div>
+
+      {/* "Add a folder": its name first, then the folder on the computer (opened from the button's click, so the
+          picker is allowed to open) */}
+      <FolderNameDialog
+        open={folderNameOpen}
+        onClose={() => setFolderNameOpen(false)}
+        onSubmit={(name) => { pendingFolderName.current = name; setFolderNameOpen(false); folderInputRef.current?.click(); }}
+      />
 
       {isDragActive && (
         <div className="pointer-events-none absolute inset-2 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-foreground/40 bg-background/80 text-sm font-medium">
@@ -799,7 +858,7 @@ export function LibraryPage() {
       />
 
       {/* File previews: other files in the modal (with the same top bar and arrows), images in the Photos-style viewer */}
-      {openFile && openFile.file_type !== 'image' && (
+      {openFile && !isPicture(openFile) && (
         <FilePreviewModal
           file={{ name: openFile.original_name, src: openFile.cdn_url, mimeType: openFile.mime_type, contentUrl: `${endpointPrefix}/api/ai/library/${openFile._id}/content`, onOpenNative: IS_DESKTOP ? () => { void pcFile(openFile, 'open', { quiet: true }); } : undefined }}
           onClose={() => setOpenId(null)}
@@ -825,14 +884,14 @@ export function LibraryPage() {
       )}
 
       {/* Videos, PDFs and other files: the same info panel, docked on the right above the preview */}
-      {openFile && openFile.file_type !== 'image' && infoOpen && createPortal(
+      {openFile && !isPicture(openFile) && infoOpen && createPortal(
         <InfoPanel file={openFile} formatBytes={formatBytes} onSave={(b) => saveDetails(openFile, b)} onClose={() => setInfoOpen(false)} className={`cg-photos fixed bottom-4 right-4 z-[10060] ${DESKTOP_APP ? 'top-[100px]' : 'top-[60px]'}`} />,
         document.body
       )}
 
       {createPortal(
         <AnimatePresence>
-        {openFile && openFile.file_type === 'image' && (
+        {openFile && isPicture(openFile) && (
         <motion.div
           key="lib-viewer"
           ref={viewerRef}
