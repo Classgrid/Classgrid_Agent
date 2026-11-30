@@ -1922,6 +1922,20 @@ export const completeSignup = async (req, res) => {
         const validRoles = ["student", "teacher"];
         const userRole = validRoles.includes(role) ? role : "student";
 
+        // The launch's sign-up limits (Super Admin > Launch) hold here too (owner, 2026-11-30: no way around the
+        // waitlist): checked before the link is used up, so a person turned away keeps their place on the waitlist
+        const pending = await Verification.findOne({ verificationToken: token, isUsed: false, expiresAt: { $gt: new Date() } }).select("email name").lean();
+        if (!pending) {
+            return res.status(400).json({ message: "Token is invalid, expired, or has already been used" });
+        }
+        if (await findByAnyEmail(User, pending.email, "_id")) {
+            return res.status(400).json({ message: "Email already registered. Please login." });
+        }
+        // Hash Password (before a place in the sign-up window is taken)
+        const hashedPassword = await bcrypt.hash(password, 10);
+        const gate = await gateNewAccount({ email: pending.email, name: pending.name, via: "email" });
+        if (!gate.ok) return sendWaitlisted(res, gate.body);
+
         // Step 1: Atomically find valid token and mark it as used to prevent race-condition reuse
         const updatedVerification = await Verification.findOneAndUpdate(
             {
@@ -1934,30 +1948,33 @@ export const completeSignup = async (req, res) => {
         );
 
         if (!updatedVerification) {
-            // Document is invalid, already used, or expired
+            // Document is invalid, already used, or expired (used by another request at the same moment)
+            gate.giveBack();
             return res.status(400).json({ message: "Token is invalid, expired, or has already been used" });
         }
 
         // An email that is already an account's (its main or an added one) is not signed up a second time
         if (await findByAnyEmail(User, updatedVerification.email, "_id")) {
+            gate.giveBack();
             return res.status(400).json({ message: "Email already registered. Please login." });
         }
 
-        // Hash Password
-        const hashedPassword = await bcrypt.hash(password, 10);
-
-        // Create the user
-        const user = await User.create({
-            name: updatedVerification.name,
-            email: updatedVerification.email,
-            password: hashedPassword,
-            role: userRole,
-            authProvider: "manual",
-            linkedProviders: ["manual"],
-            isEmailVerified: true,
-            lastLoginAt: new Date(),
-            passwordChangedAt: Date.now()
-        });
+        // Create the user (a failure gives the sign-up window's place back)
+        let user;
+        try {
+            user = await User.create({
+                name: updatedVerification.name,
+                email: updatedVerification.email,
+                password: hashedPassword,
+                role: userRole,
+                authProvider: "manual",
+                linkedProviders: ["manual"],
+                isEmailVerified: true,
+                lastLoginAt: new Date(),
+                passwordChangedAt: Date.now()
+            });
+        } catch (e) { gate.giveBack(); throw e; }
+        gate.done();
 
         // Delete verification doc
         await Verification.deleteOne({ _id: updatedVerification._id });
