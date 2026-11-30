@@ -137,7 +137,7 @@ import { toast } from "sonner";
 import { getSocket } from "@/lib/socketClient";
 
 import FilePreviewModal, { type FilePreviewSource } from "./FilePreviewModal";
-import { openFileInStudio, openFileInViewer, PREVIEW_FILE_EVENT } from "@/features/superadmin/components/studioFileView";
+import { openFileInStudio, openFileInViewer, PREVIEW_FILE_EVENT, withServerCopy } from "@/features/superadmin/components/studioFileView";
 import { DocsImageViewer } from "./DocsImageViewer";
 
 import { SourceChip, type ChatSource } from "./SourceChip";
@@ -3211,7 +3211,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const [editingMode, setEditingMode] = useState<'input' | number | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   // In Studio a file opens in the right pane, in our own viewer (owner, 2026-11-30); elsewhere in the full-screen viewer
-  const showFile = (f: FilePreviewSource) => { if (!openFileInStudio(f)) setPreviewFile(f); };
+  const showFile = (f: FilePreviewSource) => { if (!openFileInStudio(f)) setPreviewFile(withServerCopy(f)); };
   // A file card in an answer asks for our viewer (outside Studio it opens here, full screen)
   useEffect(() => {
     const onPreview = (e: Event) => { const f = (e as CustomEvent<FilePreviewSource>).detail; if (f?.src) setPreviewFile(f); };

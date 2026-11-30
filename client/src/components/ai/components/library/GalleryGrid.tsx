@@ -473,11 +473,15 @@ export default function GalleryGrid({ files, layout, onOpen, onMeasure, renderAc
   const canSelect = !!onToggleSelect;
   const selecting = canSelect && !!selectedIds && selectedIds.size > 0;
   return (
-    <div ref={ref} className="relative w-full" style={{ height: total }}>
-      {visible.map((r) => (
-        <div key={`${r.month}-${r.top}`} className="absolute left-0 right-0" style={{ top: r.top, height: r.h }}>
-          {r.header && <div className="flex h-full items-end pb-2.5 text-[16px] font-semibold text-foreground">{r.header}</div>}
-          {r.cells.map(({ f, left, w, h }) => {
+    // (the tiles sit straight in the grid, each keyed by its file, so when the zoom, the density or the width changes
+    // the same tile glides to its new place and size, like OneDrive Photos, instead of the rows being drawn again)
+    <div ref={ref} className="relative w-full transition-[height] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]" style={{ height: total }}>
+      {visible.map((r) => r.header && (
+        <div key={`h-${r.month}`} className="absolute left-0 right-0 flex items-end pb-2.5 text-[16px] font-semibold text-foreground transition-[top] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]" style={{ top: r.top, height: r.h }}>{r.header}</div>
+      ))}
+      {/* (one flat list keyed by file: a tile that moves to another row keeps its element, so it glides there) */}
+      {visible.flatMap((r) => (
+          r.cells.map(({ f, left, w, h }) => {
             const sel = selecting && selectedIds!.has(f._id);
             return (
               <div
@@ -494,8 +498,8 @@ export default function GalleryGrid({ files, layout, onOpen, onMeasure, renderAc
                   if (e.key === 'Enter') { if (selecting) onToggleSelect!(f, e); else onOpen(f); }
                   else if (e.key === ' ' && canSelect) { e.preventDefault(); onToggleSelect!(f, e); }
                 }}
-                style={{ position: 'absolute', left, width: w, height: h, borderRadius: m.radius }}
-                className={`group cursor-pointer overflow-hidden outline-none [contain:strict] focus-visible:ring-2 focus-visible:ring-ring ${sel ? 'bg-background' : 'bg-muted'}`}
+                style={{ position: 'absolute', top: r.top, left, width: w, height: h, borderRadius: m.radius }}
+                className={`group cursor-pointer overflow-hidden outline-none [contain:strict] transition-[top,left,width,height,border-radius] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] focus-visible:ring-2 focus-visible:ring-ring ${sel ? 'bg-background' : 'bg-muted'}`}
               >
                 {/* (selected: the picture steps in a little and gets a --primary ring, like Photos; a transform, no reload) */}
                 <div
@@ -524,8 +528,7 @@ export default function GalleryGrid({ files, layout, onOpen, onMeasure, renderAc
                 )}
               </div>
             );
-          })}
-        </div>
+          })
       ))}
     </div>
   );

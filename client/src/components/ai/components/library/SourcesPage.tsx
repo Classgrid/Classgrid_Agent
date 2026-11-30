@@ -313,9 +313,21 @@ export default function SourcesPage({ files, onOpenSource, onOpenFile, onAddFold
               {SOURCES.map((s) => (
                 <FolderCard key={s.id} name={s.name} icon={s.icon} list={bySource[s.id]} size="lg" onClick={() => go({ source: s.id, bucket: null }, 1)} />
               ))}
-              {folders.map((f) => (
-                <FolderCard key={f._id} name={f.name} icon={Folder} list={byFolder.get(f._id) || []} size="lg" onClick={() => goFolder(f._id)} />
-              ))}
+              {/* (a folder just added pops in with a spring; the cards after it slide over to make room) */}
+              <AnimatePresence initial={false}>
+                {folders.map((f) => (
+                  <motion.div
+                    key={f._id}
+                    layout
+                    initial={{ opacity: 0, scale: 0.82, y: 12 }}
+                    animate={{ opacity: 1, scale: 1, y: 0 }}
+                    exit={{ opacity: 0, scale: 0.85 }}
+                    transition={{ type: 'spring', stiffness: 380, damping: 28 }}
+                  >
+                    <FolderCard name={f.name} icon={Folder} list={byFolder.get(f._id) || []} size="lg" onClick={() => goFolder(f._id)} />
+                  </motion.div>
+                ))}
+              </AnimatePresence>
             </div>
           )}
 

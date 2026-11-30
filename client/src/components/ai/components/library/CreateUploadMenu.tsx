@@ -1,5 +1,6 @@
 import React from 'react';
 import { Plus, ImageUp, FolderUp, FolderPlus, HardDriveDownload } from 'lucide-react';
+import { motion } from 'framer-motion';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/marketing_ui/dropdown-menu';
 
 interface Props {
@@ -36,29 +37,50 @@ export function IconTile({ icon: Icon, tone = 'neutral' }: { icon: React.Compone
   return <Icon className={`size-4 shrink-0 ${TONE[tone]}`} strokeWidth={2} />;
 }
 
+// (owner, 2026-11-30: "more animation, like OneDrive Photos": the button springs on hover and press, its + turns
+// when the menu opens, and the rows come in one after another)
+const SPRING = { type: 'spring', stiffness: 520, damping: 30, mass: 0.7 } as const;
+const rowIn = (i: number) => ({
+  initial: { opacity: 0, y: -6 },
+  animate: { opacity: 1, y: 0 },
+  transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] as [number, number, number, number], delay: 0.03 + i * 0.035 },
+});
+
 export default function CreateUploadMenu({ onUploadFiles, onUploadFolder, onNewAlbum, onImport, compact = false }: Props) {
+  const [open, setOpen] = React.useState(false);
+  const rows = [
+    { key: 'files', icon: ImageUp, label: 'Upload photos and videos', run: onUploadFiles },
+    { key: 'folder', icon: FolderUp, label: 'Upload folder', run: onUploadFolder },
+    { key: 'album', icon: FolderPlus, label: 'New album', run: onNewAlbum },
+    ...(onImport ? [{ key: 'import', icon: HardDriveDownload, label: 'Import photos', run: onImport }] : []),
+  ];
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <DropdownMenuTrigger asChild>
-        <button
+        <motion.button
           type="button"
           title="Create or upload"
           aria-label="Create or upload"
+          whileHover={{ scale: 1.04 }}
+          whileTap={{ scale: 0.93 }}
+          transition={SPRING}
+          layout
           className={
             compact
-              ? 'flex size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer'
-              : 'flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm transition-[filter,transform] hover:brightness-110 active:scale-[0.97] cursor-pointer whitespace-nowrap'
+              ? 'flex size-11 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-sm cursor-pointer'
+              : 'flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-[15px] font-semibold text-primary-foreground shadow-sm cursor-pointer whitespace-nowrap'
           }
         >
-          <Plus className="size-5" />
-          {!compact && <span>Create or upload</span>}
-        </button>
+          <motion.span className="flex" animate={{ rotate: open ? 135 : 0 }} transition={SPRING}><Plus className="size-5" /></motion.span>
+          {!compact && <motion.span layout="position">Create or upload</motion.span>}
+        </motion.button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={6} className={`w-[248px] ${menuCard}`}>
-        <DropdownMenuItem onClick={onUploadFiles} className={menuItem}><IconTile icon={ImageUp} />Upload photos and videos</DropdownMenuItem>
-        <DropdownMenuItem onClick={onUploadFolder} className={menuItem}><IconTile icon={FolderUp} />Upload folder</DropdownMenuItem>
-        <DropdownMenuItem onClick={onNewAlbum} className={menuItem}><IconTile icon={FolderPlus} />New album</DropdownMenuItem>
-        {onImport && <DropdownMenuItem onClick={onImport} className={menuItem}><IconTile icon={HardDriveDownload} />Import photos</DropdownMenuItem>}
+        {rows.map((r, i) => (
+          <DropdownMenuItem key={r.key} onClick={r.run} className={menuItem}>
+            <motion.span className="flex w-full items-center gap-3" {...rowIn(i)}><IconTile icon={r.icon} />{r.label}</motion.span>
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

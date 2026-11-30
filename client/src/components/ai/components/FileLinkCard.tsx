@@ -8,7 +8,7 @@ import {
   Github, Globe, MapPin, PenTool, BookOpen, FileSpreadsheet, ClipboardList, HardDrive, Play,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { openFileInStudio } from '@/features/superadmin/components/studioFileView';
+import { openFileInStudio, withServerCopy } from '@/features/superadmin/components/studioFileView';
 import { CustomVideoPlayer } from '@/features/shared/components/CustomVideoPlayer';
 const FilePreviewModal = React.lazy(() => import('./FilePreviewModal'));
 
@@ -50,7 +50,7 @@ function OpenIcon({ href }: { href: string }) {
  */
 function ViewIcon({ href, name, mime }: { href: string; name: string; mime?: string }) {
   const [open, setOpen] = useState(false);
-  const source = { name, src: href, mimeType: mime };
+  const source = withServerCopy({ name, src: href, mimeType: mime });
   return (
     <>
       <button type="button" onClick={() => { if (!openFileInStudio(source)) setOpen(true); }} title="Open" aria-label="Open" className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-[#9a9a9a] dark:hover:bg-[#262626] dark:hover:text-white transition-colors cursor-pointer">

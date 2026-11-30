@@ -130,7 +130,7 @@ export default function AlbumNameDialog({ open, title, initial = '', initialIcon
                     title={label}
                     data-no-ring
                     onClick={() => setIcon(on ? '' : key)}
-                    className={`flex aspect-square items-center justify-center rounded-xl transition-colors cursor-pointer ${on ? 'bg-[var(--photos-blue-soft)] text-white' : 'text-foreground hover:bg-accent'}`}
+                    className={`flex aspect-square items-center justify-center rounded-xl transition-colors cursor-pointer ${on ? 'bg-primary text-primary-foreground' : 'text-foreground hover:bg-accent'}`}
                   >
                     <Ico className="size-5" />
                   </button>

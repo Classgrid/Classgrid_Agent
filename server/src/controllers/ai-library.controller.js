@@ -355,6 +355,29 @@ export const getFileContent = async (req, res) => {
   }
 };
 
+// GET /api/ai/library/by-url/content?url=<the file's link>: the same as /:id/content, found by the file's link (owner,
+// 2026-11-30: a PDF the AI made opened in the Studio pane but couldn't be shown on the website, because
+// cdn.classgrid.in lets no page read a file directly). Only one of the person's own Library files; any other link is
+// "not found".
+export const getFileContentByUrl = async (req, res) => {
+  try {
+    const url = String(req.query.url || '');
+    if (!/^https:\/\//i.test(url) || url.length > 2000) return res.status(404).json({ error: 'File not found' });
+    // (the link as written in an answer can differ only in letter case or encoding from the one saved)
+    const plain = (() => { try { return decodeURI(url); } catch { return url; } })();
+    const same = new RegExp(`^${plain.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    const file = await AiLibraryFile.findOne({ user_id: req.user._id, cdn_url: url }).select('_id').lean()
+      || await AiLibraryFile.findOne({ user_id: req.user._id, cdn_url: { $in: [plain, encodeURI(plain)] } }).select('_id').lean()
+      || await AiLibraryFile.findOne({ user_id: req.user._id, cdn_url: same }).select('_id').lean();
+    if (!file) return res.status(404).json({ error: 'File not found' });
+    req.params.id = String(file._id);
+    return getFileContent(req, res);
+  } catch (error) {
+    console.error('Error in getFileContentByUrl:', error);
+    if (!res.headersSent) return res.status(500).json({ error: 'Internal server error' });
+  }
+};
+
 // PATCH /api/ai/library/:id: the viewer's Info panel saves a file's description and tags, and Rename its name.
 // Body: { description?: string, tags?: string[], name?: string }. Responds { description, tags, original_name }.
 // A name keeps the file's own ending (utils/library-file-name.js); a name with nothing usable in it is refused.

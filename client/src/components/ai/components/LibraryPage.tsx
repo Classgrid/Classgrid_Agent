@@ -88,6 +88,7 @@ export function LibraryPage() {
   const [quota, setQuota] = useState<Quota>({ used_bytes: 0, max_bytes: 0, percentage: 0 });
   const [viewState, setViewState] = useState<LibraryView>('gallery');
   const [search, setSearch] = useState('');
+  const [searchFocused, setSearchFocused] = useState(false);
   const [filter, setFilter] = useState<FilterState>(() => {
     // (?source=uploaded / generated: Settings > Storage opens the Library on one kind)
     const q = new URLSearchParams(window.location.search).get('source');
@@ -741,19 +742,42 @@ export function LibraryPage() {
             </div>
             <div className="flex shrink-0 items-center gap-2 [&>*]:shrink-0">
               {showGrid && (
-                <div className="pointer-events-auto relative">
-                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                // (OneDrive-like: the box grows with a spring while it is being typed in, the glass turns, the clear
+                // button pops in and out; owner, 2026-11-30)
+                <motion.div
+                  className="pointer-events-auto relative"
+                  initial={false}
+                  animate={{ width: searchFocused || search ? (scrolled ? 240 : 300) : (scrolled ? 160 : 220) }}
+                  transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                >
+                  <motion.span className="pointer-events-none absolute left-3 top-1/2 flex -translate-y-1/2 text-muted-foreground" animate={{ rotate: searchFocused ? -12 : 0, scale: searchFocused ? 1.1 : 1 }} transition={{ type: 'spring', stiffness: 500, damping: 26 }}>
+                    <Search className="h-4 w-4" />
+                  </motion.span>
                   <input
                     type="text"
                     placeholder="Search files..."
                     value={search}
                     onChange={e => setSearch(e.target.value)}
-                    className={`h-11 rounded-full border border-transparent bg-secondary pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground transition-[width] focus:outline-none focus:ring-1 focus:ring-ring ${scrolled ? 'w-[160px] shadow-lg' : 'w-[220px]'}`}
+                    onFocus={() => setSearchFocused(true)}
+                    onBlur={() => setSearchFocused(false)}
+                    className={`h-11 w-full rounded-full border border-transparent bg-secondary pl-9 pr-8 text-sm text-foreground placeholder:text-muted-foreground transition-shadow focus:outline-none focus:ring-1 focus:ring-ring ${scrolled ? 'shadow-lg' : ''}`}
                   />
-                  {search && (
-                    <button type="button" onClick={() => setSearch('')} aria-label="Clear search" className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground cursor-pointer"><X className="h-4 w-4" /></button>
-                  )}
-                </div>
+                  <AnimatePresence>
+                    {search && (
+                      <motion.button
+                        key="clear"
+                        type="button"
+                        onClick={() => setSearch('')}
+                        aria-label="Clear search"
+                        initial={{ opacity: 0, scale: 0.5 }}
+                        animate={{ opacity: 1, scale: 1 }}
+                        exit={{ opacity: 0, scale: 0.5 }}
+                        transition={{ type: 'spring', stiffness: 600, damping: 28 }}
+                        className="absolute right-2 top-1/2 -mt-2 text-muted-foreground hover:text-foreground cursor-pointer"
+                      ><X className="h-4 w-4" /></motion.button>
+                    )}
+                  </AnimatePresence>
+                </motion.div>
               )}
               {/* (Filter and Layout belong to the grid: Albums and Sources keep only Create or upload) */}
               {showGrid ? (

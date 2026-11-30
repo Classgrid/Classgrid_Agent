@@ -1604,7 +1604,8 @@ html[data-font="serif"] {
 /* The Library in the Windows Photos look (owner, 2026-11-29: "why is their font, their cards and their colour choice
    better"). Read from his Photos screenshots: Windows' own font (Segoe UI Variable), big bold titles, an almost black
    page (#0a0a0a), one grey for buttons, pills and cards (#1f1f1f), menus and dialogs #1c1c1c, no lines between the
-   parts, and ONE blue for the main action (#0055d4) with a lighter blue for ticks, the scroll mark and a focused box.
+   parts. The main action, ticks, the scroll mark and a focused box use the app's own black / white (no blue since
+   2026-11-30).
    Light mode is Windows 11's light Photos. Scoped to the Library (.cg-photos), its viewer and its dialogs. */
 .cg-photos {
   --background: #f3f3f3;
@@ -1618,14 +1619,16 @@ html[data-font="serif"] {
   --accent-foreground: #1a1a1a;
   --border: rgba(0, 0, 0, 0.07);
   --input: rgba(0, 0, 0, 0.12);
-  --ring: #005fb8;
-  --primary: #005fb8;
+  /* (no blue: the main action is the app's own black in light mode and white in dark mode, like Settings' buttons;
+     owner, 2026-11-30: "replace all blue with our native dark and light mode") */
+  --ring: #d4d4d8;
+  --primary: #000000;
   --primary-foreground: #ffffff;
   --sidebar: #f3f3f3;
   --sidebar-background: #f3f3f3;
   --sidebar-accent: #e9e9e9;
   --sidebar-border: transparent;
-  --photos-blue-soft: #005fb8;
+  --photos-blue-soft: #000000;
   --photos-viewer: #f3f3f3;
   font-family: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, "Helvetica Neue", Arial, sans-serif;
 }
@@ -1646,15 +1649,15 @@ html[data-font="serif"] {
   --accent-foreground: #ffffff;
   --border: #181818;
   --input: rgba(255, 255, 255, 0.16);
-  --ring: #2a7fff;
-  --primary: #0055d4;
-  --primary-foreground: #ffffff;
+  --ring: rgba(255, 255, 255, 0.14);
+  --primary: #ffffff;
+  --primary-foreground: #000000;
   --sidebar: #1b1b1b;
   --sidebar-background: #1b1b1b;
   --sidebar-foreground: #ffffff;
   --sidebar-accent: #2a2a2a;
   --sidebar-border: #181818;
-  --photos-blue-soft: #5498ff;
+  --photos-blue-soft: #ffffff;
   --photos-viewer: #000000;
 }
 /* Titles: Windows' display font, bold */
