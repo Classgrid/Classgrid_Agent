@@ -135,7 +135,9 @@ function isSheet(mime: string) {
   ].includes(mime);
 }
 function isMarkdown(mime: string, name: string) { return mime === "text/markdown" || /\.(md|markdown)$/i.test(name || ""); }
-function isText(mime: string) { return mime.startsWith("text/") || ["application/json", "application/xml", "application/rtf"].includes(mime); }
+// (a CSV is text too, but it is shown once, by the spreadsheet viewer: before, it was drawn twice, as a table and
+// as raw text beside it)
+function isText(mime: string) { return !isSheet(mime) && (mime.startsWith("text/") || ["application/json", "application/xml", "application/rtf"].includes(mime)); }
 // Word: a .docx is drawn by our own viewer (DocxPreview); an old .doc has nothing we can draw, so it gets the
 // download card like any other file
 function isDocx(mime: string) { return mime === "application/vnd.openxmlformats-officedocument.wordprocessingml.document"; }
