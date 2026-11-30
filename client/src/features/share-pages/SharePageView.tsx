@@ -35,7 +35,7 @@ import * as api from "./pagesApi";
 import type { PageDoc } from "./pagesApi";
 import { readBridgeRequest, readPageNote, withPageScripts, type PageMark } from "./bridge";
 import { VideoArtifactView } from "./VideoArtifactView";
-import { FileArtifactView, downloadSharedFile } from "./FileArtifactView";
+import { FileArtifactView, FileCommentBox, downloadSharedFile } from "./FileArtifactView";
 import { downloadVideo } from "./videoTools";
 
 const POLL_MS = 10000;
@@ -392,6 +392,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
         calls={api.PAGE_SHARE}
         noun={noun}
         exports={isVideo ? videoExports : isFile ? fileExports : exports}
+        fileTools={isFile ? api.fileToolsFor(page) : undefined}
         meName={me?.name || ""}
         meEmail={me?.email || ""}
         mePhoto={me?.profilePicture || ""}
@@ -428,8 +429,44 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
         </div>
       );
     }
+    // A comment on the file as a whole (written in the box under the comments): shown at once, saved behind
+    const addFileComment = (text: string) => {
+      const temp: Thread = { id: `new-${Date.now()}`, userId: String(me?._id || ""), name: me?.name || "You", photo: me?.profilePicture || "", text, quote: "", at: new Date().toISOString(), resolved: false, replies: [] };
+      withComments((all) => [...all, temp]);
+      setFilter((f) => (f === "resolved" ? "open" : f));
+      api.addComment(page.id, text, "").then((r) => keep(r.page)).catch((e) => {
+        withComments((all) => all.filter((c) => c.id !== temp.id));
+        say(errorText(e, "The comment could not be added."), true);
+      });
+    };
     return (
       <FileArtifactView
+        commentsOn={commentsOn}
+        onToggleComments={() => { setCommentsOn((on) => !on); setActiveComment(null); }}
+        commentsPanel={(
+          <CommentsPanel
+            comments={page.comments}
+            filter={filter}
+            onFilter={setFilter}
+            canComment={page.can.comment}
+            canEdit={page.can.edit}
+            me={me ? { id: String(me._id), name: me.name || "You", photo: me.profilePicture || "" } : null}
+            active={activeComment}
+            onActive={setActiveComment}
+            floating={inStudio}
+            onClose={() => { setCommentsOn(false); setActiveComment(null); }}
+            calls={{
+              reply: (cid, text) => api.addReply(page.id, cid, text).then(keep),
+              resolve: (cid, resolved) => api.resolveComment(page.id, cid, resolved).then(keep),
+              remove: (cid) => api.deleteComment(page.id, cid).then(keep),
+            }}
+            change={withComments}
+            onReport={(c) => setReporting({ comment: { id: c.id, name: c.name, text: c.text } })}
+            say={say}
+            hint="Write a comment below."
+            footer={page.can.comment ? <FileCommentBox onSend={addFileComment} /> : undefined}
+          />
+        )}
         page={page}
         readers={readers}
         inStudio={inStudio}

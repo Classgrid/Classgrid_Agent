@@ -7,7 +7,8 @@
 // What is picked shows at once and is saved behind it (no spinner); if saving fails the box goes back and says why.
 // The box, its buttons and its fields have the look of the chat's own boxes (docLook.ts).
 import { useEffect, useState } from "react";
-import { Check, Download, Globe2, Link2, Lock, X } from "lucide-react";
+import { formatDistanceToNow } from "date-fns";
+import { Ban, Check, Copy, Download, Eye, Globe2, Link2, Lock, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/marketing_ui/dialog";
 import { cn } from "@/lib/utils";
 import { PersonPhoto } from "./DocPeople";
@@ -17,7 +18,27 @@ import type { DocRole } from "./liveDocsApi";
 import type { ExportChoice, ItemNoun, ShareCalls, Shared } from "./shareApi";
 import { barIcon, boxAbout, boxBtnMain, boxBtnPlain, boxCls, boxFoot, boxHead, boxLine, boxOverlay, boxTitle } from "./docLook";
 
-export type ShareTab = "share" | "export";
+export type ShareTab = "share" | "export" | "activity";
+
+/**
+ * A shared Library file's own parts of the box (owner, 2026-11-30: "no stop sharing, I can't see who is seeing it,
+ * I can't copy the link again"): the link shown with Copy, downloads on/off, how long it stays shared, Stop sharing,
+ * and the Activity tab (views, downloads, each person who opened it and when).
+ */
+export type FileTools<T> = {
+  settings: { allowDownload: boolean; expiresAt: string | null };
+  activity?: { views: number; downloads: number; viewers: { userId: string; name: string; email: string; first: string; last: string; count: number; downloads: number }[] };
+  setSettings: (body: { allowDownload?: boolean; expiresIn?: "1d" | "7d" | "30d" | "never" }) => Promise<T>;
+  stopSharing: () => Promise<T>;
+};
+const EXPIRY_CHOICES: PickChoice<"never" | "1d" | "7d" | "30d">[] = [
+  { value: "never", name: "Never", about: "It stays shared until you stop sharing it." },
+  { value: "1d", name: "In 1 day" },
+  { value: "7d", name: "In 7 days" },
+  { value: "30d", name: "In 30 days" },
+];
+const dayText = (d: string) => { try { return new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); } catch { return ""; } };
+const agoText = (d: string) => { try { return formatDistanceToNow(new Date(d), { addSuffix: true }); } catch { return ""; } };
 type Say = (text: string, bad?: boolean) => void;
 
 const ROLE_NAMES: Record<DocRole | "owner", string> = { owner: "Owner", viewer: "Viewer", commenter: "Commenter", editor: "Editor" };
@@ -60,9 +81,11 @@ const heading = "text-[12px] font-medium text-muted-foreground";
 const name = "[overflow-wrap:anywhere] text-[13px] font-medium";
 const under = "[overflow-wrap:anywhere] text-[12px] text-muted-foreground";
 
-export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, exports, meName, meEmail, mePhoto, open, tab, onTab, onClose, onItem, onLeft, say, raised = false }: {
+export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, exports, meName, meEmail, mePhoto, open, tab, onTab, onClose, onItem, onLeft, say, raised = false, fileTools }: {
   /** Opened over a full-screen viewer (the Library's): the box is put above it */
   raised?: boolean;
+  /** A shared Library file: its link shown, settings, Stop sharing and the Activity tab */
+  fileTools?: FileTools<T>;
   /** The doc or the page. */
   item: T;
   calls: ShareCalls<T>;
@@ -158,9 +181,23 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
 
   const setAccess = (body: { visibility?: Shared["visibility"]; linkRole?: DocRole }) => quietly({ ...item, ...body }, () => calls.setAccess(item.id, body));
 
+  // (as many times as wanted; when the clipboard can't be reached the page's own copy is used)
   const copy = async () => {
-    try { await navigator.clipboard.writeText(link); setCopied(true); setTimeout(() => setCopied(false), 2000); }
-    catch { say("The link could not be copied. Copy it from the address bar.", true); }
+    const done = () => { setCopied(true); setTimeout(() => setCopied(false), 2000); };
+    try { await navigator.clipboard.writeText(link); done(); return; } catch { /* the older way below */ }
+    try {
+      const area = document.createElement("textarea");
+      area.value = link;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      if (ok) { done(); return; }
+    } catch { /* told below */ }
+    say(fileTools ? "The link could not be copied. Select it in the Link box and press Ctrl+C." : "The link could not be copied. Copy it from the address bar.", true);
   };
 
   const download = async (choice: ExportChoice) => {
@@ -171,6 +208,14 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
   };
 
   const linkOn = item.visibility === "link";
+  const tabs: ShareTab[] = fileTools?.activity ? ["share", "activity", "export"] : ["share", "export"];
+  const isShared = linkOn || people.length > 0;
+  const saveFile = (body: { allowDownload?: boolean; expiresIn?: "1d" | "7d" | "30d" | "never" }, done?: string) =>
+    fileTools?.setSettings(body).then((next) => { onItem(next); if (done) say(done); }).catch((e) => say(errorText(e, "That could not be saved. Please try again."), true));
+  const stop = () => {
+    if (!fileTools) return;
+    fileTools.stopSharing().then((next) => { onItem(next); say(`Sharing stopped. Only you can open this ${noun} now.`); }).catch((e) => say(errorText(e, "Sharing could not be stopped. Please try again."), true));
+  };
   const personChoices = (canHandOver: boolean): PickChoice<DocRole | "owner" | "remove">[] => [...(canHandOver ? [ownerChoice] : []), ...roleChoices, REMOVE_CHOICE];
 
   return (
@@ -186,8 +231,8 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
           </button>
         </div>
 
-        <div role="tablist" aria-label="Share or export" className={cn("mx-5 grid shrink-0 grid-cols-2 gap-0.5 rounded-md border bg-black/[0.03] p-0.5 dark:bg-[#161616]", boxLine)}>
-          {(["share", "export"] as ShareTab[]).map((t) => (
+        <div role="tablist" aria-label="Share or export" className={cn("mx-5 grid shrink-0 gap-0.5 rounded-md border bg-black/[0.03] p-0.5 dark:bg-[#161616]", tabs.length === 3 ? "grid-cols-3" : "grid-cols-2", boxLine)}>
+          {tabs.map((t) => (
             <button
               key={t}
               type="button"
@@ -196,7 +241,7 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
               onClick={() => onTab(t)}
               className={cn("h-7 cursor-pointer rounded-[5px] text-[13px] font-medium transition-colors", tab === t ? "bg-white text-foreground shadow-sm dark:bg-white/[0.12]" : "text-muted-foreground hover:text-foreground")}
             >
-              {t === "share" ? "Share" : "Export"}
+              {t === "share" ? "Share" : t === "activity" ? "Activity" : "Export"}
             </button>
           ))}
         </div>
@@ -333,17 +378,113 @@ export function ShareDialog<T extends Shared>({ item, calls, noun: nounIn, expor
                     : <span className="px-2.5 text-[13px] text-muted-foreground">{ROLE_NAMES[item.linkRole]}</span>)}
                 </div>
               </section>
+
+              {fileTools && (
+                <>
+                  {/* The link itself, always there to copy again */}
+                  <section className="mt-3" aria-label="Link">
+                    <h3 className={heading}>Link</h3>
+                    <div className={cn("mt-1.5 flex items-center gap-1 rounded-md border bg-white pl-3 pr-1 dark:bg-[#161616]", boxLine)}>
+                      <input
+                        readOnly
+                        value={link}
+                        onFocus={(e) => e.currentTarget.select()}
+                        aria-label="The link"
+                        data-no-ring
+                        className="h-9 min-w-0 flex-1 bg-transparent text-[13px] text-foreground outline-none"
+                      />
+                      <button type="button" onClick={copy} className={cn(barIcon, "shrink-0")} title={copied ? "Copied" : "Copy link"} aria-label="Copy link">
+                        {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </section>
+
+                  {sharer && (
+                    <section className="mt-3" aria-label="Settings">
+                      <h3 className={heading}>Settings</h3>
+                      <div className="mt-0.5 flex items-center gap-2.5 py-2">
+                        <span className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-full border text-foreground", boxLine)}><Download className="size-4" /></span>
+                        <div className="min-w-0 flex-1">
+                          <div className={name}>People can download it</div>
+                          <div className={under}>{fileTools.settings.allowDownload ? "The people it is shared with can save the file." : "They can open it here, but not save it."}</div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={fileTools.settings.allowDownload}
+                          aria-label="People can download it"
+                          onClick={() => saveFile({ allowDownload: !fileTools.settings.allowDownload }, fileTools.settings.allowDownload ? "Downloads turned off." : "Downloads turned on.")}
+                          className={cn("relative h-6 w-10 shrink-0 cursor-pointer rounded-full transition-colors", fileTools.settings.allowDownload ? "bg-primary" : "bg-black/15 dark:bg-white/20")}
+                        >
+                          <span className={cn("absolute top-0.5 size-5 rounded-full bg-white shadow transition-[left]", fileTools.settings.allowDownload ? "left-[18px]" : "left-0.5")} />
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2.5 py-2">
+                        <span className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-full border text-foreground", boxLine)}><Lock className="size-4" /></span>
+                        <div className="min-w-0 flex-1">
+                          <div className={name}>Sharing ends</div>
+                          <div className={under}>{fileTools.settings.expiresAt ? `On ${dayText(fileTools.settings.expiresAt)}, then only you can open it` : "Never"}</div>
+                        </div>
+                        <PickMenu label="When sharing ends" value={null} shown={fileTools.settings.expiresAt ? dayText(fileTools.settings.expiresAt) : "Never"} choices={EXPIRY_CHOICES} onPick={(expiresIn) => saveFile({ expiresIn }, expiresIn === "never" ? "It stays shared until you stop sharing it." : "Sharing end date set.")} />
+                      </div>
+                    </section>
+                  )}
+                </>
+              )}
             </div>
 
             <div className={cn(boxFoot, "shrink-0 justify-between gap-3")}>
-              <p className="min-w-0 flex-1 text-[12px] leading-[17px] text-muted-foreground">
-                {linkOn ? `Anyone signed in with the link ${words.link[item.linkRole]}` : "Only the people added can open this link"}
-              </p>
+              {fileTools && sharer && isShared ? (
+                <button type="button" onClick={stop} className={cn(boxBtnPlain, "text-red-600 dark:text-red-400")}>
+                  <Ban className="size-4" />Stop sharing
+                </button>
+              ) : (
+                <p className="min-w-0 flex-1 text-[12px] leading-[17px] text-muted-foreground">
+                  {linkOn ? `Anyone signed in with the link ${words.link[item.linkRole]}` : "Only the people added can open this link"}
+                </p>
+              )}
               <button type="button" onClick={copy} className={boxBtnMain}>
                 {copied ? <Check className="size-4" /> : <Link2 className="size-4" />}{copied ? "Copied" : "Copy link"}
               </button>
             </div>
           </>
+        ) : tab === "activity" && fileTools?.activity ? (
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-4 pb-5">
+            <div className="grid grid-cols-2 gap-2">
+              <div className={cn("rounded-lg border px-3 py-2.5", boxLine)}>
+                <div className="text-[20px] font-semibold tabular-nums">{fileTools.activity.views.toLocaleString()}</div>
+                <div className={under}>{fileTools.activity.views === 1 ? "view" : "views"}</div>
+              </div>
+              <div className={cn("rounded-lg border px-3 py-2.5", boxLine)}>
+                <div className="text-[20px] font-semibold tabular-nums">{fileTools.activity.downloads.toLocaleString()}</div>
+                <div className={under}>{fileTools.activity.downloads === 1 ? "download" : "downloads"}</div>
+              </div>
+            </div>
+            <section className="mt-4" aria-label="Who opened it">
+              <h3 className={heading}>Who opened it</h3>
+              {fileTools.activity.viewers.length === 0 ? (
+                <div className="flex flex-col items-center py-8 text-center">
+                  <span className={cn("inline-flex size-10 items-center justify-center rounded-full border", boxLine)}><Eye className="size-5 text-muted-foreground" /></span>
+                  <p className="mt-3 text-[13px] text-muted-foreground">Nobody has opened it yet. Each person who opens the link shows up here.</p>
+                </div>
+              ) : (
+                <ul className="mt-0.5">
+                  {fileTools.activity.viewers.map((v) => (
+                    <li key={v.userId} className="flex items-center gap-2.5 py-2">
+                      <PersonPhoto name={v.name || v.email} photo="" size="md" />
+                      <div className="min-w-0 flex-1">
+                        <div className={name}>{v.name || v.email}</div>
+                        <div className={under}>{[v.name ? v.email : "", `Opened ${agoText(v.last)}`].filter(Boolean).join(" · ")}</div>
+                      </div>
+                      <span className="shrink-0 text-right text-[12px] leading-4 text-muted-foreground tabular-nums">
+                        {v.count} {v.count === 1 ? "view" : "views"}{v.downloads ? <><br />{v.downloads} {v.downloads === 1 ? "download" : "downloads"}</> : null}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-3 pb-4">
             <ul>

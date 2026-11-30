@@ -6,7 +6,7 @@
 import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { formatDistanceToNow } from "date-fns";
-import { ChevronDown, Copy, Download, File as FileIcon, Flag, Home, Maximize2, Pencil, Pin, RefreshCw, Share, Trash2 } from "lucide-react";
+import { ArrowUp, ChevronDown, Copy, Download, File as FileIcon, Flag, Home, Maximize2, MessageCircle, Pencil, Pin, RefreshCw, Share, Trash2 } from "lucide-react";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@/components/marketing_ui/dropdown-menu";
@@ -120,9 +120,40 @@ export function SharedFileBody({ page }: { page: PageDoc }) {
   }
 }
 
+/** The box under a shared file's comments, to write a new one (a file has no words to pick, like a page has) */
+export function FileCommentBox({ onSend }: { onSend: (text: string) => void }) {
+  const [text, setText] = useState("");
+  const send = () => { const t = text.trim(); if (!t) return; onSend(t); setText(""); };
+  return (
+    <div className="shrink-0 border-t border-border/50 p-2">
+      <div className="flex items-end gap-1.5 rounded-xl border border-border bg-background px-2.5 py-1.5 focus-within:border-foreground/30">
+        <textarea
+          value={text}
+          rows={1}
+          maxLength={5000}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } }}
+          placeholder="Add a comment"
+          aria-label="Add a comment"
+          data-no-ring
+          className="max-h-32 min-h-[28px] min-w-0 flex-1 resize-none bg-transparent py-1 text-[13px] leading-5 text-foreground outline-none [field-sizing:content] placeholder:text-muted-foreground"
+        />
+        <button type="button" onClick={send} disabled={!text.trim()} title="Send" aria-label="Send comment" className="mb-0.5 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground text-background transition-opacity disabled:cursor-default disabled:opacity-30">
+          <ArrowUp className="size-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function FileArtifactView({
   page, readers, inStudio, onShare, onPin, onRename, onDuplicate, onRefresh, onReport, onDelete, onOpenAlone, children,
+  commentsOn, onToggleComments, commentsPanel,
 }: {
+  /** Comments: shown or not, the button that turns them on, and the panel */
+  commentsOn: boolean;
+  onToggleComments: () => void;
+  commentsPanel?: React.ReactNode;
   page: PageDoc;
   readers: DocReader[];
   inStudio: boolean;
@@ -141,6 +172,7 @@ export function FileArtifactView({
   const f = page.file as PageFile;
   const shown = shownAs(f);
   const waiting = page.can.share ? (page.requests || []).length : 0;
+  const openComments = (page.comments || []).filter((c) => !c.resolved).length;
   const facts = [KIND_WORD[shown], fileSize(f.size), page.isOwner ? "" : `Shared by ${page.ownerName || "someone"}`].filter(Boolean).join(" · ");
 
   return (
@@ -168,7 +200,7 @@ export function FileArtifactView({
                   <div>{page.views} {page.views === 1 ? "view" : "views"}</div>
                 </div>
                 <DropdownMenuItem className={menuItem} onClick={() => onShare("share")}><Share className={menuIcon} strokeWidth={2} /> Share</DropdownMenuItem>
-                <DropdownMenuItem className={menuItem} onClick={() => downloadSharedFile(page)}><Download className={menuIcon} strokeWidth={2} /> Download</DropdownMenuItem>
+                {page.canDownload !== false && <DropdownMenuItem className={menuItem} onClick={() => downloadSharedFile(page)}><Download className={menuIcon} strokeWidth={2} /> Download</DropdownMenuItem>}
                 <DropdownMenuSeparator className={menuSep} />
                 <DropdownMenuItem className={menuItem} onClick={onPin}><Pin className={menuIcon} strokeWidth={2} /> {page.pinned ? "Unpin" : "Pin"}</DropdownMenuItem>
                 {page.can.edit && <DropdownMenuItem className={menuItem} onClick={onRename}><Pencil className={menuIcon} strokeWidth={2} /> Rename</DropdownMenuItem>}
@@ -183,9 +215,22 @@ export function FileArtifactView({
 
           <div className="ml-auto flex shrink-0 items-center gap-1 text-muted-foreground">
             <div className="mr-1"><ReadersRow readers={readers} max={inStudio ? 3 : 4} /></div>
-            <button type="button" onClick={() => downloadSharedFile(page)} className={barButton} title="Download" aria-label="Download">
-              <Download className="h-4 w-4" /><span className={cn("hidden", !inStudio && "sm:inline")}>Download</span>
+            <button
+              type="button"
+              onClick={onToggleComments}
+              aria-pressed={commentsOn}
+              title={commentsOn ? "Hide comments" : "Show comments"}
+              aria-label={commentsOn ? "Hide comments" : "Show comments"}
+              className={cn(barIcon, "relative", commentsOn && "bg-sky-500/15 text-sky-600 hover:bg-sky-500/20 hover:text-sky-600 dark:text-sky-400 dark:hover:bg-sky-500/20 dark:hover:text-sky-400")}
+            >
+              <MessageCircle className="h-4 w-4" fill={commentsOn ? "currentColor" : "none"} />
+              {openComments > 0 && !commentsOn && <span className="absolute -right-0.5 -top-0.5 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 text-[10px] font-semibold text-background">{openComments}</span>}
             </button>
+            {page.canDownload !== false && (
+              <button type="button" onClick={() => downloadSharedFile(page)} className={barButton} title="Download" aria-label="Download">
+                <Download className="h-4 w-4" /><span className={cn("hidden", !inStudio && "sm:inline")}>Download</span>
+              </button>
+            )}
             <button type="button" onClick={() => onShare("share")} className={cn(barButton, "relative")} aria-label="Share" title="Share">
               <Share className="h-4 w-4" /><span className={cn("hidden", !inStudio && "sm:inline")}>Share</span>
               {waiting > 0 && <span title={`${waiting} access ${waiting === 1 ? "request" : "requests"}`} className="absolute -right-0.5 -top-0.5 size-2.5 rounded-full border-2 border-background bg-sky-500" />}
@@ -197,10 +242,13 @@ export function FileArtifactView({
         </div>
       </header>
 
-      {/* The file, on a quiet surface so a picture or a page stands out */}
-      <main className="relative min-h-0 flex-1 bg-muted/40">
-        <SharedFileBody page={page} />
-      </main>
+      <div className="relative flex min-h-0 flex-1">
+        {/* The file, on a quiet surface so a picture or a page stands out */}
+        <main className="relative min-h-0 min-w-0 flex-1 bg-muted/40">
+          <SharedFileBody page={page} />
+        </main>
+        {commentsOn && commentsPanel}
+      </div>
       {children}
     </div>
   );

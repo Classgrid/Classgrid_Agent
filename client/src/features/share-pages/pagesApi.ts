@@ -38,6 +38,13 @@ export type PageFile = {
   height: number | null;
 };
 
+export type FileShareSettings = { allowDownload: boolean; expiresAt: string | null };
+/** One person who opened a shared file */
+export type FileViewer = { userId: string; name: string; email: string; first: string; last: string; count: number; downloads: number };
+export type FileActivity = { views: number; downloads: number; viewers: FileViewer[] };
+/** How long a shared file stays shared */
+export type ExpiresIn = "1d" | "7d" | "30d" | "never";
+
 /** A published page as the signed-in person is sent it. */
 export type PageDoc = Shared & {
   /** "video": a video the AI made (`video`), with no HTML; "file": a Library file shared from the Library (`file`).
@@ -45,6 +52,12 @@ export type PageDoc = Shared & {
   kind?: "page" | "video" | "file";
   video?: PageVideo | null;
   file?: PageFile | null;
+  /** A shared file: whether the people it is shared with may download it, and when its sharing ends (null: never) */
+  settings?: FileShareSettings;
+  /** A shared file: whether this person may download it */
+  canDownload?: boolean;
+  /** A shared file, for the people who share it: views, downloads and who opened it */
+  activity?: FileActivity;
   /** The whole page (left out of the answers that only change who it is shared with). */
   html: string;
   versions: number;
@@ -91,8 +104,25 @@ export const deleteComment = async (id: string, commentId: string) =>
 export const libraryFileShare = async (fileId: string) =>
   (await apiClient.post<{ id: string; page: PageDoc }>(`/api/pages/library/${part(fileId)}`, {})).data;
 
-/** One shared Library file: its page, who can open it, and how often it was opened. */
-export type LibraryShare = { fileId: string; pageId: string; visibility: "private" | "link"; people: number; views: number; link: string; updatedAt: string };
+/** One shared Library file: its page, who can open it, and how often it was opened and downloaded. */
+export type LibraryShare = {
+  fileId: string; pageId: string; visibility: "private" | "link"; people: number; views: number; downloads: number; expiresAt: string | null; link: string; updatedAt: string;
+};
+
+/** A shared file's settings (the people who share it): downloads on/off, how long it stays shared */
+export const setFileSettings = async (id: string, body: { allowDownload?: boolean; expiresIn?: ExpiresIn }) =>
+  (await apiClient.patch<{ page: PageDoc }>(`${base(id)}/file-settings`, body)).data.page;
+
+/** Stop sharing: the link is turned off and everyone added is taken off (the owner keeps it) */
+export const stopSharing = async (id: string) => (await apiClient.post<{ page: PageDoc }>(`${base(id)}/stop-sharing`, {})).data.page;
+
+/** The Share box's parts for a shared file (its settings, activity, Stop sharing) */
+export const fileToolsFor = (page: PageDoc) => ({
+  settings: page.settings || { allowDownload: true, expiresAt: null },
+  activity: page.activity,
+  setSettings: (body: { allowDownload?: boolean; expiresIn?: ExpiresIn }) => setFileSettings(page.id, body),
+  stopSharing: () => stopSharing(page.id),
+});
 
 /** The person's shared Library files (the Library's Shared section). */
 export const libraryShares = async () => (await apiClient.get<{ shares: LibraryShare[] }>("/api/pages/library")).data.shares || [];

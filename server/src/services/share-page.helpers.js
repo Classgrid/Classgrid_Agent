@@ -48,6 +48,29 @@ export function fileForClient(file) {
     };
 }
 
+/** Whether a shared file's sharing has ended (its expiry date has passed). */
+export const fileShareExpired = (page) => !!page?.expiresAt && new Date(page.expiresAt).getTime() <= Date.now();
+
+/** Whether this person may download the shared file: always its owner and editors; others while it is allowed. */
+export const canDownloadFile = (page, who) => roleCanEdit(page, who) || page?.allowDownload !== false;
+
+/**
+ * A shared file's settings and activity: { settings: { allowDownload, expiresAt }, canDownload, activity } where
+ * activity ({ views, downloads, viewers: [{ userId, name, email, first, last, count, downloads }] }, newest first)
+ * is given only to the people who share it (its owner and its editors).
+ */
+export function fileShareFacts(page, who) {
+    const facts = {
+        settings: { allowDownload: page.allowDownload !== false, expiresAt: page.expiresAt || null },
+        canDownload: canDownloadFile(page, who),
+    };
+    if (!roleCanEdit(page, who)) return facts;
+    const viewers = [...(page.viewers || [])]
+        .sort((a, b) => new Date(b.last).getTime() - new Date(a.last).getTime())
+        .map((v) => ({ userId: idOf(v.userId), name: String(v.name || ""), email: String(v.email || ""), first: v.first, last: v.last, count: Number(v.count) || 1, downloads: Number(v.downloads) || 0 }));
+    return { ...facts, activity: { views: Number(page.views) || 0, downloads: Number(page.downloads) || 0, viewers } };
+}
+
 /**
  * A shared file's page for a screen that only knows pages (the phone app before files): the picture or video in the
  * page, or the file's name with a link to open it.
@@ -269,7 +292,7 @@ export function pageForClient(page, who, profiles = {}) {
         // (a video has no HTML of its own: a screen that only knows pages is sent a page that plays the video)
         html: kind === "video" ? videoPageHtml(page) : kind === "file" ? filePageHtml(page) : page.html,
         ...(kind === "video" ? { video: videoForClient(page.video) } : {}),
-        ...(kind === "file" ? { file: fileForClient(page.file) } : {}),
+        ...(kind === "file" ? { file: fileForClient(page.file), ...fileShareFacts(page, who) } : {}),
         versions: page.versions || 1,
         link: pageLink(page._id),
         // (a page has no text to edit by hand: "edit" is renaming it, and it comes with sharing)

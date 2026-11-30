@@ -65,6 +65,18 @@ const fileSchema = new mongoose.Schema({
     height: { type: Number, default: null },
 }, { _id: false });
 
+// Who opened a shared Library file (kind "file"): the owner's Share box lists them (owner, 2026-11-30: "who is
+// seeing it"). One row per signed-in person; the owner is not listed.
+const viewerSchema = new mongoose.Schema({
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true },
+    name: { type: String, default: "" },
+    email: { type: String, default: "" },
+    first: { type: Date, default: Date.now },
+    last: { type: Date, default: Date.now },
+    count: { type: Number, default: 1 },
+    downloads: { type: Number, default: 0 },
+}, { _id: false });
+
 const memberSchema = new mongoose.Schema({
     id: { type: String, required: true },
     userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", default: null },
@@ -94,6 +106,12 @@ const sharePageSchema = new mongoose.Schema({
     html: { type: String, required: function () { return (this.kind || "page") === "page"; } },
     video: { type: videoSchema, default: undefined },
     file: { type: fileSchema, default: undefined },
+    // Only on a shared Library file: who opened it, how often it was downloaded, whether the people it is shared
+    // with may download it (the owner and the editors always may), and when its sharing ends (null: never)
+    viewers: { type: [viewerSchema], default: undefined },
+    downloads: { type: Number, default: 0 },
+    allowDownload: { type: Boolean, default: true },
+    expiresAt: { type: Date, default: null },
     visibility: { type: String, enum: ["private", "link"], default: "private" },
     linkRole: { type: String, enum: ROLES, default: "commenter" },
     members: { type: [memberSchema], default: [] },

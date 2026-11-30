@@ -11,11 +11,11 @@ import SharePage from "../models/SharePage.js";
 import User from "../models/User.js";
 import {
     pageLink, isOwner, canView, canWriteData, canComment, canShare, canRename, canResolveComment, canDeleteComment, cleanTitle, checkVisibility,
-    checkCommentText, checkCommentPlace, pageRow, kindOf, videoSecondsOf, fileForClient, DATA_KEY_RE,
+    checkCommentText, checkCommentPlace, pageRow, kindOf, videoSecondsOf, fileForClient, fileShareExpired, canDownloadFile, DATA_KEY_RE,
 } from "../services/share-page.helpers.js";
 import {
     findPage, commentView, summaryView, addComment, setCommentResolved, removeComment, writeData, dataObject, pageFor, duplicatePage, pagesOf,
-    libraryFileShare, libraryShares,
+    libraryFileShare, libraryShares, noteFileVisit, expiryFrom,
 } from "../services/share-page.service.js";
 import { requestOf } from "../services/live-doc.helpers.js";
 import {
@@ -95,15 +95,42 @@ router.get("/:id", isAuthenticated, wrap(async (req, res, next) => {
     });
 }));
 
+const EXPIRED = "The sharing of this file has ended. Ask its owner to share it again.";
+
+// A shared file's settings (the people who share it): { allowDownload: true|false, expiresIn: "1d"|"7d"|"30d"|"never" }
+router.patch("/:id/file-settings", isAuthenticated, wrap(async (req, res) => {
+    const page = await load(req, res, { check: canShare, refused: CANT_SHARE });
+    if (!page) return;
+    if (kindOf(page) !== "file") return fail(res, 400, "Only a shared file has these settings.");
+    const set = {};
+    if (typeof req.body?.allowDownload === "boolean") set.allowDownload = req.body.allowDownload;
+    if (req.body?.expiresIn !== undefined) set.expiresAt = expiryFrom(req.body.expiresIn);
+    if (!Object.keys(set).length) return fail(res, 400, "Send allowDownload or expiresIn.");
+    await SharePage.updateOne({ _id: page._id }, { $set: set });
+    res.json({ page: await fresh(req) });
+}));
+
+// Stop sharing (the people who share it): nobody but the owner can open it any more: the link is turned off, and
+// everyone added and every request waiting is taken off. The page and its link stay, to share again later.
+router.post("/:id/stop-sharing", isAuthenticated, wrap(async (req, res) => {
+    const page = await load(req, res, { check: canShare, refused: CANT_SHARE });
+    if (!page) return;
+    await SharePage.updateOne({ _id: page._id }, { $set: { visibility: "private", members: [], requests: [] } });
+    res.json({ page: await fresh(req) });
+}));
+
 // A shared Library file's bytes, for the viewers that read the file itself (PDF, PowerPoint, Excel) and for
 // Download (?download=1): everyone who can open the page. Only the file the page points to, nothing else.
 const FILE_PREVIEW_MAX_BYTES = 60 * 1024 * 1024;
 router.get("/:id/file", isAuthenticated, wrap(async (req, res) => {
-    const page = await load(req, res, { select: "owner kind title visibility linkRole members requests file" });
+    const page = await load(req, res, { select: "owner kind title visibility linkRole members requests file allowDownload expiresAt" });
     if (!page) return;
     const f = page.file;
     if (kindOf(page) !== "file" || !/^https:\/\//i.test(String(f?.url || ""))) return fail(res, 404, "This page has no file.");
+    if (fileShareExpired(page) && !canShare(page, req.user)) return fail(res, 403, EXPIRED, { code: "expired" });
     const asDownload = req.query.download === "1";
+    if (asDownload && !canDownloadFile(page, req.user)) return fail(res, 403, "The owner has turned off downloads for this file.", { code: "no_download" });
+    if (asDownload) await noteFileVisit(page, req.user, "download");
     if (!asDownload && f.size && f.size > FILE_PREVIEW_MAX_BYTES) return fail(res, 413, "This file is too large to show here. Download it instead.");
     if (asDownload) {
         const name = String(f.name || page.title || "file").replace(/[\r\n"]/g, "");
@@ -122,6 +149,9 @@ router.get("/:id/file", isAuthenticated, wrap(async (req, res) => {
 router.get("/:id", isAuthenticated, wrap(async (req, res) => {
     const page = await load(req, res, { select: "-data -video.sourceHtml" });
     if (!page) return;
+    // A shared file whose sharing has ended opens only for its owner and editors
+    if (kindOf(page) === "file" && fileShareExpired(page) && !canShare(page, req.user)) return fail(res, 403, EXPIRED, { code: "expired" });
+    if (kindOf(page) === "file" && !req.query.known) await noteFileVisit(page, req.user, "view");
     const reading = await readingNow(page, req.user);
     // Polling: nothing changed since the time the screen already has (who has it open is told every time)
     if (req.query.known && new Date(String(req.query.known)).getTime() === new Date(page.updatedAt).getTime()) return res.json({ unchanged: true, reading });

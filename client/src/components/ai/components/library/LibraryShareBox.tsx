@@ -9,7 +9,7 @@ import { ShareDialog, type ShareTab } from '@/features/live-docs/ShareDialog';
 import type { ExportChoice } from '@/features/live-docs/shareApi';
 import { errorText } from '@/features/live-docs/liveDocsApi';
 import { useCurrentUser } from '@/features/auth/queries/useCurrentUser';
-import { PAGE_SHARE, libraryFileShare, type PageDoc } from '@/features/share-pages/pagesApi';
+import { PAGE_SHARE, fileToolsFor, libraryFileShare, type PageDoc } from '@/features/share-pages/pagesApi';
 import { downloadLibraryFile, shareLibraryFile } from './fileActions';
 import type { LibraryFile } from './types';
 
@@ -42,6 +42,7 @@ export default function LibraryShareBox({ file, endpointPrefix, onClose }: { fil
   return (
     <ShareDialog
       raised
+      fileTools={fileToolsFor(page)}
       item={page}
       calls={PAGE_SHARE}
       noun="file"

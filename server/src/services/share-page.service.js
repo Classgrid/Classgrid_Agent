@@ -396,10 +396,52 @@ export async function libraryFileShare(user, fileId) {
  * as shared once its page is open to the link or to at least one person).
  */
 export async function libraryShares(user) {
-    const pages = await SharePage.find({ owner: user._id, kind: "file" }).select("file.library_id visibility members views updatedAt").sort({ updatedAt: -1 }).lean();
+    const pages = await SharePage.find({ owner: user._id, kind: "file" }).select("file.library_id visibility members views downloads expiresAt updatedAt").sort({ updatedAt: -1 }).lean();
     return pages
         .filter((p) => p.file?.library_id && (p.visibility === "link" || (p.members || []).length > 0))
-        .map((p) => ({ fileId: String(p.file.library_id), pageId: String(p._id), visibility: p.visibility, people: (p.members || []).length, views: p.views || 0, link: pageLink(p._id), updatedAt: p.updatedAt }));
+        .map((p) => ({
+            fileId: String(p.file.library_id), pageId: String(p._id), visibility: p.visibility, people: (p.members || []).length, views: p.views || 0,
+            downloads: p.downloads || 0, expiresAt: p.expiresAt || null, link: pageLink(p._id), updatedAt: p.updatedAt,
+        }));
+}
+
+const VIEWERS_MAX = 500;
+
+/**
+ * Someone opened (`what` "view") or downloaded (`what` "download") a shared file: their row in its viewers goes up
+ * (a new row the first time), and a download counts on the file. Its owner is not counted.
+ */
+export async function noteFileVisit(page, user, what = "view") {
+    if (!user?._id || isOwner(page, user._id)) {
+        if (what === "download") await SharePage.updateOne({ _id: page._id }, { $inc: { downloads: 1 } }, { timestamps: false }).catch(() => {});
+        return;
+    }
+    const now = new Date();
+    const inc = what === "download" ? { "viewers.$.downloads": 1, downloads: 1 } : { "viewers.$.count": 1 };
+    const set = what === "download" ? {} : { "viewers.$.last": now };
+    try {
+        const hit = await SharePage.updateOne({ _id: page._id, "viewers.userId": user._id }, { $inc: inc, $set: { ...set, "viewers.$.name": userName(user), "viewers.$.email": normEmail(user.email) } }, { timestamps: false });
+        if (hit.matchedCount) return;
+        await SharePage.updateOne(
+            { _id: page._id, [`viewers.${VIEWERS_MAX - 1}`]: { $exists: false } },
+            {
+                $push: { viewers: { userId: user._id, name: userName(user), email: normEmail(user.email), first: now, last: now, count: 1, downloads: what === "download" ? 1 : 0 } },
+                ...(what === "download" ? { $inc: { downloads: 1 } } : {}),
+            },
+            { timestamps: false },
+        );
+    } catch (e) {
+        console.error("[share-pages] noting a file visit:", e?.message || e);
+    }
+}
+const userName = (u) => String(u?.name || u?.email || "").trim();
+
+/** How long a shared file stays shared: "1d", "7d", "30d", or "never". Answers the date (null: never), or throws. */
+export function expiryFrom(v) {
+    const days = { "1d": 1, "7d": 7, "30d": 30 }[String(v)];
+    if (String(v) === "never") return null;
+    if (!days) throw new Error('expiresIn must be "1d", "7d", "30d" or "never".');
+    return new Date(Date.now() + days * 24 * 60 * 60 * 1000);
 }
 
 /** A Library file deleted for good: its share pages go too (their link would point to nothing). */

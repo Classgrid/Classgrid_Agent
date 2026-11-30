@@ -2,7 +2,7 @@
 // with its replies), the comment box that opens where the person clicked, and the small bar messages show in.
 // A comment, a reply and a resolve show at once and are saved behind (no spinner; owner: "like Grids"); if saving
 // fails they are taken back and the person is told. Menus and buttons are the chat's own (docLook.ts).
-import { useRef, useState, type Ref } from "react";
+import { useRef, useState, type ReactNode, type Ref } from "react";
 import { ArrowUp, Check, Flag, ListFilter, MoreHorizontal, RotateCcw, Trash2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
 import RichChatInput from "@/components/ai/components/RichChatInput";
@@ -51,7 +51,9 @@ const AiMark = ({ small }: { small?: boolean }) => (
 );
 
 /** The comments at the side. `floating`: always a card over the page (Studio, a published page); else a column on a wide screen. */
-export function CommentsPanel({ comments, filter, onFilter, canComment, canEdit, me, active, onActive, floating, onClose, calls, change, onReport, say, hint, onPick }: {
+export function CommentsPanel({ comments, filter, onFilter, canComment, canEdit, me, active, onActive, floating, onClose, calls, change, onReport, say, hint, onPick, footer }: {
+  /** Under the list: a box to write a new comment (a shared file, which has no words to pick) */
+  footer?: ReactNode;
   comments: Thread[];
   filter: CommentFilter;
   onFilter: (filter: CommentFilter) => void;
@@ -132,6 +134,7 @@ export function CommentsPanel({ comments, filter, onFilter, canComment, canEdit,
           />
         ))}
       </div>
+      {footer}
     </aside>
   );
 }
