@@ -33,10 +33,11 @@ export function PermissionModePicker({ value, onChange }: { value: PermissionMod
   const current = MODES.find((m) => m.id === value) || MODES[1]!;
   return (
     <DropdownMenu>
+      {/* (the button is always shown, also in a narrow message box: owner, 2026-12-01) */}
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors cursor-pointer @max-[40rem]:hidden"
+          className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors cursor-pointer"
           title={`Permissions: ${current.name}`}
           aria-label={`Permissions: ${current.name}`}
         >

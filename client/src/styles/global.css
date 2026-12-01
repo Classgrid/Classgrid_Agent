@@ -299,11 +299,13 @@
   html.studio-colors.studio-mode:not(.dark) .studio-chat :is([class^="!bg-[#fafafa]"], [class*=" !bg-[#fafafa]"]):not(.cg-incognito, .cg-incognito *) {
     background-color: #fbfbf8 !important;
   }
-  /* Light sidebar #f8f8f4 to go with the #fbfbf8 chat (owner, 2026-11-28; was #fafafa): the left sidebar, Studio's
-     right pane and the desktop title bar, which all use --sidebar-background */
+  /* Light sidebar to go with the #fbfbf8 chat: the left sidebar, Studio's right pane and the desktop title bar, which
+     all use --sidebar-background. #efefea since 2026-12-01 (was #f8f8f4, and #fafafa before 2026-11-28): a grey the
+     floating chat card stands out on, as in dark mode (owner, 2026-12-01). The hover and picked rows a step darker. */
   html.desktop-app:not(.cg-editor):not(.dark),
   html.studio-colors:not(.dark) {
-    --sidebar-background: #f8f8f4;
+    --sidebar-background: #efefea;
+    --sidebar-accent: #e3e3dd;
   }
   /* (incognito on the website stays white, as before; the desktop app's incognito has its own rule further down) */
   html.studio-colors:not(.dark) .cg-incognito {
@@ -1693,4 +1695,24 @@ html[data-font="serif"] {
   --color-muted-foreground: var(--muted-foreground);
   --color-popover-foreground: var(--popover-foreground);
   --color-sidebar-foreground: var(--sidebar-foreground);
+}
+
+/* The left sidebar's text, softer (owner, 2026-12-01: "too much strong, it needs some light colors"), like Antigravity:
+   the chat and page rows a calm grey, darker on hover, full colour only for the open one; dates and other small text
+   lighter still. Desktop app and the website's Studio colors; Classgrid Code and the Library's own colors untouched. */
+html.desktop-app:not(.cg-editor) [data-slot="sidebar-container"],
+html.studio-colors [data-slot="sidebar-container"] {
+  --muted-foreground: #8a8a84;
+}
+html.dark.desktop-app:not(.cg-editor) [data-slot="sidebar-container"],
+html.dark.studio-colors [data-slot="sidebar-container"] {
+  --muted-foreground: #8c8c8c;
+}
+html.desktop-app:not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:not([data-active]):not(:hover),
+html.studio-colors [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:not([data-active]):not(:hover) {
+  color: rgba(0, 0, 0, 0.62);
+}
+html.dark.desktop-app:not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:not([data-active]):not(:hover),
+html.dark.studio-colors [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:not([data-active]):not(:hover) {
+  color: rgba(255, 255, 255, 0.6);
 }
