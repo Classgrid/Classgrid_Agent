@@ -247,8 +247,8 @@
     --sidebar-accent: #eaeaea;
   }
   html.dark.studio-mode {
-    /* (#151515 since 2026-12-01, was #181818: the side panels looked heavy next to the #121212 chat) */
-    --sidebar-background: #151515;
+    /* (the grey the floating chat card sits on, 2026-12-01) */
+    --sidebar-background: #181818;
     --sidebar-accent: #262626;
   }
   /* Studio Mode's chat: grey layers instead of pure black */
@@ -326,7 +326,7 @@
   }
   html.dark.desktop-app,
   html.dark.studio-colors {
-    --sidebar-background: #151515;
+    --sidebar-background: #181818;
     --sidebar-accent: #262626;
     --background: #121212;
     --color-background: #121212;

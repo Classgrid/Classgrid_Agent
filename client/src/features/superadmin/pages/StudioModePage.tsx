@@ -683,14 +683,19 @@ export function StudioModePage() {
   const iconBtn = "flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-[color,background-color,transform] duration-150 active:scale-[0.94]";
 
   return (
-    <div ref={rowRef} className="flex w-full h-full !bg-[#fafafa] dark:!bg-[#121212] text-foreground overflow-hidden">
+    <div ref={rowRef} className="flex w-full h-full !bg-sidebar text-foreground overflow-hidden">
+      {/* Floating chat, like Antigravity (owner, 2026-12-01): the row is the grey of the side panels, the chat sits on it as a
+          rounded card with a small gap around it, and the right pane sits on the grey with no line */}
       {titleSlot && createPortal(<DesktopMenuBar menus={studioMenus} />, titleSlot)}
       {/* Chat */}
-      <div ref={chatColRef} className={`studio-chat @container relative min-w-0 flex-1 flex flex-col ${maximized && paneOpen ? "hidden" : ""}`}>
+      <div ref={chatColRef} className={`studio-chat @container relative min-w-0 flex-1 flex flex-col mr-2 mb-2 overflow-hidden bg-background ${maximized && paneOpen ? "hidden" : ""}`}>
         {/* One solid top bar (the sidebar button, "project / chat" and the chat's buttons sit on it): the messages scroll
             under it instead of showing behind them, like Antigravity */}
         {/* (with a line under it, level with the right side's line; owner, 2026-11-30) */}
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 border-b border-border bg-background" />
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 bg-sidebar" />
+        {/* The card: it starts under the top bar (the bar sits on the grey, like Antigravity; owner, 2026-12-01). Its rounded
+            corners and soft edge are drawn over the chat; the wide ring paints the grey outside the corners */}
+        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-12 bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]" />
         {!isMobile && !hidden && (
           <div
             onPointerDown={sidebarState === "expanded" ? startSidebarResize : startStripDrag}
@@ -773,7 +778,7 @@ export function StudioModePage() {
         {paneOpen && (
           <motion.div
             key="pane"
-            className={`relative shrink-0 border-l border-border !bg-sidebar ${maximized ? "flex-1" : ""}`}
+            className={`relative shrink-0 !bg-sidebar ${maximized ? "flex-1" : ""}`}
             initial={reduce ? false : { width: 0, opacity: 0 }}
             animate={{ width: maximized ? "100%" : pane.width, opacity: 1 }}
             exit={reduce ? { opacity: 0 } : { width: 0, opacity: 0 }}
