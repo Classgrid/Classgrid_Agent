@@ -132,7 +132,7 @@ router.get("/connect", isAuthenticated, (req, res) => {
     }
 
     if (wants('gmail') || wants('all')) {
-        scopes.push('https://www.googleapis.com/auth/gmail.modify');
+        scopes.push('https://www.googleapis.com/auth/gmail.readonly'); // read only: search, read, attachments (owner, 2026-12-01: modify not needed)
         scopes.push('https://www.googleapis.com/auth/gmail.send');
     }
 

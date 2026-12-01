@@ -885,7 +885,7 @@ export const getMcpTools = () => [
     inputSchema: {
       type: 'object',
       properties: {
-        operation: { type: 'string', enum: ['list_events', 'list_drive_files', 'list_emails', 'read_email', 'read_email_attachment', 'list_sent_emails', 'mark_email_read', 'send_email', 'get_form', 'list_form_responses', 'create_form', 'create_event', 'create_folder', 'read_drive_file', 'upload_drive_file', 'list_classroom_courses', 'list_classroom_assignments', 'get_classroom_coursework', 'create_classroom_assignment', 'create_classroom_announcement', 'list_classroom_submissions', 'list_classroom_teachers', 'list_classroom_announcements', 'get_classroom_announcement', 'list_classroom_topics', 'list_classroom_materials', 'read_classroom_file'], description: 'The operation to perform.' },
+        operation: { type: 'string', enum: ['list_events', 'list_drive_files', 'list_emails', 'read_email', 'read_email_attachment', 'list_sent_emails', 'send_email', 'get_form', 'list_form_responses', 'create_form', 'create_event', 'create_folder', 'read_drive_file', 'upload_drive_file', 'list_classroom_courses', 'list_classroom_assignments', 'get_classroom_coursework', 'create_classroom_assignment', 'create_classroom_announcement', 'list_classroom_submissions', 'list_classroom_teachers', 'list_classroom_announcements', 'get_classroom_announcement', 'list_classroom_topics', 'list_classroom_materials', 'read_classroom_file'], description: 'The operation to perform.' },
         limit: { type: 'number', description: 'Max results to return.' },
         query: { type: 'string', description: 'Search query for list_emails or list_drive_files (e.g. "newer_than:1d", "name contains \'form\'").' },
         formId: { type: 'string', description: 'The ID of the Google Form (required for get_form and list_form_responses).' },
@@ -907,7 +907,7 @@ export const getMcpTools = () => [
         topic: { type: 'string', description: 'The topic/title (for create_event).' },
         startTime: { type: 'string', description: 'Start time in ISO format (for create_event).' },
         endTime: { type: 'string', description: 'End time in ISO format (for create_event).' },
-        messageId: { type: 'string', description: 'The ID of the Gmail message (for mark_email_read, read_email, read_email_attachment).' },
+        messageId: { type: 'string', description: 'The ID of the Gmail message (for read_email, read_email_attachment).' },
         attachmentId: { type: 'string', description: 'The ID of the Gmail attachment (for read_email_attachment).' },
         addMeetLink: { type: 'boolean', description: 'Whether to attach a Google Meet link (for create_event).' },
         fileId: { type: 'string', description: 'The ID of the file in Google Drive or Classroom.' },
@@ -5647,15 +5647,6 @@ export const handleToolCall = async (name, args, context = {}) => {
           const objectKey = await uploadPrivateBufferToR2(buffer, `ai-temp-cache/attachment-${Date.now()}-${args.attachmentId}`, 'application/octet-stream');
           const url = await getPrivateDownloadUrl(objectKey);
           data = { message: "Attachment downloaded and staged in R2 temp cache.", url, sizeBytes: buffer.length };
-        } else if (operation === 'mark_email_read') {
-          if (!args.messageId) throw new Error("messageId is required for mark_email_read");
-          const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
-          await gmail.users.messages.modify({
-            userId: 'me',
-            id: args.messageId,
-            requestBody: { removeLabelIds: ['UNREAD'] }
-          });
-          data = { message: "Email marked as read." };
         } else if (operation === 'send_email') {
           if (!args.to || !args.subject || !args.body) throw new Error("to, subject, and body are required for send_email");
           const gmail = google.gmail({ version: 'v1', auth: oauth2Client });

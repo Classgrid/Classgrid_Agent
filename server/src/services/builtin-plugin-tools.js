@@ -7,7 +7,7 @@ const MS_MEETINGS = ["list_meetings", "create_meeting"];
 // Plugin id (as in the client's INTEGRATIONS_LIST) → its connector tool, and which operations belong to it when one
 // connector serves several plugins. tools: plugins made of standalone tools instead of one connector.
 const PLUGINS = {
-    gmail: { tool: "google_workspace_connector", ops: ["list_emails", "read_email", "read_email_attachment", "list_sent_emails", "mark_email_read", "send_email"] },
+    gmail: { tool: "google_workspace_connector", ops: ["list_emails", "read_email", "read_email_attachment", "list_sent_emails", "send_email"] },
     gcal: { tool: "google_workspace_connector", ops: ["list_events", "create_event"] },
     gdrive: { tool: "google_workspace_connector", ops: ["list_drive_files", "read_drive_file", "upload_drive_file", "create_folder"] },
     gforms: { tool: "google_workspace_connector", ops: ["get_form", "list_form_responses", "create_form"] },
