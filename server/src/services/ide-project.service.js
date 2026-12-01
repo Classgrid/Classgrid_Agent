@@ -1039,12 +1039,17 @@ async function projectRulesFile(ssh, project) {
 const PROJECT_MODE_RULES = `PROJECT MODE RULES (this chat is in Project Mode; they don't apply to normal Agent chats):
 - "Push" means push the code to GitHub (push_project_to_github, or git push in the terminal). Never deploy to Vercel or anywhere else for "push": deploy only when the user says deploy, publish the site, or names Vercel.
 - The user's project is the work. Create and change files only inside the project (/data is the project, and the user sees it live in their code editor). Every script, page or file you make is saved there.
-- No download links and no uploads: don't upload files to the CDN or the Library, don't make files only to be downloaded, and never offer to save something so the user can download it. To point at a file, write its path in the project (the user can click it to open it in the editor).
 - No extra notes, reports or markdown files unless the user asks for that file in the project; answer in the chat instead.
-- Downloads and handing over files are for Agent mode (the normal chat), not here.
 - After a task, if you are not sure it really works, test it in the terminal and show the user the proof.
 - When you plan a task, write the plan as a markdown file in a plan/ folder in the project (create it if needed). All plan files go only in that folder; add to them there instead of making notes anywhere else. Ask the user's choices with the questions card (multiple choice) and get their approval with the plan card before starting the work. Put the plan file's path on the plan card as "planFile" (for example "planFile": "plan/demo-plan.md"), so its View Plan opens that file. If the user answers the plan card with "I reject this plan.", don't change any file: ask what they want changed in the plan.
 - Secret keys (API keys, passwords, database links) never go in front-end code, in VITE_/NEXT_PUBLIC_ variables, or in any file pushed to GitHub. Keep them only in the hosting's environment settings (for example Vercel Environment Variables) and use them only from server code (for example a Vercel serverless function in api/); the front end calls that server code.`;
+
+// What the AI does with a file the user asks for (a PDF, a Word or Excel file...), by where the project is (owner,
+// 2026-12-01: on the website a project chat made a PDF with a Python script in the project and gave no link; it must
+// make it the online way, as Agent mode does, and the user opens it in Classgrid's own viewer). A folder project keeps
+// the desktop app's way: the file is made on the computer and its path is given.
+const CLOUD_FILES_RULE = `- A file the user asks for (a PDF, a Word, Excel or PowerPoint file, a document, a report, an invoice: something to read, keep or send, not part of the project's code): make it the online way, exactly as in Agent mode, with generate_pdf, make_office_file and the other file tools, and give the user its link. It opens in Classgrid's own viewer beside the chat and has a Download button. Never write a script (reportlab, fpdf, python-docx, openpyxl) in the project to make such a file, and never save it in the project unless the user asks for it there. A PDF or document that is already in the project opens in the same viewer when its path is clicked.`;
+const LOCAL_FILES_RULE = `- No download links and no uploads: don't upload files to the CDN or the Library, don't make files only to be downloaded, and never offer to save something so the user can download it. To point at a file, write its path in the project (the user can click it to open it).`;
 
 // A chat sent from Project Mode belongs to the project that is open there (only the owner's own projects)
 const UI_PROJECT = (sessionId) => `ide:uiProject:${sessionId}`;
@@ -1138,6 +1143,7 @@ export async function editorContextFor(sessionId, { website = false, editorConte
     if (website) return "";
     return `\n\n<project_editor>\n${[
       PROJECT_MODE_RULES,
+      LOCAL_FILES_RULE,
       `Project: ${project.name}. This project is a folder on the user's OWN computer (${project.localPath || "a local folder"}), not on Classgrid's servers. The Classgrid desktop app on that computer runs your project tools there: the file tools read and change the real files on their disk, and terminal commands run in that folder on their computer (Windows, PowerShell), so use PowerShell commands, not Linux-only ones. Paths are relative to the project folder; /data and /home/workspace/... don't exist here. push_project_to_github commits everything and pushes it to the folder's GitHub repository with the user's own GitHub login on that computer. Review/Undo snapshots and search by meaning aren't available for this project. Code you run (run_code, Python, Go, Node, anything) runs on their computer too, never somewhere else: there is no sandbox in this project, so never mention one. If a tool says the desktop app isn't open, tell the user to open the Classgrid app on that computer.`,
       ...(await localEditorLines(project, editorContext, sessionId)),
     ].join("\n")}\n</project_editor>`;
@@ -1150,6 +1156,7 @@ export async function editorContextFor(sessionId, { website = false, editorConte
     const rel = (p) => (p && p.startsWith(root + "/") ? p.slice(root.length + 1) : p);
     const lines = [
       PROJECT_MODE_RULES,
+      CLOUD_FILES_RULE,
       `Project: ${project.name}${project.repo ? ` (GitHub ${project.repo})` : " (no GitHub repo yet)"}. Its files are at ${root}/ (the same files at /data/). Paths below are relative to it.`,
     ];
     const rulesFile = await projectRulesFile(ssh, project).catch(() => null);

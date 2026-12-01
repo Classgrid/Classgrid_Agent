@@ -20,6 +20,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSepara
 import { fetchWithRescue } from "@/lib/rescue";
 import { addCodeNote, CODE_COMMENTS_SAVED_EVENT, lineLabel, removeCodeNote, updateCodeNote, useCodeNotes, type CodeNote } from "./studioCodeNotes";
 import { listLocalFiles, localFolderOf, readLocalFile } from "../utils/localProject";
+import { openFileInViewer } from "./studioFileView";
 import { Spinner } from "@/components/marketing_ui/spinner";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
@@ -39,6 +40,8 @@ export function projectPath(raw: unknown): string | null {
   return path || null;
 }
 const FILE_TOOLS = new Set(["write_project_file", "edit_project_file"]);
+// Files our own viewer shows (server: GET /projects/:id/raw); pictures keep the Files tab's own picture view
+const VIEWER_FILE = /\.(pdf|docx?|xlsx?|pptx?|mp4|webm|mov|mp3|wav|m4a|ogg)$/i;
 
 async function api(path: string) {
   const res = await fetchWithRescue(`${backendUrl}/api/ide${path}`, { credentials: "include" });
@@ -232,6 +235,19 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
 
   const openFile = async (path: string, lines?: { startLine?: number; endLine?: number }) => {
     if (!projectId) return;
+    // A PDF, Word, Excel, PowerPoint, video or sound file of a cloud project opens in our own viewer in its own tab
+    // (Download there), not as raw text in the code editor (owner, 2026-12-01)
+    if (VIEWER_FILE.test(path) && !(localFolder.current || localFolderOf(projectId))) {
+      try {
+        const res = await fetchWithRescue(`${backendUrl}/api/ide/projects/${projectId}/raw?path=${encodeURIComponent(path)}`, { credentials: "include" });
+        if (res.ok) {
+          const blob = await res.blob();
+          const name = path.split("/").pop() || path;
+          openFileInViewer({ name, src: new File([blob], name, { type: blob.type }), mimeType: blob.type });
+          return;
+        }
+      } catch { /* the code editor shows it below, as before */ }
+    }
     activePath.current = path;
     setFilesOnly(false);
     setOpenPaths((list) => (list.includes(path) ? list : [...list, path]));

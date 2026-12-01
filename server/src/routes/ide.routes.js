@@ -812,6 +812,61 @@ router.get("/projects/:id/file", isAuthenticated, async (req, res) => {
   }
 });
 
+// A document, picture, video or sound file of the project as it is (not as text), for Classgrid's own viewer in Studio's
+// right pane: PDF, Word, Excel, PowerPoint, pictures, video and audio open there with a Download button instead of the
+// code editor (owner, 2026-12-01: a PDF the AI made opened as raw code). The project's owner only; 30 MB at most.
+const MAX_VIEW_BYTES = 30 * 1024 * 1024;
+const VIEW_TYPES = {
+  pdf: "application/pdf",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel", xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ppt: "application/vnd.ms-powerpoint", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  mp4: "video/mp4", webm: "video/webm", mov: "video/quicktime", mp3: "audio/mpeg", wav: "audio/wav", m4a: "audio/mp4", ogg: "audio/ogg",
+  ...IMAGE_TYPES,
+};
+router.get("/projects/:id/raw", isAuthenticated, async (req, res) => {
+  const project = await ownProject(req, res);
+  if (!project) return;
+  if (project.location === "local") return res.status(400).json({ error: "This project is a folder on a computer" });
+  const path = safeFilePath(req.query.path);
+  if (!path) return res.status(400).json({ error: "Pick a file" });
+  const type = VIEW_TYPES[(path.split(".").pop() || "").toLowerCase()];
+  if (!type) return res.status(415).json({ error: "This file opens in the code editor" });
+  try {
+    let buf = null;
+    const ssh = await sandboxSsh().catch((e) => { console.error("[IDE] Sandbox not reached for a file view:", e.message); return null; });
+    if (ssh) try {
+      const full = shellQuote(`${projectDir(project)}/${path}`);
+      const { stdout, code } = await ssh.execCommand(`[ -f ${full} ] && head -c ${MAX_VIEW_BYTES + 1} ${full} | base64 -w0`);
+      if (!code) buf = Buffer.from(stdout, "base64");
+    } finally {
+      ssh.dispose();
+    }
+    if (!buf) {
+      if (!project.repo) return res.status(404).json({ error: "File not found" });
+      const g = await projectGithub(project, req.user._id);
+      if (!g) return res.status(409).json({ error: "github_not_connected" });
+      if (g.error) return res.status(502).json({ error: g.error });
+      const fileRes = await g.gh(`/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(g.branch)}`, "application/vnd.github.raw");
+      if (!fileRes.ok) return res.status(fileRes.status === 404 ? 404 : 502).json({ error: fileRes.status === 404 ? "File not found" : `GitHub said ${fileRes.status}` });
+      buf = Buffer.from(await fileRes.arrayBuffer());
+    }
+    if (buf.length > MAX_VIEW_BYTES) return res.status(413).json({ error: "This file is too big to show here (30 MB at most)" });
+    const name = path.split("/").pop() || "file";
+    res.set({
+      "Content-Type": type,
+      "Content-Length": String(buf.length),
+      "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(name)}`,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+    });
+    res.end(buf);
+  } catch (e) {
+    console.error("[IDE] File view read failed:", e.message);
+    res.status(500).json({ error: "Could not open the file" });
+  }
+});
+
 // Comments the user makes on code lines in Studio's Files tab are also kept in the project itself, in one record file
 // per repo (made on the first comment, new entries added at the bottom), so the record goes to GitHub with the code.
 const CODE_COMMENTS_FILE = ".classgrid/code-comments.md";
