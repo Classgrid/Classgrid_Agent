@@ -142,8 +142,8 @@ router.get("/connect", isAuthenticated, (req, res) => {
     }
 
     if (service === 'youtube') {
-        scopes.push('https://www.googleapis.com/auth/youtube.readonly'); // Read-only access
-        scopes.push('https://www.googleapis.com/auth/youtube.upload'); // Upload videos
+        // Read only: search videos, channel stats, comments. Classgrid never uploads (owner, 2026-12-01).
+        scopes.push('https://www.googleapis.com/auth/youtube.readonly');
     }
 
     const returnTo = req.query.returnTo || req.headers.referer || req.headers.origin || process.env.FRONTEND_URL;
