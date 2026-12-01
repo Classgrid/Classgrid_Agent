@@ -244,6 +244,10 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
           const blob = await res.blob();
           const name = path.split("/").pop() || path;
           openFileInViewer({ name, src: new File([blob], name, { type: blob.type }), mimeType: blob.type });
+          // (a code tab this file had from before closes: it only showed the file's raw text)
+          fileCache.current.delete(path);
+          setOpenPaths((list) => list.filter((x) => x !== path));
+          if (activePath.current === path) { activePath.current = null; setFile(null); }
           return;
         }
       } catch { /* the code editor shows it below, as before */ }
@@ -265,6 +269,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
     }
   };
   const showTab = (path: string) => {
+    if (VIEWER_FILE.test(path)) { openFile(path); return; } // (our viewer; a folder project's file keeps the editor there)
     const cached = fileCache.current.get(path);
     if (cached) { activePath.current = path; setFile(cached); } else openFile(path);
   };
