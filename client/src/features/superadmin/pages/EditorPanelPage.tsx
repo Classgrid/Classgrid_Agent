@@ -1,7 +1,8 @@
 // Classgrid Code's right side (classgrid-editor/extension): only the Agent panel, the same one as Project Mode's right
 // side, filling the editor's panel. The login comes from the Classgrid app (Project Mode opens the editor signed in),
 // so there's no login form here.
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Button } from "@/components/marketing_ui/button";
 import { useNavigate, useParams } from "react-router-dom";
 import { AskAiPanel } from "@/components/ai";
 import { apiClient } from "@/lib/apiClient";
@@ -35,14 +36,27 @@ export const editorSignedIn = () => {
 // The editor's folder is the Agent's project, like the open project in Project Mode: its folder project (the same
 // one the Classgrid app opened, or a new one) is saved as the open project before the page shows. The Agent panel and
 // the chats sidebar both do this, so both list and use the same project.
+// The call is automatic (auto: true): a folder whose project the user deleted is not made a project again by itself
+// (owner, 2026-12-01: a deleted project kept coming back); `dismissed` is then true and the panel offers to make it
+// one again on purpose (`reopen`, the same call without auto).
 export function useEditorProject(signedIn: boolean) {
   const folder = editorDesktop()?.editorFolder || null;
   const [ready, setReady] = useState(!folder);
+  const [dismissed, setDismissed] = useState(false);
+  const [asked, setAsked] = useState(0); // bumped by reopen: the call again, on purpose
   useEffect(() => {
     if (!folder || !signedIn) return;
     let gone = false;
-    apiClient.post("/api/ide/projects/local", { localPath: folder })
+    apiClient.post("/api/ide/projects/local", { localPath: folder, ...(asked ? {} : { auto: true }) })
       .then(({ data }) => {
+        if (gone) return;
+        if (data?.dismissed) {
+          // (the deleted project's id must not stay as the open project)
+          try { localStorage.removeItem("cg_project_open"); sessionStorage.removeItem("cg_project_open"); } catch { /* storage blocked */ }
+          setDismissed(true);
+          return;
+        }
+        setDismissed(false);
         const p = data?.project;
         if (!p?.id) return;
         try {
@@ -55,8 +69,23 @@ export function useEditorProject(signedIn: boolean) {
       .catch(() => { /* the page still opens */ })
       .finally(() => { if (!gone) setReady(true); });
     return () => { gone = true; };
-  }, [folder, signedIn]);
-  return ready;
+  }, [folder, signedIn, asked]);
+  const reopen = useCallback(() => setAsked((n) => n + 1), []);
+  return { ready, dismissed, folder, reopen };
+}
+
+/** Classgrid Code's folder had its project deleted: the Agent is not on it until the user makes it a project again */
+function DeletedFolderNotice({ folder, onReopen }: { folder: string | null; onReopen: () => void }) {
+  const name = String(folder || "").split(/[\\/]/).filter(Boolean).pop() || "This folder";
+  return (
+    <div className="h-[100dvh] flex items-center justify-center bg-background p-6 text-center">
+      <div className="max-w-[280px] space-y-3">
+        <p className="text-[15px] font-medium text-foreground">{name} isn't a project now</p>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">You deleted its project, so the Agent isn't working on this folder. It won't come back by itself.</p>
+        <Button size="sm" onClick={onReopen}>Use this folder as a project</Button>
+      </div>
+    </div>
+  );
 }
 
 export function EditorPanelPage() {
@@ -70,7 +99,7 @@ export function EditorPanelPage() {
   }, []);
 
   const signedIn = editorSignedIn();
-  const ready = useEditorProject(signedIn);
+  const { ready, dismissed, folder: editorFolder, reopen } = useEditorProject(signedIn);
 
   // A chat picked in the chats sidebar on the left edge opens here, and the chat shown here is marked there
   const navigate = useNavigate();
@@ -127,6 +156,7 @@ export function EditorPanelPage() {
     );
   }
   if (!ready) return <div className="cg-editor-panel h-[100dvh] bg-background" />;
+  if (dismissed) return <DeletedFolderNotice folder={editorFolder} onReopen={reopen} />;
   // The editor's folder project, saved by useEditorProject before the page shows (the review window needs its id for
   // an answer the editor kept no copies of, which is on the server)
   const projectId = (() => { try { return sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open"); } catch { return null; } })();

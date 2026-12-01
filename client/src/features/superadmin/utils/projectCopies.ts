@@ -46,6 +46,17 @@ export function saveProjectList(list: PlaceProject[]) {
   try { localStorage.setItem(LIST_KEY, JSON.stringify(list.map(listEntry))); } catch { /* storage blocked */ }
 }
 
+// A deleted project leaves the saved list too (owner, 2026-12-01: "I deleted it 5 times, it comes back"): the Projects
+// page shows the saved list at once and the server's list only a moment later, so a deleted project left in it showed
+// again on every visit until the server's list arrived (and stayed when that list could not load)
+export function forgetProject(id: string) {
+  try {
+    const list = JSON.parse(localStorage.getItem(LIST_KEY) || "[]") as PlaceProject[];
+    localStorage.setItem(LIST_KEY, JSON.stringify(list.filter((p) => p.id !== id)));
+  } catch { /* storage blocked */ }
+  window.dispatchEvent(new Event("studio:projects-changed"));
+}
+
 // The saved project list (read for the Files tab and the open project) gets the project's new place at once: where it
 // is, its repo and its Mastero state (a project not in the list yet is added, so savedProject finds it)
 export function remember(project: PlaceProject) {

@@ -32,6 +32,7 @@ import { NodeSSH } from "node-ssh";
 import { isAuthenticated, requireRole } from "../middleware/auth.middleware.js";
 import User from "../models/User.js";
 import IdeProject from "../models/IdeProject.js";
+import IdeDismissedFolder, { folderKey } from "../models/IdeDismissedFolder.js";
 import ChatGroup from "../models/ChatGroup.js";
 import { githubUser } from "../services/github-token.service.js";
 import { pushProject, openClassgridPrBranch, revealInEditor, checkpointChanges, rejectCheckpoint, undoToCheckpoint, backupAndRemoveProjectCode, touchStudio, pcChatIds, STUDIO_USERS, STUDIO_SEEN, STUDIO_IDLE_MS } from "../services/ide-project.service.js";
@@ -411,6 +412,14 @@ router.post("/projects/local", isAuthenticated, async (req, res) => {
   const samePath = new RegExp(`^${escapeRegex(localPath.replace(/[\\/]+$/, ""))}[\\\\/]*$`, "i");
   const existing = await IdeProject.findOne({ owner: req.user._id, location: "local", localPath: samePath });
   if (existing) return res.json({ project: projectJson(existing, req) });
+  // A folder whose project the user deleted: the automatic call (Classgrid Code's panel, auto: true) does not make it
+  // again; opening the folder as a project on purpose (no auto) does, and takes it off the deleted list
+  const key = folderKey(localPath);
+  if (req.body?.auto === true) {
+    if (await IdeDismissedFolder.exists({ owner: req.user._id, pathKey: key })) return res.json({ project: null, dismissed: true });
+  } else {
+    await IdeDismissedFolder.deleteOne({ owner: req.user._id, pathKey: key }).catch(() => {});
+  }
   // A folder that is a cloud project's copy on a computer (after Mastero, or "Also use in the cloud", the folder became
   // that project's copy): it opens that project, never a second folder project "name (2)". This computer's copy first
   // when the app says which computer it is; then it is set to open here ("On this computer").
@@ -564,6 +573,14 @@ router.delete("/projects/:id", isAuthenticated, async (req, res) => {
   } finally {
     ssh?.dispose();
   }
+  // Its folders on the user's computers (a folder project's folder, a cloud project's copies) are remembered as
+  // deleted, so Classgrid Code's panel does not make the project again by itself (IdeDismissedFolder)
+  const folders = [project.location === "local" ? project.localPath : null, ...(project.localCopies || []).map((c) => c.path)].filter(Boolean);
+  await Promise.all(folders.map((path) => IdeDismissedFolder.updateOne(
+    { owner: req.user._id, pathKey: folderKey(path) },
+    { $set: { path } },
+    { upsert: true },
+  ).catch((e) => console.error("[IDE] Could not remember the deleted folder:", e.message))));
   await project.deleteOne();
   res.json({ ok: true });
 });

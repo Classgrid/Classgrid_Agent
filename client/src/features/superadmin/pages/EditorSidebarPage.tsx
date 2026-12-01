@@ -78,7 +78,7 @@ export function EditorSidebarPage() {
   };
 
   const signedIn = editorSignedIn();
-  const ready = useEditorProject(signedIn);
+  const { ready } = useEditorProject(signedIn);
   const { data: currentUser } = useCurrentUser();
 
   // A chat picked here (or New Chat) opens in the Agent panel; the chat the Agent panel shows is marked here

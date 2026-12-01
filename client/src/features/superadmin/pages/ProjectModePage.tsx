@@ -38,7 +38,7 @@ import { DesktopStartPanel, makeLocalProject, type CloudProject, type LocalWorks
 import { DesktopMenuBar, editorMenus } from "@/components/layout/DesktopMenuBar";
 import { openLocalFolder } from "../components/StudioProjectPicker";
 import { ProjectPlaceSwitch } from "../components/ProjectPlaceSwitch";
-import { PROJECT_PLACE_EVENT, getCopyOnThisComputer, linkFolderRepo, listenProjectSaved, onDesktop, saveProjectList, saveThisComputerCopy, thisComputerCopy, thisDeviceId, type LocalCopy } from "../utils/projectCopies";
+import { PROJECT_PLACE_EVENT, forgetProject, getCopyOnThisComputer, linkFolderRepo, listenProjectSaved, onDesktop, saveProjectList, saveThisComputerCopy, thisComputerCopy, thisDeviceId, type LocalCopy } from "../utils/projectCopies";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
 const OPEN_PROJECT_KEY = "cg_project_open"; // which project this browser had open (per-viewer convenience)
@@ -588,6 +588,7 @@ export function ProjectModePage() {
     setDeleting(null);
     if (!res.ok) return toast.error("Could not delete the project");
     setProjects((list) => (list || []).filter((p) => p.id !== project.id));
+    forgetProject(project.id); // (out of the saved list too, or it shows again on the next visit)
     if (openId === project.id) { rememberOpen(null); setFolder(null); }
     toast.success(`"${project.name}" deleted`);
   };

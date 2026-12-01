@@ -9,7 +9,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { DangerConfirmDialog } from "@/components/marketing_ui/danger-confirm-dialog";
 import { fetchWithRescue } from "@/lib/rescue";
 import { ProjectPlaceSwitch } from "./ProjectPlaceSwitch";
-import { getCopyOnThisComputer, saveProjectList, thisComputerCopy, type LocalCopy } from "../utils/projectCopies";
+import { forgetProject, getCopyOnThisComputer, saveProjectList, thisComputerCopy, type LocalCopy } from "../utils/projectCopies";
 import { Spinner } from "@/components/marketing_ui/spinner";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
@@ -250,7 +250,8 @@ export function StudioProjectPicker() {
     if (picked === p.id) pick(null);
     toast.success(`Deleted ${p.name}`);
     const { res, data } = await api(`/projects/${p.id}`, { method: "DELETE" });
-    if (!res.ok) { setProjects(before); toast.error(data.error || "Could not delete the project"); }
+    if (!res.ok) { setProjects(before); toast.error(data.error || "Could not delete the project"); return; }
+    forgetProject(p.id); // (out of the saved list too, or it shows again on the next visit)
   };
   const replaceProject = (p: Project) => {
     setProjects((list) => (list || []).map((x) => (x.id === p.id ? p : x)));
