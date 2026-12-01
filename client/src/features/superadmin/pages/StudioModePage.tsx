@@ -768,7 +768,8 @@ export function StudioModePage() {
           onOpenChange={() => {}}
           variant="full-page"
           pageContext={{ path: "/c/studio", title: "Studio" }}
-          inputHeader={<StudioProjectPicker />}
+          // (the project tab on top of the message box: the desktop app only, never on the website; owner, 2026-12-01)
+          inputHeader={(window as { classgridDesktop?: { isDesktop?: boolean } }).classgridDesktop?.isDesktop ? <StudioProjectPicker /> : undefined}
           studioMenu={!paneOpen}
         />
       </div>
