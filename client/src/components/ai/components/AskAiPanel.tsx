@@ -7126,7 +7126,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 )}
                 <div className={cn(
                   variant === "overlay" ? "w-full" : "sm:w-[80%]",
-                  "group relative w-full mx-auto shadow-sm rounded-2xl border border-border !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
+                  // (a clear edge like Antigravity and Grok, a little darker while typing, no heavy outline; owner, 2026-12-01)
+                  "group relative w-full mx-auto shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12)] dark:shadow-[0_4px_24px_-8px_rgba(0,0,0,0.6)] rounded-2xl border border-black/[0.13] dark:border-white/[0.15] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/[0.24] dark:focus-within:border-white/[0.26] transition-all duration-300",
                   isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]"
                 )}>
                   {/* Hidden file input */}
@@ -7968,13 +7969,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                             it (the box's rounded top corners show against the tab, like the code editor's chat). Not in
                             Incognito: like Agent mode's, an Incognito chat belongs to no project */}
                         {inputHeader && !isIncognito && !endedView && (
-                          <div className="relative z-0 -mb-[18px] flex items-center rounded-t-[16px] border border-b-0 border-border bg-black/[0.045] dark:bg-white/[0.06] px-3.5 pt-2 pb-[26px] text-[13.5px]">
+                          <div className="relative z-0 -mb-[18px] flex items-center rounded-t-[16px] border border-b-0 border-black/[0.13] dark:border-white/[0.15] bg-black/[0.045] dark:bg-white/[0.06] px-3.5 pt-2 pb-[26px] text-[13.5px]">
                             {inputHeader}
                           </div>
                         )}
                         <form onSubmit={handleSubmit} className={cn("@container space-y-2", endedView && "hidden")}>
                           <div className={cn(
-                            "group relative w-full shadow-sm rounded-2xl border border-border !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
+                            "group relative w-full shadow-[0_4px_20px_-6px_rgba(0,0,0,0.12)] dark:shadow-[0_4px_24px_-8px_rgba(0,0,0,0.6)] rounded-2xl border border-black/[0.13] dark:border-white/[0.15] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/[0.24] dark:focus-within:border-white/[0.26] transition-all duration-300",
                             isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]"
                           )}>
                             <input
