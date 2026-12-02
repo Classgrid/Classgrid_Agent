@@ -39,6 +39,7 @@ import { pushProject, openClassgridPrBranch, revealInEditor, checkpointChanges, 
 import { repoAppToken } from "../services/github-app.service.js";
 import { callLocal, runnerOnline } from "../services/local-runner.service.js";
 import { isWebsite } from "../utils/client-app.js";
+import { makeCloneProgress } from "../utils/clone-progress.js";
 import { cloudProjectRoom, confirmCloudProject, cloudProjectRefusal } from "../services/plan-limits.service.js";
 import mongoose from "mongoose";
 import connectDB from "../../config/db.js";
@@ -585,11 +586,31 @@ router.delete("/projects/:id", isAuthenticated, async (req, res) => {
   res.json({ ok: true });
 });
 
+// How far an "open" has come, for the app that asked for it with progress: true (the phone app shows the download to
+// the cloud computer as steps with a number; owner, 2026-12-02). Kept 10 minutes per project:
+//   { phase: "start" | "download" | "ready" | "failed", percent, at }
+// "download" is said only while a repo is really being downloaded, and its percent is read from git's own progress
+// lines (utils/clone-progress.js). An open without progress: true writes nothing and runs exactly as before.
+const OPEN_PROGRESS_KEY = (id) => `ide:openProgress:${id}`;
+const tellOpenProgress = (id, state) => redis.set(OPEN_PROGRESS_KEY(id), JSON.stringify({ ...state, at: Date.now() }), "EX", 600).catch(() => {});
+
+router.get("/projects/:id/open/progress", isAuthenticated, async (req, res) => {
+  const project = await ownProject(req, res);
+  if (!project) return;
+  const kept = await redis.get(OPEN_PROGRESS_KEY(project._id)).catch(() => null);
+  let state = null;
+  try { state = kept ? JSON.parse(kept) : null; } catch {}
+  res.json(state && typeof state === "object" ? { phase: state.phase || null, percent: Number(state.percent) || 0, at: state.at || null } : { phase: null, percent: 0, at: null });
+});
+
 // Open = download the repo fresh. Unsaved (not pushed) changes from last time are kept unless the user chose to replace them.
 // Resume (page refresh) = keep the code that is already there and only make sure the editor box is running.
 router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
   const project = await ownProject(req, res);
   if (!project) return;
+  // (the app follows this open with GET .../open/progress)
+  const tell = req.body?.progress === true && project.location !== "local" ? (state) => tellOpenProgress(project._id, state) : () => {};
+  await tell({ phase: "start", percent: 0 });
   // A folder on the user's computer has nothing to download here: the desktop app works on it directly
   if (project.location === "local") return res.json({ ok: true, local: true, localPath: project.localPath });
   // The desktop app on a computer that has this project's folder: it opens there, as it is (nothing from GitHub)
@@ -617,16 +638,36 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
       // Download through the Classgrid app when it is installed on the repo, else with the user's key as before
       const key = (await repoAppToken(project.repo).catch(() => null)) || user.github_access_token;
       const auth = Buffer.from(`x-access-token:${key}`).toString("base64");
+      // With progress: true git prints how far it is, and each new number is kept for the app (at most 3 a second)
+      const wantProgress = req.body?.progress === true;
+      const progress = makeCloneProgress(1);
+      let toldPercent = 0;
+      let toldAt = 0;
+      if (wantProgress) await tell({ phase: "download", percent: 1 });
       const clone = await ssh.execCommand(
         `rm -rf ${dir} && mkdir -p ${dir}/.. && ` +
         `GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}" ` +
-        `git clone --depth 1 --quiet https://github.com/${project.repo}.git ${dir} 2>&1 | tail -3`
+        (wantProgress
+          ? `git clone --depth 1 --progress https://github.com/${project.repo}.git ${dir} 2>&1`
+          : `git clone --depth 1 --quiet https://github.com/${project.repo}.git ${dir} 2>&1 | tail -3`),
+        wantProgress ? {
+          onStdout: (chunk) => {
+            const percent = progress.add(chunk.toString("utf8"));
+            if (percent > toldPercent && Date.now() - toldAt >= 300) {
+              toldPercent = percent;
+              toldAt = Date.now();
+              tell({ phase: "download", percent });
+            }
+          },
+        } : undefined
       );
       const { stdout: ok } = await ssh.execCommand(`[ -d ${dir}/.git ] && echo yes`);
       if (ok.trim() !== "yes") {
-        console.error("[IDE] Clone failed:", (clone.stdout || clone.stderr).replace(auth, "***"));
+        console.error("[IDE] Clone failed:", String(clone.stdout || clone.stderr).slice(-600).replace(auth, "***"));
+        await tell({ phase: "failed", percent: toldPercent });
         return res.status(502).json({ error: "Could not download this repo" });
       }
+      if (wantProgress) await tell({ phase: "download", percent: 99 });
       // One open PR per project: while a Classgrid pull request is open, work starts from its branch, so the
       // AI sees the changes that are not merged yet and its new commits go to that same pull request
       const base = (await ssh.execCommand(`git -C ${dir} rev-parse --abbrev-ref HEAD`)).stdout.trim();
@@ -684,8 +725,10 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
     project.lastBackup = undefined;
     project.lastOpenedAt = new Date();
     await project.save();
+    await tell({ phase: "ready", percent: 100 });
     res.json({ project: projectJson(project, req), folder: `/home/workspace/projects/${project._id}`, installing, backup });
   } catch (e) {
+    await tell({ phase: "failed", percent: 0 });
     console.error("[IDE] Open project failed:", e.message);
     res.status(e.status || 500).json({ error: e.status ? e.message : "Could not open this project" });
   } finally {

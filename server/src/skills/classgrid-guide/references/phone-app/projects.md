@@ -1,8 +1,8 @@
 # Projects (phone app)
 
 A project groups chats around one piece of work, usually linked to a GitHub repo. On the phone you can make a
-project (name and logo), open it, read its files, chat about it, rename it, change its logo and delete it. Projects
-need GitHub connected.
+project (name, logo and GitHub repo), open it, read its files, link or change its repo, chat about it, have the AI
+change its code and push it to GitHub, rename it, change its logo and delete it. Projects need GitHub connected.
 
 ## How to see your projects
 1. Open the side menu (tap ☰ at the top left).
@@ -21,7 +21,19 @@ need GitHub connected.
    back and tap **New project** again.
 4. In the **New project** sheet, type the **Project name**.
 5. Optional: tap **Add a logo**, pick a picture, move and zoom it in the frame and save it.
-6. Tap **Create project**. The new project goes to the top of the list and opens.
+6. Optional: tap **Link a GitHub repo** under the name. A list of your repos opens: search with **Search your repos**
+   at the bottom and tap a repo, or tap **Start without a repo** (you can link one later).
+7. Tap **Create project**. The new project goes to the top of the list and opens.
+
+## How to link or change a project's GitHub repo
+1. Open the project (side menu, **Projects**, tap the project).
+2. Tap the **Project** tab. In the **GitHub** group tap **Link a repo** (a project with no repo) or **Change repo**.
+   A project with no repo also has **Link a repo** on its **Files** tab.
+3. Search with **Search your repos** at the bottom and tap the repo. A note says **Linked** and the repo's name, and
+   the tabs load the repo.
+- A repo can be linked to one project only. If another project of yours has it, the list says which one.
+- A Mastero project keeps its repo: it has no **Change repo**.
+- If the list says GitHub is not connected, tap **Open Connectors** and connect GitHub first.
 
 ## How to open a project
 1. Open the side menu (tap ☰), then tap **Projects**.
@@ -41,6 +53,17 @@ need GitHub connected.
 4. Long-press a project chat for **Pin** or **Unpin**, **Share**, **Rename** and **Delete**.
 - Inside a project chat, the top bar shows the project and the chat name. Tap the project name to go back to the
   project. Tap the chat name to switch to another chat of the same project.
+- The AI works on a copy of the project's code on Classgrid cloud. When that copy has to be downloaded first, a card
+  above the answer shows it in steps (**Connect to Classgrid cloud**, **Get the project's code**, **Ready for the
+  AI**) with a number up to 100, and ends with **Project ready on Classgrid cloud**. Then the answer starts.
+
+## How to have the AI change the code and push it
+1. Open the project and ask in its chat, for example "add a file test.md and push it to GitHub".
+2. The AI reads and changes the files in the project's copy on Classgrid cloud. Each file it writes or edits shows as
+   a step in the answer.
+3. When you ask it to push, the changes go to the project's GitHub repo. The AI says what it pushed and to which
+   branch. The **Project** tab shows the branch, its open pull request and the history.
+- The project needs a linked GitHub repo for a push.
 
 ## How to move a chat into a project
 1. Open the side menu (tap ☰). Long-press the chat in the list (or on **View all**).
@@ -58,12 +81,13 @@ need GitHub connected.
 - Deleting a project deletes it in Classgrid only. Its code stays on GitHub.
 - A moved chat leaves your normal chat list and is on the project's **Chats** tab from then on.
 - Only your own chats can be moved. A chat already in another project cannot be moved.
-- On the phone the AI reads the project but does not change its code.
+- On the phone the AI reads the project's code, changes it and pushes it to GitHub, all on Classgrid cloud. Nothing
+  runs on the phone itself.
 - A project that is a folder on a computer shows no files on the phone.
 
 ## Not on the phone
 - Project instructions and project settings: there is no screen for them in the phone app. Use chat.classgrid.in or
   the desktop app.
-- Building or changing the project's code, linking a GitHub repo, Mastero and pushing changes: use chat.classgrid.in
-  or the desktop app.
+- The code editor, the live browser, Mastero and Review (looking at an answer's changes file by file and undoing
+  them): use chat.classgrid.in or the desktop app.
 - Moving a chat out of a project: there is no option for it on the phone.
