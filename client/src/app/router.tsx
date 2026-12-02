@@ -71,7 +71,7 @@
  */
 import { useEffect } from "react";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-import { IN_APP_MOVES, setAppNavigate, appNavigate, inAppPathOf } from "@/lib/appNavigate";
+import { IN_APP_MOVES, setAppNavigate, linkMove, followLink } from "@/lib/appNavigate";
 
 function NavigateWithQuery({ to, replace }: { to: string, replace?: boolean }) {
   const { search } = useLocation();
@@ -215,9 +215,11 @@ import { catchPendingSendLink } from "@/lib/pendingSend";
 
 
 
-// The desktop app: a page of the app opens in place, never by loading the app again (lib/appNavigate.ts). The
-// router's own move is handed to appNavigate, and a click on a plain link to one of the app's own pages (a link in an
-// AI answer, for one) goes through it too.
+// The desktop app: a click on a link never loads the app again and never takes this window somewhere else
+// (lib/appNavigate.ts has the whole table). The router's own move is handed to appNavigate, and every click on a link
+// is decided here: a page of the app opens in place, a file on the app's address and a plain link to another website
+// open outside this window. (Until 2026-12-02 only links to the app's own pages were caught; the owner: "fix all types
+// of link".)
 function useInAppMoves() {
   const navigate = useNavigate();
   useEffect(() => {
@@ -229,7 +231,7 @@ function useInAppMoves() {
       if (!anchor) return;
       let url: URL;
       try { url = new URL(anchor.href, window.location.href); } catch { return; }
-      const to = inAppPathOf({
+      const move = linkMove({
         href: anchor.getAttribute("href") || "",
         url,
         origin: window.location.origin,
@@ -237,9 +239,10 @@ function useInAppMoves() {
         download: anchor.hasAttribute("download"),
         editable: anchor.isContentEditable,
       });
-      if (!to) return;
+      // (stopped first: whatever followLink does, the browser must not load the link in this window)
+      if (!move) return;
       e.preventDefault();
-      appNavigate(to);
+      followLink(move);
     };
     document.addEventListener("click", onClick);
     return () => {

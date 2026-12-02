@@ -38,6 +38,7 @@ import "highlight.js/styles/github-dark.css";
 import { ExpandedInputModal } from './ExpandedInputModal';
 import { AiHubModal } from "./AiHubModal";
 import { goToSettings } from "@/lib/settingsPath";
+import { appNavigate } from "@/lib/appNavigate";
 import { PlanPill } from "./planInfo";
 
 import { SlashCommandMenu, slashCommandsFor, leadingSlashCommand, type SlashCommand } from "./SlashCommandMenu";
@@ -3708,7 +3709,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           const agentAt = parts.indexOf("agent");
           if (chatProject && agentAt !== -1) {
             try { localStorage.setItem("cg_project_open", chatProject); sessionStorage.setItem("cg_project_open", chatProject); } catch { /* storage blocked */ }
-            window.location.assign(`${window.location.pathname.startsWith("/superadmin") ? "/superadmin/studio/project" : "/c/studio/project"}/${id}`);
+            // (desktop app: the page changes in place, lib/appNavigate.ts; a page load there starts the app again,
+            // welcome screen and all. The website loads the page, as before.)
+            appNavigate(`${window.location.pathname.startsWith("/superadmin") ? "/superadmin/studio/project" : "/c/studio/project"}/${id}`);
             return;
           }
           // Studio: opening a chat opens its project too (or no project, for a chat sent without one). Not on Studio's
