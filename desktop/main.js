@@ -24,7 +24,7 @@ if (process.argv.includes("--smoke-test")) app.exit(0);
 const PORT = Number(process.env.CG_PORT) || 47821; // CG_PORT: a second copy while testing
 const APP_URL = `http://localhost:${PORT}`;
 const APP_DIR = path.join(__dirname, "app");
-const OUR_HOSTS = new Set(["localhost", "api.classgrid.in"]);
+const OUR_HOSTS = new Set(["api.classgrid.in"]); // (the app's own localhost address is told apart by its port: isOurs)
 
 const MIME = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css",
@@ -118,7 +118,20 @@ function rememberPlace(url) {
     fs.writeFileSync(lastPlaceFile(), JSON.stringify({ path: where, at: Date.now() }));
   } catch { /* not a page of ours */ }
 }
-const isOurs = (url) => { try { return OUR_HOSTS.has(new URL(url).hostname); } catch { return false; } };
+// A page of the app itself: the app's own address (localhost on the app's own port), or api.classgrid.in (sign-in and
+// plugin pop-ups). Localhost on ANOTHER port is not the app: it is a program on the user's computer, like the dev
+// server the AI just started ("Open it here: http://localhost:3000"), and it opens in the user's own browser like any
+// other website. Until 1.0.75 every localhost address counted as ours, and one on another port was taken for the old
+// built-in editor asking for a new window (the editor was a page on a localhost port then; Classgrid Code is its own
+// program now, codeeditor.js). So a click on such a link opened a whole new Classgrid window with the welcome screen,
+// once for every click (owner's recording, 2026-12-02: "why is the same thing happening again, many times").
+const isOurs = (url) => {
+  try {
+    const u = new URL(url);
+    if (u.hostname === "localhost") return u.protocol === "http:" && Number(u.port) === PORT;
+    return OUR_HOSTS.has(u.hostname);
+  } catch { return false; }
+};
 
 // The window buttons' colours, the same as our top bar (Studio's greys)
 // (light #efefea since 2026-12-01, with the light side panels' new grey; it was #f8f8f4)
@@ -126,17 +139,6 @@ const TITLE_BAR = { dark: { color: "#181818", symbolColor: "#ffffff" }, light: {
 // ...and the welcome screen's (splash/), which every window opens with
 const SPLASH_BAR = { dark: { color: "#000000", symbolColor: "#ffffff" }, light: { color: "#ffffff", symbolColor: "#000000" } };
 
-// A page of the built-in editor (localhost, its own port): the folder it shows as a Windows path, "" for none,
-// undefined when it isn't the editor
-function editorFolder(url) {
-  let u;
-  try { u = new URL(url); } catch { return undefined; }
-  if (u.hostname !== "localhost" || !u.port || Number(u.port) === PORT) return undefined;
-  let f = u.searchParams.get("folder") || "";
-  f = f.replace(/^vscode-remote:\/\/[^/]*/, "");
-  if (/^\/[a-zA-Z]:/.test(f)) f = f.slice(1);
-  return f ? path.resolve(f.split("/").join(path.sep)) : "";
-}
 const appWindowOptions = () => ({
   minWidth: 900,
   minHeight: 600,
@@ -149,39 +151,11 @@ const appWindowOptions = () => ({
   titleBarOverlay: { ...SPLASH_BAR.dark, height: 40 },
   webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true },
 });
-// The built-in editor's "Open Folder" switches its frame to another folder: that folder opens as this window's
-// Project Mode project instead, so the AI works on the folder that is shown
-function editorLinks(w) {
-  w.webContents.on("will-frame-navigate", (details) => {
-    if (details.isMainFrame) return;
-    const next = editorFolder(details.url);
-    const now = editorFolder(details.frame?.url || "");
-    if (next === undefined || now === undefined || !next || next === now) return;
-    details.preventDefault();
-    if (!fs.existsSync(next)) return;
-    runner.allowFolder(next); // picked by the user in the editor's own folder picker
-    w.webContents.send("cg:openFolderProject", next);
-  });
-}
-// The built-in editor's "New Window": a new Classgrid window on Studio's Project page (with the folder it picked, if any),
-// never a bare editor window
-function openAppWindow(folder) {
-  if (folder && fs.existsSync(folder)) runner.allowFolder(folder);
-  else folder = "";
-  let base = "/c/studio/project"; // (Project is part of Studio since 2026-11-16)
-  try { if (new URL(win.webContents.getURL()).pathname.startsWith("/superadmin")) base = "/superadmin/studio/project"; } catch { /* no main window */ }
-  const w = new BrowserWindow({ width: 1300, height: 850, ...appWindowOptions() });
-  w.webContents.setWindowOpenHandler(({ url }) => {
-    const fromEditor = editorFolder(url);
-    if (fromEditor !== undefined) { openAppWindow(fromEditor); return { action: "deny" }; }
-    if (url === "about:blank" || isOurs(url)) return { action: "allow", overrideBrowserWindowOptions: { width: 600, height: 720, autoHideMenuBar: true } };
-    shell.openExternal(url);
-    return { action: "deny" };
-  });
-  w.webContents.on("will-navigate", (e, url) => { if (!isOurs(url)) { e.preventDefault(); shell.openExternal(url); } });
-  editorLinks(w);
-  w.loadURL(APP_URL + base + (folder ? `?openFolder=${encodeURIComponent(folder)}` : ""));
-}
+// (Here stood the handling of the old built-in editor's pages: editorFolder, editorLinks and openAppWindow. That
+// editor was a page on a localhost port inside this window, and its "New Window" and "Open Folder" were caught by
+// their localhost address. Classgrid Code is its own program now and no page of this app is on another localhost
+// port, so the only thing they still caught was the user's own localhost links: see isOurs above. Taken out
+// 2026-12-02.)
 
 // The "Classgrid Code" icon runs the app with --code: the app's window stays hidden, Classgrid Code opens signed in with
 // the app's login (one login for both), then the app closes. Not signed in yet: the app's window shows to sign in first,
@@ -211,9 +185,6 @@ function createWindow() {
   // Our pages stay in the app; other websites open in the user's own browser. Pop-ups (plugin logins) stay as
   // child windows so they can tell the app when the login is done.
   win.webContents.setWindowOpenHandler(({ url }) => {
-    // The built-in editor's "New Window": a new Classgrid window in Project Mode, not a bare editor
-    const fromEditor = editorFolder(url);
-    if (fromEditor !== undefined) { openAppWindow(fromEditor); return { action: "deny" }; }
     if (url === "about:blank" || isOurs(url)) return { action: "allow", overrideBrowserWindowOptions: { width: 600, height: 720, autoHideMenuBar: true } };
     shell.openExternal(url);
     return { action: "deny" };
@@ -231,7 +202,6 @@ function createWindow() {
     }
     if (!isOurs(url)) { e.preventDefault(); shell.openExternal(url); }
   });
-  editorLinks(win);
   // No floating reCAPTCHA badge in the app window
   win.webContents.on("dom-ready", () => { win.webContents.insertCSS(".grecaptcha-badge { visibility: hidden !important; }").catch(() => {}); });
   // Back / forward / reload keys (the app has no menu bar)
