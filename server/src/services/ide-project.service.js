@@ -37,6 +37,7 @@ import { githubAppReady, githubAppInstallUrl, repoAppToken, classgridAuthor, use
 import connectDB from "../../config/db.js";
 import redis from "../config/redis.js";
 import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
+import { makeChatOwnProject } from "../utils/chat-own-project.js";
 
 // File tools for a Project Mode project (the code the user and the AI share). Everything runs on the sandbox as
 // the normal user, inside the project folder only. Pushing adds the owner's GitHub key just for that one command,
@@ -1072,6 +1073,15 @@ export function pcChatIds(p) {
   return FOLDER_NAME.test(String(p.name || "")) ? p.chatSessionIds || [] : [];
 }
 
+// The project a chat already belongs to (its id, or null), for a desktop message that names none: such a message is
+// linked to the chat's own project, so the chat keeps working in the copy on that computer instead of dropping to the
+// cloud copy (utils/chat-own-project.js has the story, 2026-12-02). One read a minute per chat.
+export const chatOwnProjectId = makeChatOwnProject(async (userId, sessionId) => {
+  await connectDB();
+  const p = await IdeProject.findOne({ owner: userId, chatSessionIds: sessionId }).select("_id").lean();
+  return p ? String(p._id) : null;
+});
+
 export async function linkChatToProject(userId, projectId, sessionId, deviceId = null, { website = false, desktop = false } = {}) {
   await connectDB();
   const [project, wasOnScreen, wasHere] = await Promise.all([
@@ -1101,6 +1111,7 @@ export async function linkChatToProject(userId, projectId, sessionId, deviceId =
     await IdeProject.updateOne({ _id: project._id }, { $set: { pcChatSessionIds: [...new Set([...pcChatIds(full), sessionId])] } });
   }
   await IdeProject.updateOne({ _id: project._id }, { $addToSet: { chatSessionIds: sessionId } });
+  chatOwnProjectId.forget(String(userId), String(sessionId)); // (the chat is in this project now: read again next time)
 }
 
 // Classgrid AI's guide in the open project (.classgrid/classgrid_guide/): written when missing or changed, and kept out

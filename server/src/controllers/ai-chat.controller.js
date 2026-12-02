@@ -80,7 +80,7 @@ import {
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript } from "../services/ai-chat-history.service.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
-import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, forgetChatScreenProject, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
+import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, chatOwnProjectId, forgetChatScreenProject, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
 // Cloudflare Workers AI daily Neuron cap and meter (Global AI Config): every Cloudflare request goes through cfAiFetch
 import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
 import { usageParts, claudeSwitches, keepsCloudflareRounds, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
@@ -132,6 +132,7 @@ import { SHARE_PAGE_TOOLS, SHARE_PAGE_PROMPT, ARTIFACT_DOC_NAMES, runPublishPage
 import { isPublicChatAccount } from "../utils/chat-onboarding.js";
 import { isWebsite } from "../utils/client-app.js";
 import { phoneBlockedTool, PHONE_BLOCKED_TEXT } from "../utils/phone-tools.js";
+import { takesChatProject } from "../utils/chat-own-project.js";
 import { confirmedEmails, cleanEmail as cleanAccountEmail } from "../utils/account-email.js";
 import { offFeatures, sendFeatureOff, toolOffBy, isFlaggedTool, getFeatureFlagDefinition } from "../services/feature-flag.service.js";
 import { takeInlineImages, findInlineImage, withInlineImages, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
@@ -2630,6 +2631,19 @@ export const streamAskAi = async (req, res) => {
                 volatilePrompt += `\n\n<shared_chat>\nThis is a Share Grid chat: one Classgrid AI chat that ${grid.members.length} people use together (not a Grids group chat). Each user message starts with the name of the person who sent it.\nThe system turns off plugins (connected apps like Gmail, Google Drive, Notion, Slack) in Share Grid chats, so you can't use them here. If someone asks, tell them plugins work in their own private chats.\n</shared_chat>`;
                 // (who sent this message and the members' last-seen times change every message: they go with the message)
                 tailPrompt += `\n\n<shared_chat>\nThe latest message is from ${gridSender.name}.\nThe people in this chat and their profiles:\n${people}\n</shared_chat>`;
+            }
+
+            // A desktop message that names no project, in a chat that already belongs to one: the chat's own project is
+            // the one it names. Without this the message was "Studio with no project open": the chat lost its link to
+            // the computer's copy and ran in its project's cloud copy (owner, 2026-12-02: in a Mastero project the AI
+            // wrote to the cloud while he worked on his computer; utils/chat-own-project.js). Everything below (the
+            // lookup, the link, the place) then goes as if the app had sent the project itself.
+            if (takesChatProject({ clientApp: body.clientApp, fromWebsite, hidden: hideFromUser, grid: gridSender, taskOrigin: body.taskOrigin, projectId: body.projectId, sessionId, userId: req.user?._id })) {
+                const own = await chatOwnProjectId(String(req.user._id), String(sessionId));
+                if (own) {
+                    body.projectId = own;
+                    console.log(`[IDE] chat ${sessionId}: a desktop message named no project; its own project ${own} is used`);
+                }
             }
 
             // The chat's project and editor notes are looked up while the history loads, not after it (answers must
