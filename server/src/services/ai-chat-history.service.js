@@ -65,7 +65,7 @@
  */
 
 import redis from '../config/redis.js';
-import { getSessionMessages } from './ai-chat.service.js';
+import { getSessionMessages, getSessionMessageCount } from './ai-chat.service.js';
 import { senderLabels } from './ai-chat-grid.service.js';
 import { answerWithUserNotes } from '../utils/user-notes.js';
 
@@ -82,6 +82,19 @@ const DESKTOP_TOOL_NOTE_CHARS = 6000;
 // The most tool notes one answer gives back in all (a step gets an equal share, at least 300 characters)
 const TOOL_NOTES_TOTAL = 60000;
 const CACHE_TTL_SECONDS = 86400; // 24 hours
+// How many of a chat's first messages are no longer in its Redis list (the list holds the last MAX_HISTORY). A
+// message's PLACE in the chat is this number plus its position in the list, and never changes: the window the model
+// gets, and the markers of the tools a chat loaded (utils/tool-markers.js), are counted in places. Counted from the
+// list's own positions, a chat longer than MAX_HISTORY messages had its window slide by one message on every
+// message, and the model read the whole chat again every time (the prompt cache is a prefix match).
+const BASE_KEY_PREFIX   = 'ai:chat:history:base:';
+function baseKey(sessionId) {
+    return `${BASE_KEY_PREFIX}${sessionId}`;
+}
+async function listBase(sessionId) {
+    const n = Number(await redis.get(baseKey(sessionId)).catch(() => 0));
+    return Number.isInteger(n) && n > 0 ? n : 0;
+}
 
 /**
  * Adds a message's file links back to its text for the model ("Attached Files:" is the same format the
@@ -109,9 +122,12 @@ function redisKey(sessionId) {
  *
  * @param {string} sessionId
  * @param {number} depth - how many messages to return (default 25, max 500)
+ * @param {object} [options.info] - filled in for the caller: `placeOf` (a WeakMap: a returned user or assistant
+ *   message -> its place in the chat, see BASE_KEY_PREFIX), `start` (the place of the first message returned) and
+ *   `next` (the place the chat's next message gets). Left as it is when the history could not be read from Redis.
  * @returns {Promise<Array<{role: string, content: string}>>}
  */
-export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = false } = {}) {
+export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = false, info = null } = {}) {
     if (!sessionId) return [];
     const noteTurns = desktop ? DESKTOP_TOOL_NOTE_TURNS : TOOL_NOTE_TURNS;
     const noteChars = desktop ? DESKTOP_TOOL_NOTE_CHARS : TOOL_NOTE_CHARS;
@@ -134,10 +150,17 @@ export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = f
         // (a prefix match) then re-read the whole history on every answer (44k of 72k tokens re-read between two
         // answers 18 s apart, 2026-11-10). The start moves only every ANCHOR_STEP messages, so between moves the
         // history is byte-identical and comes from the cache; the window is between depth and depth+ANCHOR_STEP-1 long.
+        // (the start is counted in places, so it stays where it is while a long chat's list drops its oldest messages)
         const ANCHOR_STEP = desktop ? 16 : 8;
-        const wantedStart = Math.max(0, listLen - safeDepth);
-        const start = Math.floor(wantedStart / ANCHOR_STEP) * ANCHOR_STEP;
+        const base = await listBase(sessionId);
+        const wantedStart = base + Math.max(0, listLen - safeDepth);
+        const start = Math.max(0, Math.floor(wantedStart / ANCHOR_STEP) * ANCHOR_STEP - base);
         const raw = await redis.lrange(key, start, -1);
+        if (info) {
+            info.placeOf = new WeakMap();
+            info.start = base + start;
+            info.next = base + start + raw.length;
+        }
         // Tool notes are kept only for the last noteTurns assistant messages, from an anchored answer too (every 4
         // answers), so an older answer doesn't lose its notes on every turn and change the prefix
         const assistantPositions = raw.map((item, i) => (/"role"\s*:\s*"assistant"/.test(item) ? i : -1)).filter(i => i >= 0);
@@ -146,6 +169,7 @@ export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = f
         return raw.flatMap((item, itemIndex) => {
             try {
                 const parsed = JSON.parse(item);
+                if (info && parsed && typeof parsed === 'object') info.placeOf.set(parsed, base + start + itemIndex);
                 if (parsed && parsed.fileUrls) {
                     parsed.content = withFileLinks(parsed.content, parsed.fileUrls);
                     delete parsed.fileUrls;
@@ -226,7 +250,8 @@ export async function getHistoryCount(sessionId) {
         }
         return len;
     } catch {
-        return (await getSessionMessages(sessionId).catch(() => []))?.length || 0;
+        // (the database counts them: the whole chat is not downloaded for a number)
+        return (await getSessionMessageCount(sessionId).catch(() => 0)) || 0;
     }
 }
 
@@ -248,9 +273,13 @@ export async function appendToHistory(sessionId, role, content, fileUrls = []) {
     const item = JSON.stringify(files.length ? { role, content: content || '', fileUrls: files } : { role, content });
 
     try {
-        await redis.rpush(key, item);
-        await redis.ltrim(key, -MAX_HISTORY, -1); // Keep only the last 500
+        const len = await redis.rpush(key, item);
+        if (len > MAX_HISTORY) {
+            // Keep only the last 500, and count the ones dropped (see BASE_KEY_PREFIX)
+            await redis.multi().ltrim(key, -MAX_HISTORY, -1).incrby(baseKey(sessionId), len - MAX_HISTORY).exec();
+        }
         await redis.expire(key, CACHE_TTL_SECONDS); // Reset 24h TTL
+        if (len >= MAX_HISTORY) await redis.expire(baseKey(sessionId), CACHE_TTL_SECONDS);
     } catch (err) {
         // Non-fatal — history is already saved to Supabase separately
         console.warn(`[ChatHistory] Failed to append to Redis for session ${sessionId}:`, err?.message);
@@ -276,6 +305,7 @@ export async function warmCache(sessionId) {
 
         // Write all messages into Redis as a pipeline (atomic, fast)
         const pipeline = redis.pipeline();
+        let pushed = 0;
         for (const msg of dbMessages) {
             if (msg.role === 'user' || msg.role === 'assistant') {
                 const files = Array.isArray(msg.file_urls) ? msg.file_urls.filter(Boolean) : [];
@@ -283,10 +313,14 @@ export async function warmCache(sessionId) {
                 pipeline.rpush(key, JSON.stringify(files.length
                     ? { role: msg.role, content, fileUrls: files }
                     : { role: msg.role, content }));
+                pushed++;
             }
         }
         pipeline.ltrim(key, -MAX_HISTORY, -1);
         pipeline.expire(key, CACHE_TTL_SECONDS);
+        // (the messages that did not fit: see BASE_KEY_PREFIX)
+        if (pushed > MAX_HISTORY) pipeline.set(baseKey(sessionId), pushed - MAX_HISTORY, 'EX', CACHE_TTL_SECONDS);
+        else pipeline.del(baseKey(sessionId));
         await pipeline.exec();
 
         console.info(`[ChatHistory] ✅ Warmed Redis cache for session ${sessionId} with ${dbMessages.length} messages`);
@@ -304,7 +338,7 @@ export async function warmCache(sessionId) {
 export async function invalidateHistoryCache(sessionId) {
     if (!sessionId) return;
     try {
-        await redis.del(redisKey(sessionId));
+        await redis.del(redisKey(sessionId), baseKey(sessionId));
         console.info(`[ChatHistory] 🗑️ Invalidated Redis cache for session ${sessionId}`);
     } catch (err) {
         console.warn(`[ChatHistory] Failed to invalidate Redis cache for session ${sessionId}:`, err?.message);

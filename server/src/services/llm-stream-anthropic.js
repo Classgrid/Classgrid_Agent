@@ -93,6 +93,23 @@ function getClient() {
 // again (14 of 116 Claude requests in one day, 1.15M tokens written, 2026-11-10). The automatic marker on the newest
 // message stays at 5 minutes (the API wants the one-hour entries in front of the 5-minute one).
 const CACHE_1H = { type: "ephemeral", ttl: "1h" };
+// Tools switched on inside the conversation (utils/tool-markers.js): the API's "mid-conversation tool changes"
+const TOOL_CHANGES_BETA = "mid-conversation-tool-changes-2026-07-01";
+// Keep-alive. The automatic cache point (the rounds of the answer in progress) lasts 5 minutes from the START of the
+// request that wrote or read it. A round that writes for longer than that, or whose tools run for longer (a build, a
+// wait for the person's "Allow"), let it run out, and the next round read every earlier round of the answer again at
+// the write price. So the request last sent is sent again every KEEP_ALIVE_MS with max_tokens 0: it writes nothing,
+// answers nothing and costs one cache read, and the entry lives another 5 minutes (checked on the real API,
+// 2026-12-02: read everything, wrote 0, 0 output tokens). Only while that is cheaper than letting the entry go:
+// a read of the whole prompt each time, against one write of the answer's own rounds (READ_RATE: a cache read's
+// price as a share of the input price; a 5-minute write is 1.25).
+const KEEP_ALIVE_MS = Number(process.env.CLAUDE_KEEP_ALIVE_MS) || 240000;
+const KEEP_ALIVE_MOST = 14; // (about an hour: then the answer's rounds are left to run out)
+const READ_RATE = { "claude-haiku-5-5": 0.1, "claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05, "claude-fable-5-1": 0.025, "claude-fable-5-2": 0.025 };
+// At the cap of pictures in one answer the oldest ones are taken out this many at a time, not one for every new
+// picture: taking one out changes an early part of the answer, and the model then reads everything after it again
+// (a long browser run past 40 screenshots re-read its whole answer on every step).
+const TOOL_IMAGE_DROP_BATCH = 8;
 // A stream that goes quiet: the SDK's timeout covers only the wait for the headers, so a stream that stalls after
 // message_start would hang for ever (an Opus answer sat 6+ minutes after its first thought with nothing arriving,
 // 2026-11-10). The API sends ping events while the model thinks, so a quiet stream is a dead one: it is closed and
@@ -403,8 +420,34 @@ export async function toImageUrlParts(attachments, signal) {
     return parts;
 }
 
-function toClaudeMessages(messages, attachmentBlocks) {
+/**
+ * `toolMarkers` (utils/tool-markers.js): Map(user message of `messages` -> { head, tools, tail }). Each becomes a
+ * system message after that user message: the head text, one tool_addition block per tool that is deferred in this
+ * request (`deferredNames`), then the tail text (the rules). The API wants a system message in the conversation to
+ * be followed by an assistant message or to end it, so a marker waits until the next assistant message (two user
+ * messages in a row).
+ *
+ * Cache points (the conversation carries at most two of its own; with the fixed system prompt's and the automatic
+ * one at the end that is the API's four, see streamClaudeChat):
+ *  - the newest user message's text, as before;
+ *  - the marker between the last two user messages: its first text. A cache point looks back at most 20 blocks for
+ *    what the last request left in the cache, and every tool_addition block counts: behind a marker with 30 tools
+ *    the point on the newest message found nothing and the whole chat was read again (the real API, 2026-12-02).
+ *    The marker's first text is one block after the last message's cached text.
+ * A marker that ends the conversation carries none: the API reads a system message at the end differently from the
+ * same message in the middle, so nothing cached there is found again on the next message (the real API, same day).
+ * That is why a group joins after the user message BEFORE the one that needs it wherever there is one
+ * (ai-chat.controller.js, anchorGroups' joinAt): it is in the middle from its first request and is written once.
+ */
+export function toClaudeMessages(messages, attachmentBlocks, toolMarkers = null, deferredNames = null) {
     const out = [];
+    const markerBlocks = (mk) => [
+        { type: "text", text: String(mk.head || "") || "[Classgrid: more tools are loaded for this chat from here on.]" }, // (a text block may not be empty)
+        ...(mk.tools || []).filter((n) => !deferredNames || deferredNames.has(n)).map((name) => ({ type: "tool_addition", tool: { type: "tool_reference", name } })),
+        ...(mk.tail ? [{ type: "text", text: String(mk.tail) }] : []),
+    ];
+    let waiting = []; // marker blocks whose place has not come yet
+    const systemBefore = new Map(); // position in `out` -> the blocks of the system message in front of it
     // The system notes inside the history (the "[SYSTEM NOTE - YOUR BACKGROUND TOOL MEMORY ...]" note after an answer
     // that ran tools, ai-chat-history.service.js) travel as the first text block of the next user message, in their
     // place in the conversation. They used to be joined into the system prompt: every answer that ran tools then
@@ -419,12 +462,15 @@ function toClaudeMessages(messages, attachmentBlocks) {
         }
         if (m.role !== "user" && m.role !== "assistant") continue;
         leading = false;
+        const marker = m.role === "user" && toolMarkers ? toolMarkers.get(m) : null;
         const text = typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "");
-        if (!text.trim()) continue;
+        if (!text.trim()) { if (marker) waiting.push(...markerBlocks(marker)); continue; }
         if (out.length === 0 && m.role === "assistant") continue; // the first message must be from the user
+        if (m.role === "assistant" && waiting.length) { systemBefore.set(out.length, waiting); waiting = []; }
         const msg = { role: m.role, content: text, ...(m.perMessageNote ? { perMessageNote: String(m.perMessageNote) } : {}) };
         if (m.role === "user" && notes.length) { msg.notes = notes.join("\n\n"); notes = []; }
         out.push(msg);
+        if (marker) waiting.push(...markerBlocks(marker));
     }
     const blocks = attachmentBlocks || [];
     for (let i = 0; i < out.length; i++) {
@@ -447,7 +493,26 @@ function toClaudeMessages(messages, attachmentBlocks) {
         delete m.notes;
         delete m.perMessageNote;
     }
-    return out;
+    if (systemBefore.size === 0 && waiting.length === 0) return out;
+    // The marker between the last two user messages: a cache point on its first text
+    const last = out.length - 1;
+    if (last >= 0 && out[last].role === "user") {
+        let before = last - 1;
+        while (before >= 0 && out[before].role !== "user") before--;
+        for (let k = before + 1; k < last; k++) {
+            const between = systemBefore.get(k);
+            if (!between) continue;
+            between[0] = { ...between[0], cache_control: CACHE_1H };
+            break;
+        }
+    }
+    const all = [];
+    out.forEach((m, k) => {
+        if (systemBefore.has(k)) all.push({ role: "system", content: systemBefore.get(k) });
+        all.push(m);
+    });
+    if (waiting.length && all.length) all.push({ role: "system", content: waiting });
+    return all;
 }
 
 /**
@@ -637,6 +702,12 @@ export async function streamClaudeChat({
     systemCacheBoundary,
     loadedToolNames,
     groupNeedingLoad,
+    // The front of the request is the same whatever the chat is about, and the tool groups the chat needs join
+    // inside the conversation (utils/tool-markers.js): toolMarkers is Map(user message -> { text, tools }).
+    // A request the API refuses in this form (status 400 before anything ran) throws with `frozenRefused`, and the
+    // caller asks again the older way.
+    frozenHead = false,
+    toolMarkers = null,
     attachments = [],
     effort,
     // Auto-continue: when the answer hits max_tokens it is continued in the same reply, up to this many times,
@@ -681,16 +752,23 @@ export async function streamClaudeChat({
     const system = toSystemBlocks(systemText, systemCacheBoundary);
     const attachmentBlocks = await toAttachmentBlocks(attachments, signal);
     const resumed = resumeProvider === "claude" && Array.isArray(resumeConversation) && resumeConversation.length > 0;
-    const conversation = resumed ? resumeConversation : toClaudeMessages(messages, attachmentBlocks);
     // (analyze_image stays in the list on picture turns too: a tool list that differs from the last message's empties
     // the prompt cache; Claude looks at an attached picture directly anyway)
     const toolsOfRound = () => { const list = toClaudeTools(toolsNow()); return withToolSearch(list, new Set(list.map((t) => t.name))); };
     let claudeTools = toolsNow ? toolsOfRound() : withToolSearch(toClaudeTools(tools), loadedToolNames);
+    const markers = !toolsNow && toolMarkers instanceof Map && toolMarkers.size > 0 ? toolMarkers : null;
+    const conversation = resumed ? resumeConversation : toClaudeMessages(messages, attachmentBlocks, markers, new Set(claudeTools.filter((t) => t.defer_loading).map((t) => t.name)));
+    // A request may carry 4 cache points: the tools, the fixed system prompt, the newest message's text, and the
+    // automatic one at the end. When a marker carries one as well (toClaudeMessages), the tools give theirs up: the
+    // system prompt's point comes after the tools and covers them.
+    const pointsInConversation = conversation.reduce((n, m) => n + (Array.isArray(m?.content) ? m.content.filter((b) => b?.cache_control).length : 0), 0);
+    const fitCachePoints = (list) => (pointsInConversation > 1 ? list.map(({ cache_control, ...t }) => t) : list);
+    claudeTools = fitCachePoints(claudeTools);
     // What really went to the model, for the cache log: the two system blocks and the loaded tools (depth 0 only)
     try {
         const h = (t) => createHash("sha1").update(String(t || "")).digest("hex").slice(0, 8);
         const loadedNames = claudeTools.filter((t) => !t.defer_loading).map((t) => t.name);
-        console.log(`[AI-CACHE-REAL] sys0 ${h(system?.[0]?.text)} ${system?.[0]?.text?.length || 0} | sys1 ${h(system?.[1]?.text)} ${system?.[1]?.text?.length || 0} | tools ${h(loadedNames.join(","))} ${loadedNames.length} loaded, ${claudeTools.length - loadedNames.length} deferred | turns ${conversation.length}`);
+        console.log(`[AI-CACHE-REAL] sys0 ${h(system?.[0]?.text)} ${system?.[0]?.text?.length || 0} | sys1 ${h(system?.[1]?.text)} ${system?.[1]?.text?.length || 0} | tools ${h(loadedNames.join(","))} ${loadedNames.length} loaded, ${claudeTools.length - loadedNames.length} deferred | turns ${conversation.length}${frozenHead ? ` | frozen head, ${conversation.filter((m) => m?.role === "system").length} tool markers` : ""}`);
     } catch { /* a log line only */ }
     let sentToolNames = new Set(claudeTools.map((t) => t.name));
     let deferredToolNames = new Set(claudeTools.filter((t) => t.defer_loading).map((t) => t.name));
@@ -719,13 +797,20 @@ export async function streamClaudeChat({
         }
         return false;
     };
+    // Room for one more picture; at the cap, room for the next few in one go (see TOOL_IMAGE_DROP_BATCH)
+    const makeImageRoom = (bytes) => {
+        const full = () => toolImagesSent >= MAX_TOOL_IMAGES_PER_RUN || toolImageBytesSent + bytes > MAX_TOOL_IMAGE_BYTES_PER_RUN;
+        if (!full()) return true;
+        let dropped = 0;
+        while ((full() || dropped < TOOL_IMAGE_DROP_BATCH) && dropOldestToolImage()) dropped++;
+        return !full();
+    };
     const toolResultImages = async (toolName, result, text) => {
         const blocks = [];
         const take = (block) => {
             if (!block || blocks.length >= MAX_IMAGES_PER_TOOL_RESULT) return;
             const bytes = block.source.data.length;
-            while ((toolImagesSent >= MAX_TOOL_IMAGES_PER_RUN || toolImageBytesSent + bytes > MAX_TOOL_IMAGE_BYTES_PER_RUN) && dropOldestToolImage()) { /* made room */ }
-            if (toolImagesSent >= MAX_TOOL_IMAGES_PER_RUN || toolImageBytesSent + bytes > MAX_TOOL_IMAGE_BYTES_PER_RUN) return;
+            if (!makeImageRoom(bytes)) return;
             toolImagesSent++;
             toolImageBytesSent += bytes;
             blocks.push(block);
@@ -755,6 +840,8 @@ export async function streamClaudeChat({
     if (resumed && resumeUsage) addUsage(usage, resumeUsage); // what the rounds before the restart already used
     const betas = ["thinking-binding-controls-2026-08-01"];
     if (FALLBACK_MODELS.has(model)) betas.push("server-side-fallback-2026-07-01");
+    // (with every request of a chat that works this way, markers or not yet: the same headers from message to message)
+    if (frozenHead || markers) betas.push(TOOL_CHANGES_BETA);
 
     const params = {
         model,
@@ -814,6 +901,38 @@ export async function streamClaudeChat({
         return cap === undefined || cap === null ? roundMaxTokens() : Math.min(roundMaxTokens(), Math.floor(cap));
     };
 
+    // Keep-alive (see KEEP_ALIVE_MS): `kept` is the request of the round in progress or just finished
+    let kept = null; // { timer, request, prompt (its input tokens, from its first event), sends }
+    let firstPrompt = null; // the input tokens of this answer's first round: what the cache holds without the answer's own rounds
+    let answerOver = false; // (a keep-alive still on its way when the answer ends is not added to what the caller already counted)
+    const stopKeepAlive = () => { if (kept) clearTimeout(kept.timer); kept = null; };
+    const keepAlive = (request) => {
+        stopKeepAlive();
+        const mine = { timer: null, request, prompt: 0, sends: 0 };
+        kept = mine;
+        const again = () => {
+            mine.timer = setTimeout(async () => {
+                if (kept !== mine || signal?.aborted) return;
+                // worth one more read of the whole prompt only while that is less than writing the answer's rounds again
+                const ownRounds = firstPrompt === null ? 0 : mine.prompt - firstPrompt;
+                const readPrice = mine.prompt * (READ_RATE[model] ?? 0.1);
+                if (mine.sends >= KEEP_ALIVE_MOST || ownRounds <= 0 || ownRounds * 1.25 <= readPrice * (mine.sends + 1)) return;
+                mine.sends++;
+                try {
+                    const r = await getClient().beta.messages.create({ ...mine.request, max_tokens: 0 }, { signal, timeout: 60000 });
+                    if (r?.usage && !answerOver) {
+                        addUsage(usage, r.usage);
+                        onRoundUsage?.(roundShape(r.usage), { cut: false, keepAlive: true });
+                        console.log(`[AI-CACHE] claude keep-alive ${mine.sends} (cacheRead=${r.usage.cache_read_input_tokens ?? 0}, cacheWrite=${r.usage.cache_creation_input_tokens ?? 0}; the answer's own rounds: ${ownRounds} tokens)`);
+                    }
+                } catch { return; /* the entry runs out, as it did before */ }
+                if (kept === mine) again();
+            }, KEEP_ALIVE_MS);
+            mine.timer.unref?.();
+        };
+        again();
+    };
+
     try {
         for (;;) {
             if (signal?.aborted) throw new StreamChatError("Request aborted");
@@ -825,7 +944,7 @@ export async function streamClaudeChat({
 
             if (toolsNow) {
                 // (the stand-in's tool list, as it is before this round)
-                claudeTools = toolsOfRound();
+                claudeTools = fitCachePoints(toolsOfRound());
                 sentToolNames = new Set(claudeTools.map((t) => t.name));
                 deferredToolNames = new Set(claudeTools.filter((t) => t.defer_loading).map((t) => t.name));
                 params.tools = claudeTools.length > 0 ? claudeTools : undefined;
@@ -844,6 +963,8 @@ export async function streamClaudeChat({
                 { ...params, max_tokens: roundMax, messages: conversation },
                 { signal, timeout: timeoutMs },
             );
+            // (the conversation as it is now: it grows after the round)
+            keepAlive({ ...params, messages: conversation.slice() });
 
             // The first event carries this round's real input count: if that alone uses up the user's tokens,
             // the round is cut right there, before anything is written
@@ -861,6 +982,8 @@ export async function streamClaudeChat({
                     armIdle();
                     if (event.type === "message_start") {
                         roundUsage = { ...(event.message?.usage || {}) };
+                        if (kept) kept.prompt = (roundUsage.input_tokens || 0) + (roundUsage.cache_read_input_tokens || 0) + (roundUsage.cache_creation_input_tokens || 0);
+                        if (firstPrompt === null && kept) firstPrompt = kept.prompt;
                         console.log(`[AI-TIMING] claude message_start after ${Date.now() - sentAt}ms (round ${depth}, cacheRead=${roundUsage.cache_read_input_tokens ?? 0}, cacheWrite=${roundUsage.cache_creation_input_tokens ?? 0}, input=${roundUsage.input_tokens ?? 0})`);
                         if (inputTooBig?.(roundShape(roundUsage))) {
                             budgetCut = true;
@@ -1145,6 +1268,9 @@ export async function streamClaudeChat({
                 status: err.status,
                 rateLimited: err instanceof Anthropic.RateLimitError,
             });
+            // The API refused the request itself before anything ran: if it is the new form it refuses (the tool
+            // markers, or their beta header), the caller asks again the older way
+            if (err.status === 400 && (frozenHead || markers) && !resumed && depth === 0 && toolsRun === 0) wrapped.frozenRefused = true;
         } else {
             wrapped = new StreamChatError(err?.message || String(err));
         }
@@ -1152,5 +1278,8 @@ export async function streamClaudeChat({
         wrapped.usage = usage;
         wrapped.servedModel = servedModel;
         throw wrapped;
+    } finally {
+        answerOver = true;
+        stopKeepAlive();
     }
 }
