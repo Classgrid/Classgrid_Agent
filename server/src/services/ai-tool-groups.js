@@ -278,10 +278,7 @@ const IMAGE_MIME = /^image\//i;
  * @param email      the user's email; staff-only (internal) tools also need an @classgrid.in address
  */
 // loadAll: every group this user may use is loaded from the start (background tasks: WhatsApp calls, long tasks)
-// headGroupIds: the groups that belong to where the chat runs (Studio: the project's tools), not to a message's words.
-// On a Claude model their tools and rules are in the front of the request with the always-loaded tools; every other
-// group joins inside the conversation (utils/tool-markers.js).
-export function planToolsForMessage({ allTools, text = "", attachments = [], stickyGroupIds = [], pickedGroupIds = [], headGroupIds = [], role, hasOrg, email, loadAll = false }) {
+export function planToolsForMessage({ allTools, text = "", attachments = [], stickyGroupIds = [], pickedGroupIds = [], role, hasOrg, email, loadAll = false }) {
     // Internal tools (server logs, terminal, support tickets, leads, all organizations) need BOTH
     // a staff role and an @classgrid.in email, so a staff role alone never unlocks them.
     const staff = isStaffRole(role) && String(email || "").trim().toLowerCase().endsWith("@classgrid.in");
@@ -306,19 +303,12 @@ export function planToolsForMessage({ allTools, text = "", attachments = [], sti
     for (const id of pickedGroupIds) if (allowedIds.has(id)) matched.add(id);
     const active = new Set(matched);
     for (const id of stickyGroupIds) if (allowedIds.has(id)) active.add(id);
-    const headIds = new Set(headGroupIds.filter((id) => allowedIds.has(id)));
-    for (const id of headIds) active.add(id);
     if (loadAll) for (const g of allowedGroups) active.add(g.id);
 
     const loadedNames = new Set(CORE_TOOL_NAMES.filter((n) => present.has(n)));
     for (const t of ungrouped) loadedNames.add(toolName(t));
     for (const g of allowedGroups) if (active.has(g.id)) for (const t of g.tools) if (present.has(t)) loadedNames.add(t);
     loadedNames.add(LOAD_TOOLS_NAME);
-    // The front of a Claude request: what is loaded whatever the message says
-    const headNames = new Set(CORE_TOOL_NAMES.filter((n) => present.has(n)));
-    for (const t of ungrouped) headNames.add(toolName(t));
-    for (const g of allowedGroups) if (headIds.has(g.id)) for (const t of g.tools) if (present.has(t)) headNames.add(t);
-    headNames.add(LOAD_TOOLS_NAME);
 
     // Every tool the user may use (for Claude's deferred list and for load_tools); staff-only and broken
     // tools are left out entirely for users who can't use them.
@@ -330,7 +320,7 @@ export function planToolsForMessage({ allTools, text = "", attachments = [], sti
     ]);
 
     // matchedGroupIds refresh the sticky memory; sticky-only groups are allowed to age out.
-    return { staff, allowedGroups, activeGroupIds: [...active], matchedGroupIds: [...matched], loadedNames, allowedToolNames, headGroupIds: [...headIds], headNames };
+    return { staff, allowedGroups, activeGroupIds: [...active], matchedGroupIds: [...matched], loadedNames, allowedToolNames };
 }
 
 /** The load_tools tool definition, listing only the groups this user may load. */

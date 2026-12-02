@@ -50,9 +50,7 @@ import { createLLMClient } from "@classgrid/ai/core";
 import { streamChat, TERMINAL_RULE, BUDGET_STOP_NOTE } from "../services/llm-stream.js";
 import { streamClaudeChat, CLAUDE_CHAT_MODELS, toImageUrlParts, toClaudeConversation } from "../services/llm-stream-anthropic.js";
 import { isFableModel, planAllowsModel } from "../services/model-access.service.js";
-import { planToolsForMessage, buildLoadToolsTool, orderTools, groupOfTool, getGroup, ageSticky, stickyKey, LOAD_TOOLS_NAME, promptBlock, filterPromptBlocks, promptBlocksForGroups, isStaffRole } from "../services/ai-tool-groups.js";
-import { anchorsKey, anchorGroups, placeMarkers, markerContents } from "../utils/tool-markers.js";
-import { tailKey, pickTail } from "../utils/system-tail.js";
+import { planToolsForMessage, buildLoadToolsTool, orderTools, groupOfTool, ageSticky, stickyKey, LOAD_TOOLS_NAME, promptBlock, filterPromptBlocks, promptBlocksForGroups, isStaffRole } from "../services/ai-tool-groups.js";
 import { safetyRulesFor } from "../services/ai-safety-rules.js";
 import { cfModel } from "../services/cf-retired-models.js";
 import { chargeableTokens, pricesFor } from "../services/ai-token-pricing.js";
@@ -2009,10 +2007,9 @@ export const streamAskAi = async (req, res) => {
         return {
             // (before a round the meter might stop: the real balance is read again)
             beforeRound: () => refreshMeter(who, lastCost),
-            onRoundUsage: (u, { cut, keepAlive } = {}) => {
+            onRoundUsage: (u, { cut } = {}) => {
                 const cost = chargeableTokens(u, model);
-                // (a keep-alive of the model's cache, llm-stream-anthropic.js: counted, but it is not a round of work)
-                if (!keepAlive) lastCost = cost;
+                lastCost = cost;
                 addRound(liveMeter, who, cost, !!cut);
                 if (playgroundRun) {
                     flushPlaygroundText();
@@ -2355,11 +2352,6 @@ export const streamAskAi = async (req, res) => {
     // What the person says while this answer works (the app's "say" command; utils/user-notes.js)
     const saidMeanwhile = makeUserNotes();
     let resumeState = null; // an answer going on after a server restart (turn-state.service.js)
-    // The places of the chat's messages in its stored history (ai-chat-history.service.js getHistory, `info`)
-    const historyInfo = {};
-    // A short hash of each part of a Claude request's front, kept with the answer's usage row: two answers of one chat
-    // can then be compared to see which part changed between them and emptied the model's prompt cache
-    let cacheParts = null;
     if (body.pcTools === true && !fromWebsite && !body.taskOrigin && !body.wakeUp && userId) {
         // The answer survives the app's internet dropping: its events are kept under a turn id and the app comes back
         // for them (GET /api/ai/turn/:id/events); from here on `res` is the facade that keeps them (durable-turn.service.js)
@@ -2652,7 +2644,7 @@ export const streamAskAi = async (req, res) => {
                 body.taskOrigin !== "whatsapp" ? projectForChat(sessionId, { hint: openHint }).then((p) => (fromWebsite && p?.bothPlaces ? { ...p, location: "cloud", localPath: null, bothPlaces: false } : p)).then((p) => inChatWorktree(p, sessionId)).catch(() => null) : null,
             ]);
             // Ownership verified, safe to load history
-            messages = await getHistory(sessionId, historyDepth, { desktop: desktopChat, info: historyInfo });
+            messages = await getHistory(sessionId, historyDepth, { desktop: desktopChat });
             console.log(`[AI-TIMING] history loaded at +${Date.now() - requestStartedAt}ms`);
             // The desktop app sees the chat word for word up to a size the model can hold (about 100,000 tokens);
             // older messages beyond that are covered by the summary and recall
@@ -2678,11 +2670,6 @@ export const streamAskAi = async (req, res) => {
                 let total = messages.reduce((n, m) => n + size(m), 0);
                 let droppedForPlan = 0;
                 while (total > ctxTokens * 4 && messages.length > 2) { total -= size(messages.shift()); droppedForPlan++; }
-                // (dropped in blocks, like the desktop cut above: dropping one more message on every turn changed the
-                // first message the model sees every time, and the whole history was read again instead of coming
-                // from the model's prompt cache)
-                const planCutStep = desktopChat ? 16 : 8;
-                while (droppedForPlan % planCutStep !== 0 && messages.length > 2) { total -= size(messages.shift()); droppedForPlan++; }
                 // (the AI is told they are missing and where to find them: it said "you never told me that" before)
                 if (droppedForPlan) tailPrompt += contextCutNote(droppedForPlan, planRow.name || "");
                 if (droppedForPlan && (await redis.set(`compact:auto:${sessionId}`, "1", "EX", 600, "NX").catch(() => null))) {
@@ -7152,25 +7139,9 @@ You work on the user's own Windows computer through their Classgrid desktop app,
         const PUBLIC_CHAT_ORG_ID = '6ac4b95e0f8a97f45e98b0ff';
         let stickyAged = {};
         let previousModel = null;
-        // Claude's prompt cache (utils/tool-markers.js, utils/system-tail.js): where this chat's tool groups joined
-        // the conversation, whether the chat is asked the older way, and the personal part of the system prompt it
-        // started with
-        let storedAnchors = {};
-        let frozenOffForChat = false;
-        let keptTail = null;
         if (sessionId && !isIncognito) {
-            const [stickyRaw, lastModelRaw, anchorsRaw, frozenOffRaw, tailRaw] = await Promise.all([
-                redis.get(stickyKey(sessionId)).catch(() => null),
-                redis.get(`ai:lastmodel:${sessionId}`).catch(() => null),
-                redis.get(anchorsKey(sessionId)).catch(() => null),
-                redis.get(`ai:frozenhead:off:${sessionId}`).catch(() => null),
-                redis.get(tailKey(sessionId)).catch(() => null),
-            ]);
-            try { stickyAged = ageSticky(JSON.parse(stickyRaw || "{}")); } catch { stickyAged = {}; }
-            previousModel = lastModelRaw;
-            try { const got = JSON.parse(anchorsRaw || "{}"); if (got && typeof got === "object") storedAnchors = got; } catch { storedAnchors = {}; }
-            frozenOffForChat = !!frozenOffRaw;
-            try { keptTail = JSON.parse(tailRaw || "null"); } catch { keptTail = null; }
+            try { stickyAged = ageSticky(JSON.parse((await redis.get(stickyKey(sessionId)).catch(() => null)) || "{}")); } catch { stickyAged = {}; }
+            previousModel = await redis.get(`ai:lastmodel:${sessionId}`).catch(() => null);
         }
         // Attachments, or plain file links from callers that only send fileUrls.
         const requestAttachments = Array.isArray(body.attachments) && body.attachments.length > 0
@@ -7198,24 +7169,13 @@ You work on the user's own Windows computer through their Classgrid desktop app,
             text: [body.question || "", ...requestAttachments.map(a => a?.name || "")].join(" "),
             attachments: requestAttachments,
             pickedGroupIds: pickedGroupIds(picked),
-            // (Studio's project tools belong to the place, not to a message's words: on a Claude model they are in
-            // the front of the request; a group that joined this chat's conversation stays with the chat)
-            headGroupIds: body.appMode === "studio" ? ["code_project"] : [],
-            stickyGroupIds: [...Object.keys(stickyAged), ...Object.keys(storedAnchors), ...(body.appMode === "studio" ? ["code_project"] : []), ...(COMMAND_TOOL_GROUPS[slashCommand] || [])], // Studio: the project tools (and the Browser worker) are always there
+            stickyGroupIds: [...Object.keys(stickyAged), ...(body.appMode === "studio" ? ["code_project"] : []), ...(COMMAND_TOOL_GROUPS[slashCommand] || [])], // Studio: the project tools (and the Browser worker) are always there
             role: req.user?.role,
             email: req.user?.email,
             hasOrg: !!orgId && String(orgId) !== PUBLIC_CHAT_ORG_ID,
             // Background tasks (WhatsApp calls and long tasks) get every tool from the start (owner's rule)
             loadAll: body.allTools === true
         });
-        // A tool added to the loaded list from here on is there because of WHERE the chat runs (the desktop app, a
-        // folder project, Studio), not because of a message's words: on a Claude model it belongs to the front of the
-        // request (claudeToolSetup)
-        const loadedByPlace = new Set();
-        {
-            const plainAdd = toolPlan.loadedNames.add.bind(toolPlan.loadedNames);
-            toolPlan.loadedNames.add = (name) => { loadedByPlace.add(name); return plainAdd(name); };
-        }
         // Classgrid Cloud is for Agent mode HTML sites (not Project Mode, not WhatsApp call/message tasks)
         if (isProjectChat || body.taskOrigin === 'whatsapp') toolPlan.allowedToolNames.delete("deploy_to_classgrid_cloud");
         // Feature flags: a tool group whose every tool is off (wherever the chat runs) is not offered by load_tools.
@@ -7242,34 +7202,9 @@ You work on the user's own Windows computer through their Classgrid desktop app,
         const isClaudeRequest = CLAUDE_CHAT_MODELS.has(typeof body.selectedModel === "string" ? body.selectedModel : "");
         const promptCtx = { activeGroups: new Set(toolPlan.activeGroupIds), isClaude: isClaudeRequest, isStaff: toolPlan.staff };
         const fullPromptText = dynamicSystemPrompt + volatilePrompt;
-        // A Claude model's request starts the same way whatever the chat is about (utils/tool-markers.js): the
-        // always-loaded tools and their rules. The other groups this chat uses join inside the conversation as
-        // markers, so loading one never throws away what the model's prompt cache holds. Not for a background task
-        // that gets every tool at once, and not for a chat the API refused in this form (it stays on the older way,
-        // so its requests keep one form). An answer going on after a restart keeps the form it started in.
-        let frozenHead = resumeState
-            ? resumeState.frozenHead === true
-            : isClaudeRequest && body.allTools !== true && process.env.CLAUDE_FROZEN_HEAD !== "off" && !frozenOffForChat;
-        const headCtx = { activeGroups: new Set(toolPlan.headGroupIds), isClaude: true, isStaff: toolPlan.staff };
-        const systemCtx = frozenHead ? headCtx : promptCtx;
-        const markerGroupIds = frozenHead ? toolPlan.activeGroupIds.filter((id) => !toolPlan.headGroupIds.includes(id)) : [];
-        // The place of the message being answered in the chat's stored history: where a group new to this chat joins
-        const lastUserNow = [...messages].reverse().find((m) => m?.role === "user");
-        const currentAt = !sessionId || isIncognito ? null
-            : lastUserNow && historyInfo.placeOf?.has(lastUserNow) ? historyInfo.placeOf.get(lastUserNow)
-            : Number.isInteger(historyInfo.next) ? historyInfo.next + saidBefore.length
-            : body.sessionId ? null : saidBefore.length; // (a chat started by this message; null: its history could not be read)
-        // (a group new to the chat joins after the user message before this one, when there is one: its marker is
-        // then in the middle of the conversation from the start, which is what the model's cache needs)
-        const usersNow = messages.filter((m) => m?.role === "user");
-        const joinAt = usersNow.length > 1 ? historyInfo.placeOf?.get(usersNow[usersNow.length - 2]) : undefined;
-        const { anchors: groupAnchors } = anchorGroups({ stored: storedAnchors, groupIds: markerGroupIds, currentAt, joinAt });
-        if (frozenHead && sessionId && !isIncognito && !resumeState && Object.keys(groupAnchors).length) {
-            redis.set(anchorsKey(sessionId), JSON.stringify(groupAnchors), "EX", 60 * 60 * 24 * 7).catch(() => {});
-        }
-        const staticSystemPrompt = filterPromptBlocks(dynamicSystemPrompt, systemCtx);
+        const staticSystemPrompt = filterPromptBlocks(dynamicSystemPrompt, promptCtx);
         const systemCacheBoundary = staticSystemPrompt.length;
-        messages[0] = { role: "system", content: staticSystemPrompt + filterPromptBlocks(volatilePrompt, systemCtx) };
+        messages[0] = { role: "system", content: staticSystemPrompt + filterPromptBlocks(volatilePrompt, promptCtx) };
         // STRICT: Classgrid internals are only for Classgrid staff (@classgrid.in). Everyone else gets this rule last,
         // so it overrides anything earlier in the prompt.
         const strictRule = !String(req.user?.email || "").trim().toLowerCase().endsWith("@classgrid.in") ? `
@@ -7705,34 +7640,13 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         };
         // Where you work: the last words of the system prompt (desktop app or website, and where things run)
         messages[0].content += whereYouWork;
-        // The personal part of the system prompt (everything after the fixed rules) stays as this chat first had it
-        // while the model's cache can still hold the chat; what changed since goes with the message (utils/system-tail.js)
-        const firstHistoryMessage = messages.slice(1).find((m) => historyInfo.placeOf?.has(m));
-        const windowAt = firstHistoryMessage ? historyInfo.placeOf.get(firstHistoryMessage) : Number.isInteger(currentAt) ? currentAt : null;
-        if (frozenHead && sessionId && !isIncognito && !resumeState && process.env.CLAUDE_KEEP_SYSTEM_NOTES !== "off") {
-            const tailNow = messages[0].content.slice(systemCacheBoundary);
-            const picked = pickTail({ kept: keptTail, fresh: tailNow, windowAt, model: String(body.selectedModel || ""), nowMs: Date.now() });
-            if (picked.note) {
-                messages[0].content = staticSystemPrompt + picked.text;
-                tailPrompt += picked.note;
-                console.log(`[AI-CACHE] the personal part of the system prompt changed in this chat (${tailNow.length} characters now): the chat keeps the text it started with and the change goes with the message (${picked.note.length} characters)`);
-            }
-            if (picked.keep) redis.set(tailKey(sessionId), JSON.stringify(picked.keep), "EX", 3600).catch(() => {});
-        }
         // [AI-CACHE]: a short hash of every part of the prompt, so two answers of one chat can be compared in the log to
         // see which part changed between them and broke the model's prompt cache (44k of 72k tokens were rewritten
         // between two answers 18 s apart, 2026-11-10)
         try {
             const h = (s) => crypto.createHash("sha1").update(String(s)).digest("hex").slice(0, 8);
-            if (isClaudeRequest) {
-                cacheParts = {
-                    chat: sessionId ? h(sessionId) : null, frozen: frozenHead,
-                    fixed: h(staticSystemPrompt), personal: h(messages[0].content.slice(systemCacheBoundary)),
-                    tools: h([...toolPlan.loadedNames].sort().join(",")), window: windowAt, groups: markerGroupIds.length,
-                };
-            }
-            const parts = [`static ${h(filterPromptBlocks(dynamicSystemPrompt, systemCtx))} ${filterPromptBlocks(dynamicSystemPrompt, systemCtx).length}`, `where ${h(whereYouWork)} ${whereYouWork.length}`];
-            for (const sec of filterPromptBlocks(volatilePrompt, systemCtx).split(/\n(?=\n|<|---|===|[A-Z]{3,})/).filter((s) => s.trim().length > 40)) {
+            const parts = [`static ${h(filterPromptBlocks(dynamicSystemPrompt, promptCtx))} ${filterPromptBlocks(dynamicSystemPrompt, promptCtx).length}`, `where ${h(whereYouWork)} ${whereYouWork.length}`];
+            for (const sec of filterPromptBlocks(volatilePrompt, promptCtx).split(/\n(?=\n|<|---|===|[A-Z]{3,})/).filter((s) => s.trim().length > 40)) {
                 parts.push(`${h(sec)} ${sec.length} ${sec.trim().slice(0, 28).replace(/\s+/g, " ")}`);
             }
             const hist = messages.slice(1, -1);
@@ -7770,10 +7684,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // The tool list a Claude model gets (a Claude answer, and the stand-in that finishes a Cloudflare model's answer
         // when the daily cap refuses a round): every allowed tool, with only the loaded ones in its context; the rest
         // are deferred and reachable through tool search or load_tools
-        // frozen: the front holds only what is loaded whatever the chat is about, and the chat's other groups come
-        // back as `toolMarkers` (utils/tool-markers.js): for each, the user message it follows, its rules and the
-        // tools it switches on
-        const claudeToolSetup = ({ frozen = false } = {}) => {
+        const claudeToolSetup = () => {
             // view_image is Claude-only (native vision); it is loaded whenever the sandbox tools are.
             // (not on the desktop on the user's computer: view_image reads the cloud sandbox only)
             const sandboxImages = !(onComputer || chatProject?.location === "local");
@@ -7786,20 +7697,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 tools = [...tools, ...plannerTools.filter((t) => !tools.some((x) => x?.function?.name === t.function.name))];
                 loadedNames = new Set([...loadedNames, ...plannerTools.map((t) => t.function.name)]);
             }
-            if (!frozen) return { tools, loadedNames, toolMarkers: null };
-            const plannerNames = new Set(body.appMode === "studio" ? PLANNER_BROWSER_TOOLS.map((t) => t.function.name) : []);
-            const inFront = (n) => toolPlan.headNames.has(n) || loadedByPlace.has(n) || plannerNames.has(n);
-            // (view_image goes with run_code, as above)
-            const frontNames = new Set([...loadedNames].filter((n) => (n === "view_image" ? inFront("run_code") : inFront(n))));
-            const listed = tools.map((t) => t?.function?.name).filter(Boolean);
-            const toolNamesOf = (groupId) => {
-                const own = new Set(getGroup(groupId)?.tools || []);
-                if (groupId === "code_sandbox") own.add("view_image");
-                return listed.filter((n) => own.has(n) && !frontNames.has(n));
-            };
-            const placed = placeMarkers({ messages, indexOf: (m) => historyInfo.placeOf?.get(m), anchors: groupAnchors, groupIds: markerGroupIds, currentAt });
-            const toolMarkers = markerContents({ placed, headGroupIds: toolPlan.headGroupIds, promptText: fullPromptText, ctx: { isClaude: true, isStaff: toolPlan.staff }, toolNamesOf });
-            return { tools, loadedNames: frontNames, toolMarkers };
+            return { tools, loadedNames };
         };
 
         // (while the Cloudflare daily Neuron cap is reached, the shared client gets the list without the Cloudflare models)
@@ -7938,10 +7836,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // the state, so after a restart the stand-in goes on and what the Cloudflare model used is still counted)
         const saveTurnProgress = durableTurn ? async (conversation, usage, extra = null) => {
             const { saveTurnState } = await import("../services/turn-state.service.js");
-            // (a Cloudflare conversation's system message is plain text; a Claude conversation may hold system messages
-            // too, the tool markers, and theirs are lists of blocks: utils/tool-markers.js)
-            const provider = conversation.some((m) => (m?.role === "system" && typeof m.content === "string") || Array.isArray(m?.tool_calls) || m?.role === "tool") ? "cf" : "claude";
-            await saveTurnState(durableTurn.id, { userId: String(userId), sessionId: String(sessionId), provider, conversation, usage, steps: accSteps, thought: accThought, at: Date.now(), ...(provider === "claude" && frozenHead ? { frozenHead: true } : {}), ...(extra?.standIn ? { standIn: extra.standIn } : {}) });
+            const provider = conversation.some((m) => m?.role === "system" || Array.isArray(m?.tool_calls) || m?.role === "tool") ? "cf" : "claude";
+            await saveTurnState(durableTurn.id, { userId: String(userId), sessionId: String(sessionId), provider, conversation, usage, steps: accSteps, thought: accThought, at: Date.now(), ...(extra?.standIn ? { standIn: extra.standIn } : {}) });
         } : null;
         // The Cloudflare model's rounds of an answer a Claude stand-in finished are charged at the Cloudflare model's
         // rate, each such part once (the stand-in's own rounds are the answer's usage, at its rate)
@@ -8097,29 +7993,17 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         modelSeesImages = true;
                         setModelIdentity(requestedModel, isStaffRole(req.user?.role), { selected: requestedModel, previousModel });
                         try {
+                            const { tools: claudeToolList, loadedNames: claudeLoadedNames } = claudeToolSetup();
                             // (going on, after a restart, with an answer a stand-in was finishing: what its Cloudflare
                             // model had used before the stand-in took over is counted too)
                             if (resumeState?.standIn) countStandInBefore(resumeState.standIn);
-                            // frozen: the request's front stays the same and the chat's tool groups are markers in the
-                            // conversation; not frozen: the older way, the groups' tools and rules in the front
-                            const askClaude = (frozen) => {
-                              const { tools: claudeToolList, loadedNames: claudeLoadedNames, toolMarkers } = claudeToolSetup({ frozen });
-                              let claudeMessages = messages;
-                              let claudeBoundary = systemCacheBoundary;
-                              if (systemCtx === headCtx && !frozen) { // (the request began in the new form: the system prompt the older way)
-                                  const fixed = filterPromptBlocks(dynamicSystemPrompt, promptCtx);
-                                  claudeMessages = [{ role: "system", content: fixed + filterPromptBlocks(volatilePrompt, promptCtx) + strictRule + whereYouWork }, ...messages.slice(1)];
-                                  claudeBoundary = fixed.length;
-                              }
-                              return streamClaudeChat({
+                            streamed = await streamClaudeChat({
                                 model: requestedModel,
-                                messages: body.appMode === "studio" && body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser") ? withStudioBrowser(claudeMessages, true) : claudeMessages,
+                                messages: body.appMode === "studio" && body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser") ? withStudioBrowser(messages, true) : messages,
                                 // All allowed tools go to Claude; only the loaded ones enter its context, the rest
                                 // are deferred and reachable through tool search or load_tools.
                                 tools: claudeToolList,
                                 loadedToolNames: claudeLoadedNames,
-                                frozenHead: frozen,
-                                toolMarkers,
                                 groupNeedingLoad,
                                 toolHandlers: llmConfig.toolHandlers,
                                 maxTokens: llmConfig.defaultMaxTokens,
@@ -8132,7 +8016,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 ...meterHooks(requestedModel),
                                 userNotes: takeSaid,
                                 timeoutMs: llmConfig.providers[0].timeoutMs,
-                                systemCacheBoundary: claudeBoundary,
+                                systemCacheBoundary,
                                 // Images and PDFs attached to this message are sent to Claude directly (native vision),
                                 // plus the last images Claude generated in this chat, so it can look at its own images
                                 attachments: [...withInlineImages(body.attachments, inlineImages), ...recentGeneratedImageAttachments(messages)],
@@ -8147,20 +8031,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 onStatus,
                                 onThought,
                                 onToken
-                              });
-                            };
-                            try {
-                                streamed = await askClaude(frozenHead);
-                            } catch (refused) {
-                                if (!frozenHead || !refused?.frozenRefused || requestAborted) throw refused;
-                                // The API refused the request in the new form before anything ran: the same request the
-                                // older way. When that works, this chat stays on the older way (its requests keep one
-                                // form, which is what the model's cache needs).
-                                console.warn(`[AI-CACHE] ${requestedModel} refused the request with tool markers, asking again the older way: ${refused.message}`);
-                                frozenHead = false;
-                                streamed = await askClaude(false);
-                                if (sessionId && !isIncognito) redis.set(`ai:frozenhead:off:${sessionId}`, "1", "EX", 60 * 60 * 24 * 7).catch(() => {});
-                            }
+                            });
                             usedModel = streamed.servedModel || requestedModel;
                             if (!streamed.answer && !streamed.toolsRun) {
                                 // An empty Claude reply would otherwise fail the attempt and leave its usage uncharged.
@@ -8521,8 +8392,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                             ...(usageStore.usage?.cache_read_input_tokens !== undefined ? {
                                 cacheReadTokens: usageStore.usage.cache_read_input_tokens,
                                 cacheWriteTokens: usageStore.usage.cache_creation_input_tokens
-                            } : {}),
-                            ...(cacheParts && String(usedModel).startsWith("claude-") ? { cacheParts } : {})
+                            } : {})
                         }
                     }).then(async () => {
                         try {
