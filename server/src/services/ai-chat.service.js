@@ -118,10 +118,12 @@ export async function saveMessage(sessionId, role, content, fileUrls = [], sende
     // sender_email is set only in Share Grid chats (who of the people sent it)
     const row = { session_id: sessionId, role, content, file_urls: fileUrls };
     if (senderEmail) row.sender_email = senderEmail;
+    // (only the new row's id and time come back: the callers use nothing else, and sending the whole message, a long
+    // answer with every step, back from the database counted against Supabase's data-out limit on every save)
     const { data, error } = await primarySupabaseClient
         .from('ai_chat_messages')
         .insert([row])
-        .select()
+        .select('id, created_at')
         .single();
 
     if (error) {
@@ -313,13 +315,14 @@ async function summarizeWithMistral(input, desktop = false) {
 }
 
 const DESKTOP_SUMMARY_CHARS = 30000; // this much new text since the last summary is summarized now in the desktop app
-async function grewBig(sessionId, messages) {
+// (messagesFrom(n): the chat's messages from place n on, read from the database only here, when they are needed)
+async function grewBig(sessionId, messagesFrom) {
     try {
         const redis = (await import('../config/redis.js')).default;
         if (JSON.parse((await redis.get(`chatwake:meta:${sessionId}`)) || "{}").clientApp !== "desktop") return false;
         const { data: session } = await primarySupabaseClient.from('ai_chat_sessions').select('long_term_memory').eq('id', sessionId).single();
         const covered = session?.long_term_memory ? (memoryCoverage(session.long_term_memory) ?? 0) : 0;
-        const sinceText = messages.slice(covered).reduce((n, m) => n + plainMessageText(m.content, true).length, 0);
+        const sinceText = (await messagesFrom(covered)).reduce((n, m) => n + plainMessageText(m.content, true).length, 0);
         return sinceText >= DESKTOP_SUMMARY_CHARS;
     } catch { return false; }
 }
@@ -333,19 +336,39 @@ export async function triggerMemoryAgent(sessionId, { force = false } = {}) {
     let lockKey = null;
     let redis = null;
     try {
-        const { data: messages, error } = await primarySupabaseClient
+        // This runs after every saved message. It used to download the whole chat each time, every message with
+        // all its steps, only to count it; most times no update was due. That was most of what the database sent out
+        // (Supabase's notice of 2026-12-02: 5.62 GB of the free plan's 5 GB). Now the database only counts the
+        // messages, and the ones after the last summary are read only when an update may be due.
+        const { count, error } = await primarySupabaseClient
             .from('ai_chat_messages')
-            .select('role, content, created_at, sender_email')
-            .eq('session_id', sessionId)
-            .order('created_at', { ascending: true });
+            .select('id', { count: 'exact', head: true })
+            .eq('session_id', sessionId);
 
-        if (error || !messages) return false;
-        const total = messages.length;
+        if (error || typeof count !== 'number') return false;
+        const total = count;
         // force (the /compact command): now, without waiting for the next 8-message mark
         if (total < MEMORY_EVERY) return false;
+        // The chat's messages from place `from` on (0 = the first), oldest first; read once and kept for this run
+        const read = new Map();
+        const messagesFrom = async (from) => {
+            const start = Math.max(0, Math.min(Number(from) || 0, total));
+            if (start >= total) return [];
+            if (!read.has(start)) {
+                const { data, error: readError } = await primarySupabaseClient
+                    .from('ai_chat_messages')
+                    .select('role, content, created_at, sender_email')
+                    .eq('session_id', sessionId)
+                    .order('created_at', { ascending: true })
+                    .range(start, total - 1);
+                if (readError || !data) throw readError || new Error("the chat's messages could not be read");
+                read.set(start, data);
+            }
+            return read.get(start);
+        };
         // The desktop app also updates the memory when the chat grew big since the last summary: one long agent answer
         // with many steps is a single message, so waiting for 8 messages would leave the memory far behind
-        if (!force && total % MEMORY_EVERY !== 0 && !(await grewBig(sessionId, messages))) return false;
+        if (!force && total % MEMORY_EVERY !== 0 && !(await grewBig(sessionId, messagesFrom))) return false;
 
         // One update at a time per chat (two messages saved at once could both reach this point).
         redis = (await import('../config/redis.js')).default;
@@ -364,7 +387,7 @@ export async function triggerMemoryAgent(sessionId, { force = false } = {}) {
         const previous = session?.long_term_memory || "";
         // An older summary without the header covered everything up to the previous 8-message mark.
         const covered = previous ? (memoryCoverage(previous) ?? Math.max(0, total - MEMORY_EVERY)) : 0;
-        const newMessages = messages.slice(Math.min(covered, total));
+        const newMessages = await messagesFrom(Math.min(covered, total));
         if (newMessages.length === 0) return false;
 
         // Share Grid chats: each user message says who sent it ("USER (Rahul)"), so the summary keeps who said what
@@ -463,6 +486,16 @@ export async function getSessions(userEmail) {
     }
 
     return all;
+}
+
+/** How many messages a chat has: the database counts them, nothing is downloaded. */
+export async function getSessionMessageCount(sessionId) {
+    const { count, error } = await primarySupabaseClient
+        .from('ai_chat_messages')
+        .select('id', { count: 'exact', head: true })
+        .eq('session_id', sessionId);
+    if (error) throw error;
+    return count || 0;
 }
 
 /**
