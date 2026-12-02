@@ -498,22 +498,102 @@ export async function getSessionMessageCount(sessionId) {
     return count || 0;
 }
 
+// A chat's saved messages, kept in Redis so the database does not send the whole chat again every time it is read.
+// Every read of a chat (opening it, the app reading it again after each answer, a share link) downloaded every
+// message with all its steps, and all of what Supabase sends out is these reads (its usage page, 2026-12-02:
+// PostgREST egress 100%, 5.69 GB of the free plan's 5 GB in 15 days). Now a read asks the database only how many
+// messages the chat has and which one is the last (a few bytes), and downloads only the messages Redis does not
+// have yet. Checked on every read, so a copy that no longer matches the database is never served:
+//   - same number of messages and the same last message: the copy is the chat;
+//   - more messages, and the copy's last message is still at its place: only the new ones are read and added;
+//   - anything else (a message deleted, the copy lost): the whole chat is read again.
+// Code that changes a saved message in place calls forgetSessionMessages. CHAT_ROWS_CACHE=off reads the database
+// every time, as before.
+const ROWS_TTL_S = 30 * 60;
+const ROWS_PAGE = 1000; // (the database sends at most this many rows per request)
+const rowsKey = (sessionId) => `ai:chat:rows:${sessionId}`;
+// Adds the new messages only while the copy still has the length it was read at (two reads at once add them once)
+const ROWS_ADD_IF_LENGTH = "if redis.call('LLEN', KEYS[1]) == tonumber(ARGV[1]) then for i = 3, #ARGV do redis.call('RPUSH', KEYS[1], ARGV[i]) end redis.call('EXPIRE', KEYS[1], ARGV[2]) return 1 else return 0 end";
+
+const messagesInOrder = (sessionId, columns, options) => primarySupabaseClient
+    .from('ai_chat_messages')
+    .select(columns, options)
+    .eq('session_id', sessionId);
+
+/** Every message of a chat straight from the database, oldest first. */
+async function readAllMessages(sessionId) {
+    const all = [];
+    for (let page = 0; page < 50; page++) {
+        const { data, error } = await messagesInOrder(sessionId, '*')
+            .order('created_at', { ascending: true })
+            .order('id', { ascending: true })
+            .range(page * ROWS_PAGE, page * ROWS_PAGE + ROWS_PAGE - 1);
+        if (error) {
+            console.error("Error fetching AI chat messages:", error);
+            throw error;
+        }
+        all.push(...(data || []));
+        if (!data || data.length < ROWS_PAGE) break;
+    }
+    return all;
+}
+
+/** The copy of a chat's messages in Redis is dropped (a saved message was changed in place, or the chat deleted). */
+export async function forgetSessionMessages(sessionId) {
+    if (!sessionId) return;
+    try { await (await import('../config/redis.js')).default.del(rowsKey(sessionId)); } catch { /* it runs out by itself */ }
+}
+
 /**
  * Retrieves all messages for a given session.
  */
 export async function getSessionMessages(sessionId) {
-    const { data, error } = await primarySupabaseClient
-        .from('ai_chat_messages')
-        .select('*')
-        .eq('session_id', sessionId)
-        .order('created_at', { ascending: true });
-
-    if (error) {
-        console.error("Error fetching AI chat messages:", error);
-        throw error;
+    if (!sessionId || process.env.CHAT_ROWS_CACHE === "off") return readAllMessages(sessionId);
+    let rows = null;
+    try {
+        const redis = (await import('../config/redis.js')).default;
+        const key = rowsKey(sessionId);
+        // What the database has now: how many messages, and the last one's id
+        const { data: lastRows, count, error } = await messagesInOrder(sessionId, 'id', { count: 'exact' })
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .limit(1);
+        if (error || typeof count !== 'number') throw error || new Error("the chat's messages could not be counted");
+        const lastId = lastRows?.[0]?.id ?? null;
+        if (count === 0) { await redis.del(key); return []; }
+        const kept = (await redis.lrange(key, 0, -1)).map((item) => JSON.parse(item));
+        const keptLastId = kept.length ? kept[kept.length - 1]?.id ?? null : null;
+        if (kept.length === count && keptLastId === lastId) {
+            redis.expire(key, ROWS_TTL_S).catch(() => {});
+            return kept;
+        }
+        if (kept.length > 0 && kept.length < count && count - kept.length <= ROWS_PAGE) {
+            // More messages than the copy has: is the copy's last message still at its place, and what came after it?
+            const [place, added] = await Promise.all([
+                messagesInOrder(sessionId, 'id').order('created_at', { ascending: true }).order('id', { ascending: true }).range(kept.length - 1, kept.length - 1),
+                messagesInOrder(sessionId, '*').order('created_at', { ascending: true }).order('id', { ascending: true }).range(kept.length, count - 1),
+            ]);
+            const fresh = added.data || [];
+            const fits = !place.error && !added.error && place.data?.[0]?.id === keptLastId
+                && fresh.length === count - kept.length && fresh[fresh.length - 1]?.id === lastId;
+            if (fits) {
+                await redis.eval(ROWS_ADD_IF_LENGTH, 1, key, kept.length, ROWS_TTL_S, ...fresh.map((row) => JSON.stringify(row)));
+                return [...kept, ...fresh];
+            }
+        }
+        // The copy is not there or no longer matches: the whole chat, and a new copy
+        rows = await readAllMessages(sessionId);
+        const copy = redis.multi().del(key);
+        for (let i = 0; i < rows.length; i += 200) copy.rpush(key, ...rows.slice(i, i + 200).map((row) => JSON.stringify(row)));
+        if (rows.length) copy.expire(key, ROWS_TTL_S);
+        await copy.exec();
+        return rows;
+    } catch (err) {
+        // Redis or the count did not answer: the chat straight from the database, as before
+        if (rows) return rows;
+        console.warn(`[chat rows] reading the chat without its copy: ${err?.message || err}`);
+        return readAllMessages(sessionId);
     }
-
-    return data;
 }
 
 /**
@@ -524,6 +604,7 @@ export async function deleteSession(sessionId) {
 
     // Messages cascade delete if foreign key is set up, but let's delete messages first just in case
     await primarySupabaseClient.from('ai_chat_messages').delete().eq('session_id', sessionId);
+    await forgetSessionMessages(sessionId);
     
     const { error } = await primarySupabaseClient
         .from('ai_chat_sessions')

@@ -64,6 +64,7 @@ import {
     saveMessage,
     getSessions,
     getSessionMessages,
+    forgetSessionMessages,
     updateSessionTitle,
     otherChatTitles,
     deleteSession,
@@ -1895,6 +1896,8 @@ async function keepMasteroPictures(userId, sessionId, messageId, images) {
     }
     if (!changed) return;
     await supabase.from("ai_chat_messages").update({ file_urls: urls }).eq("id", messageId);
+    // (a saved message changed in place: the chat's copy in Redis is read again from the database)
+    await forgetSessionMessages(sessionId);
     await invalidateHistoryCache(sessionId).catch(() => {});
 }
 
@@ -10091,6 +10094,7 @@ export const deleteGeneratedImage = async (req, res) => {
         }
 
         await primarySupabaseClient.from('ai_chat_messages').delete().eq('id', messageId);
+        await forgetSessionMessages(message.session_id);
 
         res.json({ success: true });
     } catch (e) {
