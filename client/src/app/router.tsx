@@ -69,7 +69,9 @@
  * DO NOT overwrite the dynamic subdomain routing logic.
  * ==============================================================================
  */
-import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { useEffect } from "react";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { IN_APP_MOVES, setAppNavigate, appNavigate, inAppPathOf } from "@/lib/appNavigate";
 
 function NavigateWithQuery({ to, replace }: { to: string, replace?: boolean }) {
   const { search } = useLocation();
@@ -213,7 +215,42 @@ import { catchPendingSendLink } from "@/lib/pendingSend";
 
 
 
+// The desktop app: a page of the app opens in place, never by loading the app again (lib/appNavigate.ts). The
+// router's own move is handed to appNavigate, and a click on a plain link to one of the app's own pages (a link in an
+// AI answer, for one) goes through it too.
+function useInAppMoves() {
+  const navigate = useNavigate();
+  useEffect(() => {
+    if (!IN_APP_MOVES) return;
+    setAppNavigate((to, options) => navigate(to, { replace: !!options?.replace }));
+    const onClick = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      const anchor = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+      if (!anchor) return;
+      let url: URL;
+      try { url = new URL(anchor.href, window.location.href); } catch { return; }
+      const to = inAppPathOf({
+        href: anchor.getAttribute("href") || "",
+        url,
+        origin: window.location.origin,
+        target: anchor.getAttribute("target"),
+        download: anchor.hasAttribute("download"),
+        editable: anchor.isContentEditable,
+      });
+      if (!to) return;
+      e.preventDefault();
+      appNavigate(to);
+    };
+    document.addEventListener("click", onClick);
+    return () => {
+      setAppNavigate(null);
+      document.removeEventListener("click", onClick);
+    };
+  }, [navigate]);
+}
+
 export function AppRouter() {
+  useInAppMoves();
   // ── SUBDOMAIN DETECTION ──
   const hostname = window.location.hostname;
   const isCustomDomain =
