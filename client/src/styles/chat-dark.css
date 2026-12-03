@@ -424,3 +424,14 @@ html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"
 html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] .studio-sidebar-btn {
   top: 6px;
 }
+
+/* ── 16. Incognito covers the whole window, the icon strip too (website and desktop app, both themes) ───────────── */
+/* Incognito is one frame over everything, the sidebar included (AskAiPanel.tsx: fixed, inset 0). On the website it
+   already lay over the strip. In the desktop app it did not: the app's screens sit in their own layer under the
+   title bar, and the strip is outside that layer, so the strip stayed on top and hid the start of the "Incognito"
+   bar (owner's screenshot, 2026-12-03: "ncognito"). While Incognito is on, the strip and its drag edge are not
+   drawn; they are back the moment it is left. */
+body.cg-incognito-on #cg-icon-strip,
+body.cg-incognito-on .cg-strip-edge {
+  display: none;
+}
