@@ -66,8 +66,9 @@ test("the note under 'Started N helper(s)' lists only the helpers whose model ch
     assert.equal(note, "\n\nNot on the model you asked for:\nHelper 1 runs on GLM 5.3, not Claude Opus 5.5: Claude models are not in the person's Free plan.\nGo on with these helpers as they are. Tell the user about it only if they asked for that model themselves.");
 });
 
-test("Deep thinking not in the plan, and older messages left out for the plan's context size", () => {
-    assert.match(w.thinkingNotInPlanNote("Free"), /Deep thinking is not in their Free plan, so this answer is written at the Normal level\. Do not say that you thought deeply\./);
+test("High effort not in the plan, and older messages left out for the plan's context size", () => {
+    // (the model menu's Effort names since 2026-12-03: Low, Medium, High, Extra high, Max)
+    assert.match(w.thinkingNotInPlanNote("Free"), /set Effort to High or above in the model menu, but that is not in their Free plan, so this answer is written at Medium\. Do not say that you thought deeply\./);
     assert.match(w.contextCutNote(1, "Free"), /The 1 oldest message of this chat is not in front of you: the user's Free plan carries a limited amount of a chat at once\./);
     assert.match(w.contextCutNote(12, "Pro"), /The 12 oldest messages of this chat are not in front of you/);
     assert.match(w.contextCutNote(12, "Pro"), /you can read them with recall_chat and search_recall_chat\. Never tell the user that something was not said: look it up first\.$/);

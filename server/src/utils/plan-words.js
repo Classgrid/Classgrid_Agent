@@ -73,8 +73,9 @@ export function helperModelNote(changes = []) {
     return `\n\nNot on the model you asked for:\n${real.map((c) => `Helper ${c.no} runs on ${c.ranName}, not ${c.askedName}: ${c.why}.`).join("\n")}\nGo on with these helpers as they are. Tell the user about it only if they asked for that model themselves.`;
 }
 
-/** The person picked Deep thinking and the plan does not have it: the answer runs at Normal */
-export const thinkingNotInPlanNote = (planName = "") => `\n\n--- THINKING LEVEL ---\nThe user picked Deep thinking, but Deep thinking is not in their ${planName ? `${planName} ` : ""}plan, so this answer is written at the Normal level. Do not say that you thought deeply. If they ask why, tell them plainly that Deep thinking is not in their plan.`;
+/** The person set Effort to High, Extra high or Max and the plan does not have it: the answer runs at Medium (the model
+ *  menu's Effort names since 2026-12-03; they were Deep and Normal) */
+export const thinkingNotInPlanNote = (planName = "") => `\n\n--- THINKING LEVEL ---\nThe user set Effort to High or above in the model menu, but that is not in their ${planName ? `${planName} ` : ""}plan, so this answer is written at Medium. Do not say that you thought deeply. If they ask why, tell them plainly that High effort and above are not in their plan.`;
 
 /** Older messages of the chat are not in front of the AI because of the plan's context size */
 export const contextCutNote = (dropped, planName = "") => `\n\n--- OLDER MESSAGES ---\nThe ${dropped} oldest message${dropped === 1 ? "" : "s"} of this chat ${dropped === 1 ? "is" : "are"} not in front of you: the user's ${planName ? `${planName} ` : ""}plan carries a limited amount of a chat at once. They are covered by the chat's summary, and you can read them with recall_chat and search_recall_chat. Never tell the user that something was not said: look it up first.`;

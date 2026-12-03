@@ -3127,8 +3127,10 @@ The user is in ${appMode === "agent" ? "a normal chat outside Studio's pane" : a
         // (the command and the speed the user picked change from one message to the next: they go with the message)
         if (slashCommand && (slashCommand !== "compact" || compacted)) tailPrompt += `\n\n--- COMMAND ---\nThe user started this message with /${body.command}. ${SLASH_COMMAND_LINES[slashCommand]}`;
         if (deepNotInPlan) tailPrompt += thinkingNotInPlanNote(planRow?.name || "");
-        if (thinking === "low") tailPrompt += "\n\n--- SPEED ---\nThe user picked Fast: answer quickly and keep it short. Don't plan at length or double-check things that are clearly right; use as few steps as the task needs.";
-        if (isHighEffort(thinking) && slashCommand !== "boost") tailPrompt += "\n\n--- SPEED ---\nThe user picked Deep thinking: think carefully, check your work twice and look for mistakes before you answer.";
+        // (the names the model menu's Effort shows since 2026-12-03: Low, Medium, High, Extra high, Max; the AI was told
+        // Fast and Deep, the old names, and told the person "there is no Fast mode")
+        if (thinking === "low") tailPrompt += "\n\n--- SPEED ---\nThe user set Effort to Low in the model menu: answer quickly and keep it short. Don't plan at length or double-check things that are clearly right; use as few steps as the task needs.";
+        if (isHighEffort(thinking) && slashCommand !== "boost") tailPrompt += `\n\n--- SPEED ---\nThe user set Effort to ${thinking === "max" ? "Max" : thinking === "xhigh" ? "Extra high" : "High"} in the model menu: think carefully, check your work twice and look for mistakes before you answer.`;
         // Project Mode: snapshot the project before this answer, so its changes can be reviewed, rejected or undone
         let checkpointId = await checkpointP;
         // The server's own snapshot id (null for a folder on the computer): the save at the end of the answer (the
