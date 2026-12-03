@@ -132,7 +132,7 @@ export const DEFAULT_PLANS = [
         calls_per_week: 100, calls_per_month: 300, call_tasks_per_call: 10, call_tasks_at_once: 5, call_task_max_minutes: 60,
         whatsapp_per_day: 100, whatsapp_per_period: 600, whatsapp_reset_value: 1, whatsapp_reset_unit: "month",
         projects_max: 25, sandbox_hours_per_month: 30, sandbox_sessions: 1,
-        uploads_per_window: 150, upload_max_mb: 150, files_per_message: 12, library_storage_mb: 5120, devices_max: 5,
+        uploads_per_window: 150, upload_max_mb: 150, files_per_message: 12, library_storage_mb: 5120, devices_max: 15,
         priority: false, support_level: "email",
         features_text: ["2,000 new chats every 5 hours, no limit inside a chat", "Claude Sonnet, Opus and Haiku, and a share of Fable", "100 images and photo edits a month", "150 free WhatsApp call minutes a month, 10 calls a day, 10 tasks a call", "25 cloud projects", "128K context window, deep thinking"],
     },
