@@ -287,7 +287,7 @@ export function SettingsBrowserSection({ role }: { role?: string | null }) {
             </Row>
           </>
         ) : (
-          <Row title="Browsing data" desc="Clear the logins, cookies, history and cache of Studio's online browser. It starts empty next time.">
+          <Row title="Browsing data" desc="Clear the logins, cookies, history and cache of the online browser beside the chat. It starts empty next time.">
             <ConfirmButton label="Clear browsing data" confirm="Clear everything" onConfirm={async () => {
               try { await apiClient.delete("/api/ai/browser-data"); toast.success("Browsing data cleared"); }
               catch { toast.error("Couldn't clear the browser's data. Try again."); }

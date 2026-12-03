@@ -52,7 +52,7 @@ const RETURNING_GREETINGS = [
 ];
 const FIRST_GREETING = { title: "Welcome to Classgrid", subtitle: "Sign in with your email to pick up where you left off." };
 // The desktop app's own sign-in (its screens are built with VITE_DESKTOP=1)
-const DESKTOP_GREETING = { title: "Sign in to the Classgrid app", subtitle: "Your chats, Studio, projects and files, on this computer and online." };
+const DESKTOP_GREETING = { title: "Sign in to the Classgrid app", subtitle: "Your chats, projects and files, on this computer and online." };
 // A sign-in started from an editor (features/auth/editorHandoff.ts): the page says which editor it is for
 const EDITOR_NAMES: Record<string, string> = {
   "classgrid-code": "Classgrid Code", vscode: "VS Code", "vscode-insiders": "VS Code Insiders", cursor: "Cursor",

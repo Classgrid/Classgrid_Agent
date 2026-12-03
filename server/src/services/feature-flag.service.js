@@ -288,7 +288,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         name: "Studio",
         group: "studio",
         description: "The side pane beside the chat: the agent workspace with the scratchpad, Agents board and screenshots.",
-        message: "Studio is turned off for now. Please use a normal chat, or try again later.",
+        message: "The side pane is turned off for now. Please use a normal chat, or try again later.",
         // checked in streamAskAi (body.appMode "studio"); routes/ai.routes.js:282 GET /api/ai/studio/shots/:sessionId
         routes: [route(["GET"], /^\/api\/ai\/studio\/shots\/[^/]+$/)],
     },
@@ -296,7 +296,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "live_browser",
         name: "Live browser",
         group: "studio",
-        description: "The AI opens websites and clicks and types in a live browser in Studio.",
+        description: "The AI opens websites and clicks and types in a live browser beside the chat.",
         message: "The live browser is turned off for now. Please try again later.",
         // routes/ai.routes.js:286 PUT /api/ai/browser-sites; tools from services/studio-browser-tools.js
         routes: [route(["PUT"], /^\/api\/ai\/browser-sites$/)],
