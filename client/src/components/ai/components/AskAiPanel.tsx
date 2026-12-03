@@ -3068,16 +3068,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
 
   const scrollToBottom = useCallback(() => {
     if (!chatScrollRef.current) return;
-    isAutoScrollingRef.current = true;
+    userScrolledUpRef.current = false;
+    upIntentAtRef.current = 0;
+    setShowScrollButton(false);
     chatScrollRef.current.scrollTo({
       top: chatScrollRef.current.scrollHeight,
       behavior: "smooth"
     });
-    setTimeout(() => {
-      isAutoScrollingRef.current = false;
-    }, 200);
-    userScrolledUpRef.current = false;
-    setShowScrollButton(false);
   }, []);
 
   useEffect(() => {
@@ -4497,88 +4494,137 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     };
   }, [open, isMobile]);
 
+  // The chat stays on the newest text until the reader moves up, and follows again once they are back at the bottom.
+  // "Moved up" is decided from what the reader did (wheel, touch, keys, scrollbar, a jump to an older message), never
+  // from timers around our own scrolling: those took a slow smooth scroll for the reader's and stopped following
+  // half-way (owner, 2026-12-03).
   const userScrolledUpRef = useRef(false);
   const prevMessageCountRef = useRef(0);
-  const isAutoScrollingRef = useRef(false);
-
-  // Track when user manually scrolls â€” use 'scroll' event which fires for ALL scroll types
+  const upIntentAtRef = useRef(0);
+  const scrollbarHeldRef = useRef(false);
+  // The scrolling box and its content are swapped as the layout changes (empty page, loading, a chat): the watchers
+  // below are attached again whenever either one is a new element
+  const [chatScrollEl, setChatScrollEl] = useState<HTMLDivElement | null>(null);
+  const [chatContentEl, setChatContentEl] = useState<Element | null>(null);
   useEffect(() => {
     const element = chatScrollRef.current;
+    const content = element?.firstElementChild ?? null;
+    if (element !== chatScrollEl) setChatScrollEl(element);
+    if (content !== chatContentEl) setChatContentEl(content);
+  });
+
+  // Straight to the bottom, with no animation ("instant" also overrides the box's smooth scrolling)
+  const pinChatToBottom = useCallback(() => {
+    const element = chatScrollRef.current;
+    if (element) element.scrollTo({ top: element.scrollHeight, behavior: "instant" });
+  }, []);
+
+  useEffect(() => {
+    const element = chatScrollEl;
     if (!element) return;
+    const NEAR_BOTTOM = 24;
+    const INTENT_MS = 400;
+    let lastTop = element.scrollTop;
+    // Where the reader's last scroll left the view, measured from the bottom
+    let lastDistance = element.scrollHeight - element.scrollTop - element.clientHeight;
+    const setUp = (up: boolean) => {
+      if (userScrolledUpRef.current === up) return;
+      userScrolledUpRef.current = up;
+      setShowScrollButton(up);
+    };
+    const upIntended = () => scrollbarHeldRef.current || performance.now() - upIntentAtRef.current < INTENT_MS;
 
     const handleScroll = () => {
-      // Skip if we caused this scroll programmatically
-      if (isAutoScrollingRef.current) return;
-
-      const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
-      // Make it highly sensitive: if user scrolls up even slightly (>10px), stop auto-scrolling
-      const isScrolledUp = distanceFromBottom > 10;
-      userScrolledUpRef.current = isScrolledUp;
-      setShowScrollButton(isScrolledUp);
+      const top = element.scrollTop;
+      const distanceFromBottom = element.scrollHeight - top - element.clientHeight;
+      if (top < lastTop - 0.5) {
+        // Moving up: the reader's own doing, or a jump to an older message. (Content getting shorter also lowers the
+        // position, but leaves the view at the bottom, so it does not count.)
+        if (distanceFromBottom > NEAR_BOTTOM || upIntended()) setUp(true);
+      } else if (distanceFromBottom <= NEAR_BOTTOM) {
+        setUp(false);
+      }
+      lastTop = top;
+      lastDistance = distanceFromBottom;
     };
+    const noteUpIntent = () => { if (element.scrollTop > 0) upIntentAtRef.current = performance.now(); };
+    const handleWheel = (e: WheelEvent) => { if (e.deltaY < 0) noteUpIntent(); };
+    let touchY: number | null = null;
+    const handleTouchStart = (e: TouchEvent) => { touchY = e.touches[0]?.clientY ?? null; };
+    const handleTouchMove = (e: TouchEvent) => {
+      const y = e.touches[0]?.clientY;
+      if (y == null) return;
+      if (touchY != null && y > touchY + 2) noteUpIntent();
+      touchY = y;
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Home" || (e.key === " " && e.shiftKey)) noteUpIntent();
+    };
+    // A press on the box itself (not on anything inside it) is a press on its scrollbar
+    const handlePointerDown = (e: PointerEvent) => { if (e.target === element) scrollbarHeldRef.current = true; };
+    const handlePointerUp = () => {
+      if (!scrollbarHeldRef.current) return;
+      scrollbarHeldRef.current = false;
+      const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
+      setUp(distanceFromBottom > NEAR_BOTTOM);
+    };
+
+    // Follow anything that changes the height: streamed text, steps opening and closing, pictures loading, the
+    // message box growing. Not while the reader has moved up, or is in the middle of moving up.
+    const follow = () => {
+      if (upIntended()) return;
+      // A small nudge that ended at the bottom is not "moved up": keep following
+      if (userScrolledUpRef.current && lastDistance <= NEAR_BOTTOM) setUp(false);
+      if (userScrolledUpRef.current) return;
+      pinChatToBottom();
+    };
+    const sizeWatcher = new ResizeObserver(follow);
+    sizeWatcher.observe(element);
+    if (chatContentEl) sizeWatcher.observe(chatContentEl);
 
     element.addEventListener("scroll", handleScroll, { passive: true });
+    element.addEventListener("wheel", handleWheel, { passive: true });
+    element.addEventListener("touchstart", handleTouchStart, { passive: true });
+    element.addEventListener("touchmove", handleTouchMove, { passive: true });
+    element.addEventListener("keydown", handleKeyDown);
+    element.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    follow();
     return () => {
+      sizeWatcher.disconnect();
       element.removeEventListener("scroll", handleScroll);
+      element.removeEventListener("wheel", handleWheel);
+      element.removeEventListener("touchstart", handleTouchStart);
+      element.removeEventListener("touchmove", handleTouchMove);
+      element.removeEventListener("keydown", handleKeyDown);
+      element.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+      scrollbarHeldRef.current = false;
     };
-  }, [open, emptyState]);
+  }, [chatScrollEl, chatContentEl, pinChatToBottom]);
 
-  // Auto-scroll when a new message is added or thinking state changes
+  // Another chat being loaded starts at its newest message, whatever the reader did in the chat before it
+  useEffect(() => {
+    if (!isLoadingChat) return;
+    userScrolledUpRef.current = false;
+    setShowScrollButton(false);
+  }, [isLoadingChat]);
+
+  // A message the user just sent always brings the view down to it; an answer only when the reader has not moved up
   useEffect(() => {
     if (!open) return;
-    const element = chatScrollRef.current;
-    if (!element) return;
-
     const currentCount = messages.length;
     const isNewMessage = currentCount > prevMessageCountRef.current;
     prevMessageCountRef.current = currentCount;
-
-    // If user scrolled up, don't force them down â€” unless it's a brand new message they just sent
-    const lastMessage = messages[messages.length - 1];
-    const isUserMessage = lastMessage?.role === "user";
-
-    if (userScrolledUpRef.current && !isUserMessage && !thinking) return;
-
-    // Only auto-scroll on: new message added, thinking started, or user just sent a message
-    if (!isNewMessage && !thinking) return;
-
-    // Reset scroll lock when user sends a new message
-    if (isUserMessage) {
+    if (isNewMessage && messages[currentCount - 1]?.role === "user") {
       userScrolledUpRef.current = false;
+      upIntentAtRef.current = 0;
+      setShowScrollButton(false);
     }
-
-    isAutoScrollingRef.current = true;
-    requestAnimationFrame(() => {
-      element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
-      setTimeout(() => { isAutoScrollingRef.current = false; }, 200);
-    });
-  }, [messages.length, thinking, open]);
-
-  // Follow along during typing animation via a gentle interval
-  // instead of reacting to every message state change (which fights user scroll)
-  useEffect(() => {
-    if (!open) return;
-    const element = chatScrollRef.current;
-    if (!element) return;
-
-    // Only run while a message is actively being typed or we are streaming
-    const lastMsg = messages[messages.length - 1];
-    if (!lastMsg?.typing && !thinking && !submitting) return;
-
-    const interval = setInterval(() => {
-      // If user scrolled up, respect their position
-      if (userScrolledUpRef.current) return;
-
-      const distanceFromBottom = element.scrollHeight - element.scrollTop - element.clientHeight;
-      if (distanceFromBottom > 150) return;
-
-      isAutoScrollingRef.current = true;
-      element.scrollTo({ top: element.scrollHeight, behavior: "auto" });
-      setTimeout(() => { isAutoScrollingRef.current = false; }, 80);
-    }, 150);
-
-    return () => clearInterval(interval);
-  }, [open, messages.length, messages[messages.length - 1]?.typing, thinking, submitting]);
+    if (!userScrolledUpRef.current) pinChatToBottom();
+  }, [messages.length, thinking, open, pinChatToBottom]);
 
   // Adaptive drain: reveals buffered stream text at a steady base pace, and speeds up
   // when a burst lands so the screen never trails the stream by more than ~CATCH_UP_MS.
