@@ -21,6 +21,8 @@ export function StudioChatCrumb() {
   const { pathname } = useLocation();
   const [chats, setChats] = useState<Chat[]>(lastChats);
   const [openProject, setOpenProject] = useState<string | null>(() => { try { return sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open"); } catch { return null; } });
+  // The project picked while this chat is open (it comes before what the list last said about the chat)
+  const [picked, setPicked] = useState<{ chat: string | null; project: string | null } | null>(null);
 
   useEffect(() => {
     let off = false;
@@ -31,14 +33,25 @@ export function StudioChatCrumb() {
     load();
     // (a new chat, a new title, or a chat moved to a project)
     window.addEventListener("agent:refresh-sessions", load);
-    const onProject = (e: Event) => setOpenProject((e as CustomEvent<{ projectId: string | null }>).detail?.projectId ?? null);
+    // Another project was picked or made while this chat is open: the bar shows it at once (`picked`), and the list is
+    // read again. The bar used to go on saying "Conversations" for a chat the sidebar already listed under its new
+    // project, because the list it had read still had the chat with no project (owner, 2026-12-03).
+    setPicked(null);
+    const onProject = (e: Event) => {
+      const projectId = (e as CustomEvent<{ projectId: string | null }>).detail?.projectId ?? null;
+      setOpenProject(projectId);
+      setPicked({ chat: chatId || null, project: projectId });
+      load();
+    };
     window.addEventListener("studio:project-changed", onProject);
     return () => { off = true; window.removeEventListener("agent:refresh-sessions", load); window.removeEventListener("studio:project-changed", onProject); };
   }, [chatId]);
 
   const chat = chats.find((c) => c.id === chatId) || null;
-  const projectId = chat ? chat.project_id || null : openProject;
-  const projectName = folderName(chat?.project_name || (projectId ? savedProject(projectId)?.name : null)) || (projectId ? "Project" : CONVERSATIONS_LABEL);
+  const projectId = picked && picked.chat === (chatId || null) ? picked.project : chat ? chat.project_id || null : openProject;
+  // (the project's name: the chat's own row when it is of this project, else another chat of the project, else the copy kept here)
+  const nameFromList = (chat && (chat.project_id || null) === projectId ? chat.project_name : null) || (projectId ? chats.find((c) => c.project_id === projectId && c.project_name)?.project_name : null);
+  const projectName = folderName(nameFromList || (projectId ? savedProject(projectId)?.name : null)) || (projectId ? "Project" : CONVERSATIONS_LABEL);
   // The same project's chats, newest first (or the conversations: the chats with no project)
   const siblings = useMemo(() => chats
     .filter((c) => (c.project_id || null) === projectId)
@@ -46,6 +59,9 @@ export function StudioChatCrumb() {
     .slice(0, 30), [chats, projectId]);
 
   const base = (() => { const parts = pathname.split("/"); const at = parts.indexOf("studio"); return at === -1 ? "/c/studio" : parts.slice(0, at + 1).join("/"); })();
+  // A chat that has not started yet has no place in the bar: "Conversations / New chat" said nothing (owner,
+  // 2026-12-03: "don't show conversation / new chat till chat is really started"). It shows from the first message.
+  if (!chatId) return null;
   const crumb = "min-w-0 truncate rounded-md px-1.5 py-0.5 text-[13.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06] cursor-pointer";
 
   return (
@@ -54,7 +70,7 @@ export function StudioChatCrumb() {
         {projectName}
       </button>
       <span className="shrink-0 text-muted-foreground/60">/</span>
-      {chatId ? (
+      {(
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button type="button" className={`${crumb} inline-flex items-center gap-1 text-foreground data-[state=open]:bg-black/[0.05] dark:data-[state=open]:bg-white/[0.06]`}>
@@ -78,8 +94,6 @@ export function StudioChatCrumb() {
             )) : <div className="px-3 py-2 text-[14px] text-slate-500 dark:text-white/60">No other chats yet</div>}
           </DropdownMenuContent>
         </DropdownMenu>
-      ) : (
-        <span className="min-w-0 truncate px-1.5 text-[13.5px] text-muted-foreground">New chat</span>
       )}
     </div>
   );

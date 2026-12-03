@@ -45,13 +45,18 @@ import { geminiEnabled, geminiStreamProvider } from "./gemini.service.js";
 export const CAP_SONNET = "claude-sonnet-5-5";
 export const CAP_HAIKU = "claude-haiku-5-5";
 const BY_JOB = { hard: CAP_HAIKU, simple: CAP_HAIKU, helper: CAP_HAIKU, small: CAP_HAIKU };
-// The Gemini model for each job (all four answered with Classgrid's key on 2026-12-03; services/gemini.service.js
-// lists them with what Google charges): Gemini 4 Hydrogen for the longer or harder main answer, Gemini 3.8 Flash for
-// the short one and for helpers, Gemini 3.5 Flash-Lite for the small jobs (titles, summaries, readers, checks).
+// The Gemini model for each job (all answered with Classgrid's key on 2026-12-03; services/gemini.service.js lists
+// them with what Google charges): Gemini 4 Hydrogen for the main answer, long or short, and for helpers; Gemini 3.5
+// Flash-Lite for the small jobs (titles, readers, checks, memory notes).
+// The short answer and the helpers were on Gemini 3.8 Flash for the first hours (2026-12-03): with its own thinking
+// it wrote its first word 13 to 19 seconds after a one-line message (measured three times that evening; 3 seconds
+// with its least thinking), where Gemini 4 Hydrogen took about 2. The owner saw it as "Thinking 14s" on a message
+// of one word ("why it is so much late"). Gemini 3.8 Flash still writes the chat's summary, which nobody waits for
+// (ai-chat.service.js).
 export const GEMINI_HARD = "gemini-4-hydrogen";
 export const GEMINI_FLASH = "gemini-3.8-flash";
 export const GEMINI_SMALL = "gemini-3.5-flash-lite";
-const GEMINI_BY_JOB = { hard: GEMINI_HARD, simple: GEMINI_FLASH, helper: GEMINI_FLASH, small: GEMINI_SMALL };
+const GEMINI_BY_JOB = { hard: GEMINI_HARD, simple: GEMINI_HARD, helper: GEMINI_HARD, small: GEMINI_SMALL };
 const KEEP_MS = 5000; // one answer asks several times (the answer, its helpers, its title)
 
 let kept = { at: 0, value: false };

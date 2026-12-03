@@ -152,6 +152,7 @@ import {
   SidebarMenu,
   SidebarMenuItem,
   SidebarMenuButton,
+  SidebarTrigger,
 } from "@/components/marketing_ui/sidebar";
 import { dashboardConfigs } from "@/config/sidebar";
 import type { DashboardRole } from "./DashboardLayout";
@@ -185,6 +186,7 @@ interface AppSidebarProps {
 // 2026-12-03). The main-menu item is "Studio" (config/sidebar.ts), which opens Studio and its chat list.
 // DESKTOP_APP below is only for what the desktop app alone has (its back and forward arrows, its Ctrl+K)
 const DESKTOP_APP = import.meta.env.VITE_DESKTOP === "1";
+const IN_EDITOR = import.meta.env.VITE_EDITOR === "1";
 // Desktop app's forward button: the furthest place in the history that can be gone forward to
 let lastPlaceIdx = 0;
 const isStudioItem = (label: string) => label === "Studio";
@@ -344,8 +346,12 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
       <SidebarHeader className={showStorageMenu || showAgentMenu ? "gap-1 p-2 pb-0" : ""}>
         <div className="relative flex items-center w-full group-data-[collapsible=icon]:justify-center">
           <SidebarSwitcher user={user ?? null} />
-          {isStudio && (
-            <div className="absolute right-9 top-1/2 -translate-y-1/2 flex items-center gap-0.5 group-data-[collapsible=icon]:hidden">
+          {/* Website and desktop app: the sidebar's own button is the last one here, where the mode switcher's arrows
+              were (owner, 2026-12-03); the page's top bar shows one only while the sidebar is closed. Classgrid Code's
+              panel keeps its header as it was. */}
+          {(isStudio || !IN_EDITOR) && (
+            <div className={`absolute ${IN_EDITOR ? "right-9" : "right-1"} top-1/2 -translate-y-1/2 flex items-center gap-0.5 group-data-[collapsible=icon]:hidden`}>
+              {isStudio && (<>
               {/* Desktop app: back and forward through the places opened (chats, Grids, Schedule...), like a browser */}
               {DESKTOP_APP && (<>
                 <button type="button" onClick={() => canGo.back && navigate(-1)} aria-disabled={!canGo.back} className={`relative z-10 flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-sidebar-accent ${canGo.back ? "" : "opacity-40"}`} title="Back" aria-label="Back">
@@ -358,6 +364,8 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
               <button type="button" onClick={() => window.dispatchEvent(new Event("agent:open-search-palette"))} className="flex items-center justify-center size-7 rounded-md text-muted-foreground hover:text-foreground hover:bg-sidebar-accent" title="Search chats" aria-label="Search chats">
                 <Search className="size-4" />
               </button>
+              </>)}
+              {!IN_EDITOR && <SidebarTrigger className="relative z-10 size-7 hover:bg-sidebar-accent hover:text-foreground" title="Hide sidebar" aria-label="Hide sidebar" />}
             </div>
           )}
         </div>

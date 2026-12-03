@@ -134,7 +134,7 @@ const NO_AGENT_MODE = import.meta.env.VITE_EDITOR !== "1";
 const DESKTOP_STUDIO = import.meta.env.VITE_DESKTOP === "1" && import.meta.env.VITE_EDITOR !== "1";
 import { CodeBlockShiki } from "./CodeBlockShiki";
 
-import { ModelPicker, useSelectedModel, MODEL_GROUPS, AUTO_MODEL_ID, getThinkingLevel, setThinkingLevel, isKnownModelId } from "./ModelPicker";
+import { ModelPicker, useSelectedModel, MODEL_GROUPS, AUTO_MODEL_ID, getThinkingLevel, setThinkingLevel, isKnownModelId, effortOf } from "./ModelPicker";
 
 import { TypingGreeting } from "./AgentHomeExtras";
 
@@ -4224,7 +4224,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     const on = (d: { sessionId?: string; selectedModel?: string; effort?: string | null }) => {
       if (d?.sessionId !== gridSessionId || typeof d.selectedModel !== "string") return;
       if (isKnownModelId(d.selectedModel)) setSelectedModel(d.selectedModel);
-      setThinkingLevel(d.effort === "low" ? "fast" : d.effort === "high" ? "deep" : "normal");
+      setThinkingLevel(d.effort === "low" ? "fast" : d.effort === "high" ? "deep" : d.effort === "xhigh" ? "xhigh" : d.effort === "max" ? "max" : "normal");
     };
     const attach = () => { sock = getSocket(); if (sock) sock.on("remote:model", on); return !!sock; };
     const timer = attach() ? null : setInterval(() => { if (attach() && timer) clearInterval(timer); }, 3000);
@@ -5449,7 +5449,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             return leadingSlashCommand(question, parts.includes("studio") && !parts.includes("project"), codeMode);
           })(),
           // How hard the AI thinks (model menu): Fast, Normal or Deep
-          effort: getThinkingLevel() === "normal" ? undefined : getThinkingLevel() === "fast" ? "low" : "high",
+          // (Low, Medium, High, Extra high, Max: low, none, high, xhigh, max)
+          effort: effortOf(getThinkingLevel()),
           // Desktop app: what the user saved in their other Classgrid accounts on this computer
           computerMemory: otherAccountsMemory(),
           // Desktop app: the AI's own memory notes on this computer (MEMORY.md); the pack above already holds them
@@ -7784,8 +7785,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {isToolPage(sessionId) && (
               <header className="flex h-14 shrink-0 items-center justify-center border-b border-border/50 px-4 bg-background relative z-20">
                 <div className="absolute left-4 flex items-center gap-2">
-                  <SidebarTrigger />
-                  <Separator orientation="vertical" className="h-4" />
+                  <SidebarTrigger whenClosed after={<Separator orientation="vertical" className="h-4" />} />
                 </div>
                 <Breadcrumb>
                   <BreadcrumbList>
@@ -7833,7 +7833,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             )}
             {/* (Incognito: this row has nothing in it, so it is not drawn; it left an empty band above the chat) */}
             <div className={studioLook || isIncognito || isToolPage(sessionId) ? "hidden" : "shrink-0 flex items-center justify-between px-3 sm:px-6 pt-3 h-14"}>
-              {isIncognito || pageContext?.path === "/c/studio" ? <span /> : <SidebarTrigger />}
+              {isIncognito || pageContext?.path === "/c/studio" ? <span /> : <span><SidebarTrigger whenClosed /></span>}
 
               {/* Ghost button on a new chat: start an incognito chat */}
               {emptyState && !isIncognito && !isLoadingChat && !isToolPage(sessionId) && (

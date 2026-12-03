@@ -61,7 +61,6 @@ import { apiClient as api } from "@/lib/apiClient";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  ChevronsUpDown,
   Check,
   Building2,
   Plus,
@@ -188,7 +187,7 @@ export function SidebarSwitcher({ user }: { user: { role?: string; name?: string
                   </span>
                 )}
               </div>
-              {!collapsed && !IN_EDITOR && <ChevronsUpDown className="ml-auto size-4 text-muted-foreground" />}
+              {/* (no up-and-down arrows here any more: the sidebar's own button is in their place, AppSidebar.tsx; owner, 2026-12-03) */}
           </DropdownMenuTrigger>
           <DropdownMenuContent
             className="w-[--radix-dropdown-menu-trigger-width] min-w-56 rounded-xl shadow-xl border-border bg-popover text-popover-foreground p-1"

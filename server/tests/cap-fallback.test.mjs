@@ -143,11 +143,13 @@ test("Gemini first: each job's Gemini model, only with a Google Cloud key, never
     for (const job of ["hard", "simple", "helper", "small"]) assert.equal(geminiFor(job), null);
     withGeminiKey();
     assert.equal(geminiFor("hard"), GEMINI_HARD);
-    assert.equal(geminiFor("simple"), GEMINI_FLASH);
-    assert.equal(geminiFor("helper"), GEMINI_FLASH);
+    // (the short answer and the helpers too: Gemini 3.8 Flash wrote its first word 13 to 19 seconds late)
+    assert.equal(geminiFor("simple"), GEMINI_HARD);
+    assert.equal(geminiFor("helper"), GEMINI_HARD);
     assert.equal(geminiFor("small"), GEMINI_SMALL);
     assert.equal(geminiFor("something else"), GEMINI_SMALL);
     assert.equal(geminiFor("hard", { disabled: [GEMINI_HARD] }), null);
+    assert.equal(geminiFor("simple", { disabled: [GEMINI_FLASH] }), GEMINI_HARD);
     assert.equal(geminiFor("small", { disabled: [GEMINI_HARD] }), GEMINI_SMALL);
     // (the Claude switch is about Claude only)
     assert.equal(geminiFor("small", { claudeOff: true }), GEMINI_SMALL);

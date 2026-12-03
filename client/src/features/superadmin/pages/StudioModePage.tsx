@@ -67,6 +67,7 @@ const PANE_KEY = "cg_studio_pane";
 const SIDEBAR_KEY = "cg_studio_sidebar";
 const SIDEBAR_HIDDEN_KEY = "cg_studio_sidebar_hidden";
 const MIN_SIDEBAR = 256; // the normal sidebar width (16rem): it can only be dragged wider
+const WEB_SIDEBAR = 288; // the sidebar's one width on the website and in the desktop app (18rem, marketing_ui/sidebar.tsx)
 const MAX_SIDEBAR = 500;
 const MIN_PANE = 320;
 const MIN_CHAT = 320;
@@ -445,7 +446,7 @@ export function StudioModePage() {
   const [sidebarW, setSidebarW] = useState<number>(() => {
     // (website: the left sidebar is not resizable, it is always its normal width; only the right pane is dragged.
     // A sidebar dragged wide left too little room for the chat beside the pane; owner, 2026-12-03)
-    if (import.meta.env.VITE_EDITOR !== "1") return MIN_SIDEBAR; // (the desktop app too, 2026-12-03)
+    if (import.meta.env.VITE_EDITOR !== "1") return WEB_SIDEBAR; // (the desktop app too, 2026-12-03)
     try { const n = Number(localStorage.getItem(SIDEBAR_KEY)); if (n >= MIN_SIDEBAR) return Math.min(n, MAX_SIDEBAR); } catch { /* storage blocked */ }
     return 256;
   });
@@ -836,6 +837,8 @@ export function StudioModePage() {
           )}
         </AnimatePresence>
         <AnimatePresence>
+          {/* (both notices sit UNDER the chat's top bar, top-14: on it they lay over the "project / chat" names, and the
+              two texts showed through each other in a narrow chat; owner, 2026-12-03) */}
           {/* Desktop app: no second download message (only "Get a copy on this computer" shows one) */}
           {preparing && !gate && !(window as { classgridDesktop?: { isDesktop?: boolean } }).classgridDesktop?.isDesktop && (
             <motion.div
@@ -844,7 +847,7 @@ export function StudioModePage() {
               animate={{ opacity: 1, y: 0 }}
               exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6 }}
               transition={{ duration: reduce ? 0 : 0.2, ease: EASE }}
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#1e1e1e] pl-3 pr-3.5 h-8 shadow-lg text-[12px] text-muted-foreground"
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-30 flex max-w-[calc(100%-1.5rem)] items-center gap-2 whitespace-nowrap rounded-full border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#1e1e1e] pl-3 pr-3.5 h-8 shadow-lg text-[12px] text-muted-foreground"
             >
               <Spinner className="size-3 text-muted-foreground" />
               {studioProjectInfo?.repo ? `Downloading ${studioProjectInfo.name} from GitHub…` : `Getting ${studioProjectInfo?.name || "the project"} ready…`}
@@ -859,7 +862,7 @@ export function StudioModePage() {
               animate={{ opacity: 1, y: 0 }}
               exit={reduce ? { opacity: 0 } : { opacity: 0, y: -6 }}
               transition={{ duration: reduce ? 0 : 0.2, ease: EASE }}
-              className="absolute top-3 left-1/2 -translate-x-1/2 z-30 w-[min(560px,calc(100%-6rem))] flex items-center gap-3 rounded-xl border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#1e1e1e] px-4 py-3 shadow-xl"
+              className="absolute top-14 left-1/2 -translate-x-1/2 z-30 w-[min(560px,calc(100%-1.5rem))] flex items-center gap-3 rounded-xl border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#1e1e1e] px-4 py-3 shadow-xl"
             >
               <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-5 shrink-0 dark:invert" />
               <p className="flex-1 min-w-0 text-[13px]">

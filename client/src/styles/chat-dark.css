@@ -145,15 +145,20 @@ html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-comp
 }
 
 /* ── 7. The sidebar's chat list in dark (website): the reference's colours (owner, 2026-12-03) ─────────────────── */
+/* (2026-12-03 evening, at the owner's word, with a note he pasted: the sidebar and the chat, #141414 and #121212,
+   blended into one surface, so the sidebar is darker than the chat now: the panel #0d0d0d, a hovered row #1a1a1a,
+   the open row #222222. Until then these three were the reference's #141414, #212121 and #2a2a2a, which the
+   comment below still describes. The chat is not changed. Later that evening, only this panel made lighter so it stands
+   apart from the black strip and the #121212 chat: the panel #1a1a1a, a hovered row #242424, the open row #2c2c2c.) */
 /* From the prototype's sidebar (ChatApp.tsx 413-437 and its SideItem): the panel #141414 with a white 8% line on its
    right, the title #ededed, section names #afafaf, a chat's name #ededed at 80%, the hovered row #212121, the open
    row #2a2a2a with #ededed text, icons #afafaf, the scrollbar a #3a3a3a thumb on a clear track. Only the sidebar:
    the chat area and the rest of the dark theme stay Classgrid's own. */
 html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] {
-  --sidebar-background: #141414;
-  --color-sidebar: #141414;
-  --sidebar-accent: #212121;
-  --color-sidebar-accent: #212121;
+  --sidebar-background: #1a1a1a;
+  --color-sidebar: #1a1a1a;
+  --sidebar-accent: #242424;
+  --color-sidebar-accent: #242424;
   --sidebar-foreground: rgba(237, 237, 237, 0.8);
   --color-sidebar-foreground: rgba(237, 237, 237, 0.8);
   --sidebar-accent-foreground: #ededed;
@@ -171,10 +176,10 @@ html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-c
   color: rgba(237, 237, 237, 0.8);
 }
 html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:hover:not([data-active]) {
-  background-color: #212121;
+  background-color: #242424;
 }
 html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"][data-active] {
-  background-color: #2a2a2a;
+  background-color: #2c2c2c;
   color: #ededed;
 }
 /* section names (Pinned, Conversations, Mastero projects, Projects) */
@@ -268,4 +273,154 @@ html.cg-editor .chat-scrollbar,
 html.cg-editor .custom-scrollbar,
 html.cg-editor [data-slot="sidebar-container"] * {
   scrollbar-color: color-mix(in oklab, var(--foreground) 28%, transparent) transparent;
+}
+
+/* ── 14. The sidebar's shape: the reference's sizes (website and desktop app, BOTH themes) ─────────────────────── */
+/* Sizes only, from the owner's reference screen (his ChatApp.tsx 413-437 and its SideItem, 2026-12-03). No colour is
+   set here: the colours are the ones of the push before this (section 7 for the dark sidebar, global.css for the
+   rest). The colours and the round left corners tried that evening were taken out again at the owner's word ("take
+   all colours back to which we used to have in last push", "don't add this curve, keep as old").
+   - the panel: 288px wide (marketing_ui/sidebar.tsx), square corners as before
+   - its header: 52px high, 16px from the left and 8px from the right; the name 17px semibold on a 24px line; its
+     buttons 36px squares with 8px corners and 18px icons, side by side with no gap
+   - New Chat and Schedule: 6px from the sides, and they stay in place while the list under them scrolls
+   - a row: 36px high, 10px corners, 10px side padding, 14px text on a 20px line, 8px between icon and text, 18px
+     icons, no gap between rows
+   - a section's name: 14px medium on an 18px line, 10px side padding, 10px under it, 24px above every section
+     after the first
+   - the list: 16px under New Chat and Schedule, 16px at its end
+   - with the sidebar closed: the button that opens it is a 36px square with 8px corners, 12px from the left */
+/* the header (Studio's: the one whose search box is not shown). The name's button is found by what it holds (the
+   name's own block, .grid), not by its slot: as a menu's trigger it carries the menu's slot name */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) {
+  height: 52px;
+  flex-shrink: 0;
+  justify-content: center;
+  gap: 0;
+  padding: 0 8px 0 16px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) :has(> .grid) {
+  height: 36px;
+  padding: 0;
+}
+/* (the name only: no logo sliding in beside it) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) :has(> .grid) > div:not(.grid) {
+  display: none;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) :has(> .grid) > .grid {
+  padding-left: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) .text-2xl {
+  font-size: 17px;
+  line-height: 24px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) .absolute {
+  right: 0;
+  gap: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) .absolute > button {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-header"]:has(> .hidden) .absolute > button svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+/* New Chat and Schedule: 6px from the sides, in place while the list scrolls, the list 16px under them */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) {
+  padding: 0 6px 16px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .pb-10:has(.cg-side-top) {
+  padding-bottom: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-top {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  margin: 0;
+  padding: 0 0 16px;
+  border-bottom: 0;
+  background-color: var(--sidebar-background);
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-top [data-slot="sidebar-menu-button"] svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-top [data-slot="sidebar-menu-button"] span {
+  font-weight: 400;
+}
+/* a row. A chat's row keeps its right padding (the room for its menu button), and its own height in the Compact
+   display (.py-1) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) [data-slot="sidebar-menu"] {
+  gap: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) [data-slot="sidebar-menu-button"] {
+  border-radius: 10px;
+  padding-left: 10px;
+  font-size: 14px;
+  line-height: 20px;
+  gap: 8px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) [data-slot="sidebar-menu-button"]:not(.py-1) {
+  height: 36px;
+  padding-top: 0;
+  padding-bottom: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) [data-slot="sidebar-menu-button"]:not(.pr-8) {
+  padding-right: 10px;
+}
+/* a project's and a group's row: the same shape */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) button.h-8.rounded-md.text-sm {
+  height: 36px;
+  border-radius: 10px;
+  padding-left: 10px;
+  gap: 8px;
+  line-height: 20px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group"]:has(> .cg-side-top) button.h-8.rounded-md.text-sm > svg {
+  stroke-width: 1.75;
+}
+/* a section's name (Pinned, Conversations, Mastero projects, Projects) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-label {
+  min-height: 0;
+  height: auto;
+  margin-top: 24px;
+  padding: 0 10px 10px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-label :is(span, button)[class~="text-xs"][class~="font-medium"] {
+  font-size: 14px;
+  line-height: 18px;
+  font-weight: 500;
+}
+/* (the first section of the list has no space above its name: Pinned, or the list's own heading when nothing is pinned) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group-content"] > :first-child .cg-side-label,
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-group-content"] > :first-child:not(:has(.cg-side-label)) + .cg-side-label {
+  margin-top: 0;
+}
+/* (a section's own outer space is the 24px above the next name, and its rows start right under its name) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-section {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] .cg-side-rows {
+  padding-top: 0;
+}
+/* The button that opens a closed sidebar, in the page's top bar */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] [data-slot="sidebar-trigger"] {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] [data-slot="sidebar-trigger"] svg {
+  width: 18px;
+  height: 18px;
+  stroke-width: 1.75;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] .studio-sidebar-btn {
+  top: 6px;
 }

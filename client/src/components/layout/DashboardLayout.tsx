@@ -237,8 +237,7 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
               <header className="flex h-14 shrink-0 items-center justify-center border-b border-border/50 px-4 bg-background/80 backdrop-blur-md sticky top-0 z-50 relative">
                 {/* Left: trigger */}
                 <div className="absolute left-4 flex items-center gap-2">
-                  <SidebarTrigger />
-                  <Separator orientation="vertical" className="h-4" />
+                  <SidebarTrigger whenClosed after={<Separator orientation="vertical" className="h-4" />} />
                 </div>
 
                 {/* Center: breadcrumb */}
@@ -284,7 +283,7 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
                   (AskAiPanel); a second one here sat on top of it (website, 2026-11-13) */}
               {isFullBleed && !location.pathname.includes("/agent") && !(import.meta.env.VITE_DESKTOP === "1" && location.pathname.split("/").includes("project")) && !(import.meta.env.VITE_EDITOR !== "1" && /\/studio\/(schedule|library|calls)(\/|$)/.test(location.pathname)) && (
                 <div className={`absolute z-50 ${location.pathname.split("/").includes("studio") && !location.pathname.split("/").includes("project") ? "studio-sidebar-btn top-2 left-3 right-3 flex items-center gap-1 pointer-events-none [&>*]:pointer-events-auto" : "top-4 left-4"}`}>
-                  <SidebarTrigger />
+                  <SidebarTrigger whenClosed />
                   {/* Studio: "project / chat" next to the button (the chat's name switches between the project's chats) */}
                   {location.pathname.split("/").includes("studio") && !/\/studio\/(schedule|library|calls|project)(\/|$)/.test(location.pathname) && <StudioChatCrumb />}
                 </div>

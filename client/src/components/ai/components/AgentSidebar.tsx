@@ -1507,7 +1507,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // Archived Only it is the one list's heading instead
   const conversationsOpen = !closedFolders.includes("none") || !!searchQuery;
   const listHeader = headerOnTop && (
-    <div className="group/conv flex items-center justify-between px-2 py-1.5">
+    <div className="cg-side-label group/conv flex items-center justify-between px-2 py-1.5">
       {controlsOnTop && !showsKind("conversations") ? (
         // (Conversations left out by the "Show" choice: no heading for it, only the list's controls stay on top)
         <span />
@@ -1544,7 +1544,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // project's folder is never listed here (folderChats lists a folder's own groups and chats; this is the folder of
   // the chats with no project)
   const conversationsSection = controlsOnTop && (
-    <div className="mb-2">
+    <div className="cg-side-section mb-2">
       {conversationsOpen && conversationsFolder && folderChats(conversationsFolder)}
     </div>
   );
@@ -1555,11 +1555,11 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   const masteroSection = isStudioMode && masteroFolders.length > 0 && !opts.archivedOnly && (IN_EDITOR || opts.groupBy === "project") && (
     // (opens and closes like Pinned: the arrow shows on hover)
     <Accordion defaultValue={["mastero"]} multiple className="w-full">
-      <AccordionItem value="mastero" className="border-none mb-2">
-        <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
+      <AccordionItem value="mastero" className="cg-side-section border-none mb-2">
+        <AccordionTrigger className="cg-side-label px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
           <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground/70"><MasteroMark className="size-3.5" /> Mastero projects</span>
         </AccordionTrigger>
-        <AccordionContent className="pb-0 pt-1 px-0">
+        <AccordionContent className="cg-side-rows pb-0 pt-1 px-0">
           {masteroFolders.map(renderFolder)}
         </AccordionContent>
       </AccordionItem>
@@ -1570,11 +1570,11 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // 2026-12-03. Group By: None and Archived Only are one list, which this same block draws, so it stays then)
   const projectsShown = !controlsOnTop || showsKind("projects");
   const studioProjects = (
-            <div className={headerOnTop && !controlsOnTop ? "" : "mt-1"}>
+            <div className={cn("cg-side-section", headerOnTop && !controlsOnTop ? "" : "mt-1")}>
               {/* (its own heading only when it is the Projects section under Conversations; Group By: None and Archived
                   Only are one list, whose heading is the list's first header above. Classgrid Code: as before) */}
               {(!headerOnTop || controlsOnTop) && (
-              <div className="group/projects flex items-center justify-between px-2 py-1.5">
+              <div className="cg-side-label group/projects flex items-center justify-between px-2 py-1.5">
                 <span className="text-xs font-medium text-muted-foreground/70">{opts.archivedOnly ? "Archived" : opts.groupBy === "none" ? "Chats" : "Projects"}</span>
                 {!headerOnTop && listControls}
               </div>
@@ -1681,7 +1681,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
       onPointerDown={startEdgeDrag}
       title={chatListShown ? "Drag left to hide the chat list" : "Drag right to show the chat list"}
       className="cg-strip-edge group fixed inset-y-0 z-30 hidden w-2 cursor-col-resize touch-none md:block"
-      style={{ left: chatListShown ? "calc(52px + 16rem - 4px)" : "48px" }}
+      style={{ left: chatListShown ? "calc(52px + 18rem - 4px)" : "48px" }}
     >
       <div className={cn("mx-auto h-full transition-all duration-200", edgeHeld ? "w-[2px] bg-foreground/40" : "w-px bg-transparent group-hover:w-[2px] group-hover:bg-foreground/25")} />
     </div>
@@ -1896,7 +1896,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
       </div>
       <div className={isCollapsed ? "hidden" : "contents"}>
       <SidebarGroup className="pt-1">
-        <div className="px-2 pb-3 mb-3 border-b border-border/50">
+        <div className="cg-side-top px-2 pb-3 mb-3 border-b border-border/50">{/* (cg-side-top, cg-side-label, cg-side-section, cg-side-rows: the names styles/chat-dark.css section 14 gives the reference's sizes to) */}
           <SidebarMenu>
             <SidebarMenuItem>
               <SidebarMenuButton 
@@ -1991,7 +1991,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
           {offlineList && <div className="px-2 pb-2 text-xs text-muted-foreground">{OFFLINE_CHAT_NOTE}</div>}
           {inCodeMode && !isStudioMode && (
             <div className="mb-3">
-              <div className="group/groups flex items-center justify-between px-2 py-1.5">
+              <div className="cg-side-label group/groups flex items-center justify-between px-2 py-1.5">
                 <span className="text-xs font-medium text-muted-foreground/70">Groups</span>
                 <button
                   type="button"
@@ -2019,11 +2019,11 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
           )}
           <Accordion defaultValue={["pinned", "today", "previous"]} multiple className="w-full">
             {pinnedSessions.length > 0 && (
-              <AccordionItem value="pinned" className="border-none mb-2">
-                <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
+              <AccordionItem value="pinned" className="cg-side-section border-none mb-2">
+                <AccordionTrigger className="cg-side-label px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
                   <span className="text-xs font-medium text-muted-foreground/70">Pinned</span>
                 </AccordionTrigger>
-                <AccordionContent className="pb-0 pt-1 px-0">
+                <AccordionContent className="cg-side-rows pb-0 pt-1 px-0">
                   <SidebarMenu>
                     {pinnedSessions.map(renderSessionItem)}
                   </SidebarMenu>
@@ -2032,8 +2032,8 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {!isStudioMode && (loading || todaySessions.length > 0 || filtering) && (
-            <AccordionItem value="today" className="border-none mb-2">
-              <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer justify-between w-full">
+            <AccordionItem value="today" className="cg-side-section border-none mb-2">
+              <AccordionTrigger className="cg-side-label px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer justify-between w-full">
                 <span className="text-xs font-medium text-muted-foreground/70 truncate mr-2">
                   {dateFilter && (dateFilter.from || dateFilter.to) ? 
                     (dateFilter.to && dateFilter.from && dateFilter.to.getTime() !== dateFilter.from.getTime() 
@@ -2059,7 +2059,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                   />
                 </div>
               </AccordionTrigger>
-              <AccordionContent className="pb-0 pt-1 px-0">
+              <AccordionContent className="cg-side-rows pb-0 pt-1 px-0">
                 <SidebarMenu>
                   {loading && (
                     <div className="px-2 py-1.5 space-y-3">
@@ -2077,7 +2077,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
 
             {!isStudioMode && (previousSessions.length > 0 || filtering) && (
             <AccordionItem value="previous" className="border-none">
-              <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer justify-between w-full">
+              <AccordionTrigger className="cg-side-label px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer justify-between w-full">
                 <span className="text-xs font-medium text-muted-foreground/70 truncate mr-2">Previous</span>
                 <div onClick={(e) => e.stopPropagation()} className={`pointer-events-auto shrink-0 flex items-center gap-1 justify-end transition-opacity ${filtering ? "" : "opacity-0 group-hover/acc-trigger:opacity-100 focus-within:opacity-100"}`}>
                   {dateFilter && (dateFilter.from || dateFilter.to) && (
@@ -2102,7 +2102,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                   />
                 </div>
               </AccordionTrigger>
-              <AccordionContent className="pb-0 pt-1 px-0">
+              <AccordionContent className="cg-side-rows pb-0 pt-1 px-0">
                 <SidebarMenu>
                   {!loading && previousSessions.length === 0 && <div className="px-2 text-xs text-muted-foreground py-2">{dateFilter && (dateFilter.from || dateFilter.to) ? "No chats in this period" : "No previous chats"}</div>}
                   {visiblePreviousSessions.map(renderSessionItem)}

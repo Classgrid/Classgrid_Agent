@@ -10,6 +10,8 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { Spinner } from "@/components/marketing_ui/spinner";
+import { shikiLangForFile, shikiLines } from "@/lib/shikiCode";
+import { useShikiTheme } from "@/lib/useShikiTheme";
 import { FileBadge, OPEN_LOCAL_FILE_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 import PptxPreview from "@/components/ai/components/pptx/PptxPreview";
 import pdfWorker from "../../../../node_modules/react-pdf/node_modules/pdfjs-dist/build/pdf.worker.min.mjs?url";
@@ -98,7 +100,7 @@ export function FileContent({ url, name, size, path }: { url: string; name: stri
   ) : BINARY.has(ext) || (size || 0) > MAX_TEXT_BYTES ? (
     <OpenOutside path={path} url={url} name={name} size={size} />
   ) : (
-    <TextView key={url} url={url} />
+    <TextView key={url} url={url} name={path || name} />
   );
 }
 
@@ -364,24 +366,44 @@ function MarkdownView({ url, path }: { url: string; path: string }) {
   );
 }
 
-// ── Text and code: with line numbers ─────────────────────────────────────────────────────────────────────────
-function TextView({ url }: { url: string }) {
+// ── Text and code: with line numbers, coloured ───────────────────────────────────────────────────────────────
+// The code is coloured with Shiki by the file's ending, in the page's light or dark theme, the same as the Files tab
+// and the chat's code blocks (lib/shikiCode.ts). Until 2026-12-03 this tab showed every file as plain white text (owner,
+// with a picture of a .css file: "why is it not showing colours as code"). The plain text shows first and while
+// Shiki loads; a file over 300,000 characters stays plain, as in the Files tab.
+const COLOUR_UP_TO = 300_000;
+function TextView({ url, name }: { url: string; name: string }) {
   const [text, setText] = useState<string | null>(null);
+  const theme = useShikiTheme();
+  const [coloured, setColoured] = useState<{ lines: string[]; for: string } | null>(null);
   useEffect(() => {
     let off = false;
     fetch(url).then((r) => r.text()).then((t) => { if (!off) setText(t.replace(/^﻿/, "")); }).catch(() => { if (!off) setText(""); });
     return () => { off = true; };
   }, [url]);
+  useEffect(() => {
+    if (text === null || text.length > COLOUR_UP_TO || text.slice(0, 8000).includes("\u0000")) return;
+    let off = false;
+    const key = `${theme}:${name}`;
+    shikiLangForFile(name)
+      .then((lang) => (lang === "text" ? null : shikiLines(text.replace(/\r\n/g, "\n"), lang, theme)))
+      .then((block) => { if (!off && block) setColoured({ lines: block.lines, for: key }); })
+      .catch(() => { /* (Shiki could not load: the plain text stays) */ });
+    return () => { off = true; };
+  }, [text, theme, name]);
   if (text === null) return <Centered><Spinner className="size-5" /></Centered>;
   if (text.slice(0, 8000).includes("\u0000")) return <Centered><p className="text-sm text-muted-foreground">This file isn't text, so it opens in your computer's own app.</p></Centered>;
   const lines = text.split(/\r?\n/);
+  const html = coloured && coloured.for === `${theme}:${name}` && coloured.lines.length === lines.length ? coloured.lines : null;
   return (
     <div className="absolute inset-0 overflow-auto bg-background">
       <pre className="min-w-max py-3 font-mono text-[12.5px] leading-5">
         {lines.map((l, i) => (
           <div key={i} className="flex">
             <span className="sticky left-0 w-12 shrink-0 select-none bg-background pr-4 text-right text-muted-foreground/60">{i + 1}</span>
-            <span className="pr-6 whitespace-pre">{l}</span>
+            {html
+              ? <span className="pr-6 whitespace-pre" dangerouslySetInnerHTML={{ __html: html[i] ?? "" }} />
+              : <span className="pr-6 whitespace-pre">{l}</span>}
           </div>
         ))}
       </pre>

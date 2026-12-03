@@ -84,7 +84,9 @@ import { PanelLeftIcon } from "lucide-react"
 
 const SIDEBAR_COOKIE_NAME = "sidebar_state"
 const SIDEBAR_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
-const SIDEBAR_WIDTH = "16rem"
+// (288px on the website and in the desktop app, the width of the owner's reference screen, 2026-12-03; Classgrid
+// Code's panel keeps 256px)
+const SIDEBAR_WIDTH = import.meta.env.VITE_EDITOR === "1" ? "16rem" : "18rem"
 const SIDEBAR_WIDTH_MOBILE = "18rem"
 const SIDEBAR_WIDTH_ICON = "4.5rem"
 const SIDEBAR_KEYBOARD_SHORTCUT = "b"
@@ -308,14 +310,25 @@ function Sidebar({
   )
 }
 
+// Website and desktop app (owner, 2026-12-03: "remove that icon, take sidebar instead of that"): the sidebar's button
+// is in the sidebar's own header, where the mode switcher's arrows were (AppSidebar.tsx). A page's top bar still has
+// one, but only to bring a closed sidebar back: `whenClosed` draws nothing while the sidebar is open (on a phone the
+// sidebar is a sheet over the page, so the top bar's button always shows there; Classgrid Code's panel keeps its own).
+// `after`: what follows the button in that bar (a divider), drawn only with it.
+const BUTTON_IN_SIDEBAR = import.meta.env.VITE_EDITOR !== "1"
+
 function SidebarTrigger({
   className,
   onClick,
+  whenClosed = false,
+  after = null,
   ...props
-}: React.ComponentProps<"button">) {
-  const { toggleSidebar } = useSidebar()
+}: React.ComponentProps<"button"> & { whenClosed?: boolean; after?: React.ReactNode }) {
+  const { toggleSidebar, state, isMobile } = useSidebar()
+  if (whenClosed && BUTTON_IN_SIDEBAR && !isMobile && state === "expanded") return null
 
   return (
+    <>
     <button
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
@@ -332,6 +345,8 @@ function SidebarTrigger({
       <PanelLeftIcon className="h-4 w-4" />
       <span className="sr-only">Toggle Sidebar</span>
     </button>
+    {after}
+    </>
   )
 }
 

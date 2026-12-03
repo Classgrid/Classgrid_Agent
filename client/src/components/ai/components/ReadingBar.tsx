@@ -86,7 +86,9 @@ export function ReadingBar({ className }: { className?: string }) {
     <div
       role="group"
       aria-label="Read aloud player"
-      className={cn("rounded-2xl border border-border !bg-white dark:!bg-[#0f0f0f] shadow-sm px-3 pt-2.5 pb-3", className)}
+      // (relative z-20: the bar is its own layer above the messages. Without one, a message's own buttons and time,
+      // which are positioned, were drawn over the bar where the two met, in both themes; owner, 2026-12-03)
+      className={cn("relative z-20 rounded-2xl border border-border !bg-white dark:!bg-[#0f0f0f] shadow-sm px-3 pt-2.5 pb-3", className)}
     >
       <div className="flex items-center gap-2 pb-2.5">
         {ended ? (

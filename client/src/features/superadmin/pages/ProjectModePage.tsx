@@ -926,7 +926,7 @@ export function ProjectModePage() {
       )}
       {stripDragging && createPortal(<div className="fixed inset-0 z-[200] cursor-col-resize select-none" />, document.body)}
       {inTitleBar(<div className={titleSlot ? "flex-1 min-w-0 h-full flex items-center gap-3" : "shrink-0 flex items-center gap-3 h-8 box-content py-4 pl-16 pr-4 border-b border-border"}>{/* same height as the AI panel header, so both lines meet */}
-        {titleSlot && <SidebarTrigger />}
+        {titleSlot && <SidebarTrigger whenClosed />}
         {titleSlot && canCommand && localFolder && !folder && localEditor?.url && <DesktopMenuBar menus={editorMenus(editorCommand, pickAndOpenFolder)} />}
         {showEditor ? (
           <>

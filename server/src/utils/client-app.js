@@ -25,4 +25,15 @@ export const isPhoneApp = (req) => {
   return app === "android" || app === "ios";
 };
 
-export const isWebsite = (req) => isWebsiteOrigin(req?.headers?.origin) || isPhoneApp(req);
+// The website run on a developer's own computer (vite dev, client/vite.config.js: port 5173, or 5180 as the owner
+// runs it) is the website too. Its pages ask the live server directly (client/.env.local names api.classgrid.in),
+// so their origin is http://localhost:<port>; taken for the desktop app, the local site was sent the desktop app's
+// chat lists while a chat started there was filed as a website chat, so a new chat never showed in its own sidebar
+// (owner, 2026-12-03: "why that four dot is late"). The desktop app's own pages are on other ports (47821, or
+// CG_PORT), so they are not touched.
+// Only for telling the two apps apart: NOT in isWebsiteOrigin above, which also decides where a password reset link
+// may point (auth.controller.js resetLinkBase) and must name Classgrid's real sites only.
+const LOCAL_WEBSITE_ORIGINS = new Set(["http://localhost:5173", "http://localhost:5180", "http://127.0.0.1:5173", "http://127.0.0.1:5180"]);
+const isLocalWebsiteOrigin = (origin) => LOCAL_WEBSITE_ORIGINS.has(String(origin || "").toLowerCase().replace(/\/$/, ""));
+
+export const isWebsite = (req) => isWebsiteOrigin(req?.headers?.origin) || isLocalWebsiteOrigin(req?.headers?.origin) || isPhoneApp(req);

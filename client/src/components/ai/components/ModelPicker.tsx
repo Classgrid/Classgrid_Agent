@@ -159,17 +159,27 @@ interface ModelPickerProps {
   studio?: boolean;
 }
 
-// How hard the AI thinks: Fast (quick, short answers), Normal, or Deep (checks its work twice). Kept across reloads.
-export type ThinkingLevel = "fast" | "normal" | "deep";
+// How hard the AI thinks, Claude's five effort levels (owner, 2026-12-03): Low, Medium, High, Extra high and Max. The
+// first three keep their old ids (fast / normal / deep: saved settings and the plans' thinking modes use them). Kept
+// across reloads.
+export type ThinkingLevel = "fast" | "normal" | "deep" | "xhigh" | "max";
+const THINKING_IDS: ThinkingLevel[] = ["fast", "normal", "deep", "xhigh", "max"];
+const isThinkingLevel = (v: unknown): v is ThinkingLevel => THINKING_IDS.includes(v as ThinkingLevel);
 const THINKING_KEY = "cg_thinking_level";
 export function getThinkingLevel(): ThinkingLevel {
   try {
     const v = localStorage.getItem(THINKING_KEY);
-    return v === "fast" || v === "deep" ? v : "normal";
+    return isThinkingLevel(v) ? v : "normal";
   } catch {
     return "normal";
   }
 }
+/** What the server is sent as `effort` (undefined: Medium, the model's own default) */
+export function effortOf(level: ThinkingLevel): "low" | "high" | "xhigh" | "max" | undefined {
+  return level === "fast" ? "low" : level === "deep" ? "high" : level === "xhigh" ? "xhigh" : level === "max" ? "max" : undefined;
+}
+/** The plan's thinking mode a level needs (a plan lists fast, normal, deep: High, Extra high and Max are its deep) */
+export const planModeOf = (level: ThinkingLevel) => (level === "xhigh" || level === "max" ? "deep" : level);
 // The level set from outside the picker (a model and effort picked on the phone for this chat, Remote PC): saved,
 // and every open picker shows it
 export const THINKING_LEVEL_EVENT = "cg:thinking-level";
@@ -178,11 +188,12 @@ export function setThinkingLevel(level: ThinkingLevel) {
   try { window.dispatchEvent(new CustomEvent(THINKING_LEVEL_EVENT, { detail: level })); } catch { /* no window */ }
 }
 const THINKING_LEVELS: { id: ThinkingLevel; label: string; hint: string }[] = [
-  // (shown as Claude's effort names, Low, Medium and High: owner, 2026-12-03, "in the same way"; the ids stay
-  // fast / normal / deep, which the server and the saved settings use. They were shown as Fast, Normal and Deep.)
+  // (Claude's effort names: owner, 2026-12-03, "low, medium, high, extra high and max". They were Fast, Normal, Deep.)
   { id: "fast", label: "Low", hint: "Quick, short answers" },
   { id: "normal", label: "Medium", hint: "The usual" },
   { id: "deep", label: "High", hint: "Thinks longer, checks its work twice" },
+  { id: "xhigh", label: "Extra high", hint: "Thinks longer still, for hard problems" },
+  { id: "max", label: "Max", hint: "The most thinking the model can do: slowest, uses your limits fastest" },
 ];
 
 // Claude Fable (a family: 5.2, 5.1, and later ones) comes with the plan only (Pro and Max; owner, 2026-11-15: no
@@ -225,7 +236,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
 
   const [thinking, setThinkingState] = React.useState<ThinkingLevel>(getThinkingLevel);
   React.useEffect(() => {
-    const on = (e: Event) => { const v = (e as CustomEvent).detail; if (v === "fast" || v === "normal" || v === "deep") setThinkingState(v); };
+    const on = (e: Event) => { const v = (e as CustomEvent).detail; if (isThinkingLevel(v)) setThinkingState(v); };
     window.addEventListener(THINKING_LEVEL_EVENT, on);
     return () => window.removeEventListener(THINKING_LEVEL_EVENT, on);
   }, []);
@@ -236,7 +247,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
   // The plan's thinking levels (plans on); a saved level outside them goes back to Normal
   const planModes = access?.plan?.thinkingModes;
   React.useEffect(() => {
-    if (planModes && planModes.length && !planModes.includes(thinking)) setThinking("normal");
+    if (planModes && planModes.length && !planModes.includes(planModeOf(thinking))) setThinking("normal");
   }, [planModes, thinking]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The menu's two parts (owner, 2026-12-03): Claude in the menu itself, every other group under "More models"
@@ -309,7 +320,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
           {selected ? <ModelLogoImg logo={selected.logo} className="h-3.5 w-3.5 @max-[28rem]:hidden" /> : null}
           <span className="hidden sm:inline @max-[28rem]:hidden">{selected ? selected.name : "Auto"}</span>
           {!selected && <span className="sm:hidden @max-[28rem]:hidden">Auto</span>}
-          {thinking !== "normal" && <span className="hidden sm:inline @max-[40rem]:hidden text-muted-foreground/80">· {thinking === "fast" ? "Fast" : "Deep"}</span>}
+          {thinking !== "normal" && <span className="hidden sm:inline @max-[40rem]:hidden text-muted-foreground/80">· {THINKING_LEVELS.find((t) => t.id === thinking)?.label}</span>}
           <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
         </button>
         )}
@@ -345,7 +356,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
             <div className="px-2 pt-1.5 pb-2 text-xs leading-5 text-muted-foreground">Higher effort means more thorough answers, but takes longer and uses your limits faster.</div>
             {THINKING_LEVELS.map((t) => {
               // Plans on: a level outside the plan (Deep on Free) can't be picked
-              const locked = !!planModes && planModes.length > 0 && !planModes.includes(t.id);
+              const locked = !!planModes && planModes.length > 0 && !planModes.includes(planModeOf(t.id));
               return (
                 <DropdownMenuItem
                   key={t.id}
