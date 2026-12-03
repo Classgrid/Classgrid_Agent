@@ -649,7 +649,7 @@ const WHY = {
     restart: "the Classgrid server restarted while you were working",
     email: "the user sent you a new email at agent@classgrid.in (it is in the messages below, with any attachments as links)",
     // (a task is woken for each helper that finishes, since 2026-11-21: others may still be working)
-    helpers: "one or more of your Project Mode helpers finished their work after your last run ended (read their reports with check_helpers; a helper that is still working wakes you by itself when it finishes, so do not wait for it; then continue)",
+    helpers: "one or more of your helpers finished their work after your last run ended (read their reports with check_helpers; a helper that is still working wakes you by itself when it finishes, so do not wait for it; then continue)",
 };
 
 // Wakes this chat's open task, e.g. when its helpers finish after the run that started them has ended

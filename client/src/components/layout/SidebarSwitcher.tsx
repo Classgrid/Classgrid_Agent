@@ -196,7 +196,7 @@ export function SidebarSwitcher({ user }: { user: { role?: string; name?: string
             sideOffset={4}
           >
             <DropdownMenuLabel className="text-xs text-muted-foreground font-semibold uppercase tracking-wider py-2">
-              Switch Mode
+              Go to
             </DropdownMenuLabel>
             {/* (Project is not in this menu: it is in Studio's left sidebar, under Calls; owner, 2026-11-16) */}
             {[

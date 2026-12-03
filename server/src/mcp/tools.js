@@ -349,7 +349,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'run_code',
-    description: 'Execute Python or JavaScript code securely in the AWS EC2 Docker Sandbox. Use this for calculations, data analysis, or executing scripts. CRITICAL: DO NOT use this tool to generate PDFs (no ReportLab). ALWAYS use the native generate_pdf tool instead. Files are in /data (this chat\x27s folder; /data/scratch is for test and trial files and is cleaned automatically). In a Project Mode chat, /data is the user\x27s project itself (the same files their code editor shows at /home/workspace/projects/<id>, which also works as a path) and commands start there.',
+    description: 'Execute Python or JavaScript code securely in the AWS EC2 Docker Sandbox. Use this for calculations, data analysis, or executing scripts. CRITICAL: DO NOT use this tool to generate PDFs (no ReportLab). ALWAYS use the native generate_pdf tool instead. Files are in /data (this chat\x27s folder; /data/scratch is for test and trial files and is cleaned automatically). In a project chat, /data is the user\x27s project itself (the same files their code editor shows at /home/workspace/projects/<id>, which also works as a path) and commands start there.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -374,7 +374,7 @@ export const getMcpTools = () => [
 
   {
     name: 'mastero_ask',
-    description: "Mastero (Studio, Classgrid desktop app): only after a [SYSTEM: Mastero] message says the user's folder was put on GitHub (never on your own, and never once the project is a Mastero project), show the user a card on the chat box that asks for the project's name (ask \"name\", with your suggestion), its photo/logo (ask \"logo\"), or, last, the user's confirmation that makes it a Mastero project (ask \"confirm\"). The card saves the answer itself and the answer comes back as the user's next message. One card at a time, in that order; end your answer right after calling it.",
+    description: "Mastero (Classgrid desktop app, the chat page): only after a [SYSTEM: Mastero] message says the user's folder was put on GitHub (never on your own, and never once the project is a Mastero project), show the user a card on the chat box that asks for the project's name (ask \"name\", with your suggestion), its photo/logo (ask \"logo\"), or, last, the user's confirmation that makes it a Mastero project (ask \"confirm\"). The card saves the answer itself and the answer comes back as the user's next message. One card at a time, in that order; end your answer right after calling it.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -387,7 +387,7 @@ export const getMcpTools = () => [
 
   {
     name: 'rename_project',
-    description: "Rename the Classgrid project open in this chat (the name the user sees in Project Mode). Fails if the user already has a project with that name.",
+    description: "Rename the Classgrid project open in this chat (the name the user sees for the project). Fails if the user already has a project with that name.",
     inputSchema: {
       type: 'object',
       properties: {
@@ -399,7 +399,7 @@ export const getMcpTools = () => [
 
   {
     name: 'list_project_files',
-    description: 'List the files and folders of the Project Mode project open in this chat (the same code the user sees in the code editor). node_modules and .git are left out.',
+    description: 'List the files and folders of the project open in this chat (the same code the user sees in the code editor). node_modules and .git are left out.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -410,7 +410,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'view_project_file',
-    description: 'Read a file of the open Project Mode project, with line numbers: up to 2000 lines at a time (a very long line is cut at 2000 characters). A file of any size (up to 300 MB) can be read in pieces: start_line jumps anywhere, e.g. line 500000. Read the part you need; for a big file, find the place with search_project first.',
+    description: 'Read a file of the open project, with line numbers: up to 2000 lines at a time (a very long line is cut at 2000 characters). A file of any size (up to 300 MB) can be read in pieces: start_line jumps anywhere, e.g. line 500000. Read the part you need; for a big file, find the place with search_project first.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -460,7 +460,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'write_project_file',
-    description: 'Create a new file in the open Project Mode project, or replace a whole existing file with overwrite: true (only a file you read in this chat and nobody changed since). Folders are created as needed. The user sees it in the code editor right away. For a few changes in an existing file use edit_project_file instead; overwrite is for rewriting most of a file.',
+    description: 'Create a new file in the open project, or replace a whole existing file with overwrite: true (only a file you read in this chat and nobody changed since). Folders are created as needed. The user sees it in the code editor right away. For a few changes in an existing file use edit_project_file instead; overwrite is for rewriting most of a file.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -473,7 +473,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'edit_project_file',
-    description: 'Change parts of a file in the open Project Mode project without rewriting it. Each edit replaces old_text (exact text from the file) with new_text; several edits in different places can be done in one call. start_line and end_line limit where old_text is looked for. Nothing is changed if any edit does not match.',
+    description: 'Change parts of a file in the open project without rewriting it. Each edit replaces old_text (exact text from the file) with new_text; several edits in different places can be done in one call. start_line and end_line limit where old_text is looked for. Nothing is changed if any edit does not match.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -499,7 +499,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'push_project_to_github',
-    description: 'Commit all changes in the open Project Mode project, push them to a classgrid/ branch of its GitHub repo and open (or update) a pull request for the repo owner to review and merge. Returns the pull request link. With direct_to_main: true it instead pushes straight to the repo\'s main branch with the user\'s own GitHub account, with no pull request.',
+    description: 'Commit all changes in the open project, push them to a classgrid/ branch of its GitHub repo and open (or update) a pull request for the repo owner to review and merge. Returns the pull request link. With direct_to_main: true it instead pushes straight to the repo\'s main branch with the user\'s own GitHub account, with no pull request.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -512,7 +512,7 @@ export const getMcpTools = () => [
 
   {
     name: 'create_github_repo_for_project',
-    description: 'Create a new GitHub repo on the user\'s connected GitHub account, or in a GitHub organization, for the open Project Mode project (only when it has no repo yet), link it to the project, and push the project\'s files to it. The repo is made with the user\'s own GitHub account, so an organization only works if the user may make repos in it.',
+    description: 'Create a new GitHub repo on the user\'s connected GitHub account, or in a GitHub organization, for the open project (only when it has no repo yet), link it to the project, and push the project\'s files to it. The repo is made with the user\'s own GitHub account, so an organization only works if the user may make repos in it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -527,7 +527,7 @@ export const getMcpTools = () => [
 
   {
     name: 'search_project_by_meaning',
-    description: 'Search the open Project Mode project by meaning, not exact words (e.g. "how does login work" also finds signIn or checkPassword). Returns the best matching code places with file paths, line numbers and a short preview. The first search on a big project can take a minute or two; later ones are fast.',
+    description: 'Search the open project by meaning, not exact words (e.g. "how does login work" also finds signIn or checkPassword). Returns the best matching code places with file paths, line numbers and a short preview. The first search on a big project can take a minute or two; later ones are fast.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -539,7 +539,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'bulk_read_project',
-    description: 'Ask the file reader (a fast, low-cost model) a question about files of the open Project Mode project. It reads the whole files and answers in short bullets with exact names and path:line places, so you get the answer without loading the files yourself. Use it to understand big files (over 350 lines) or several files at once. Its answer is a summary: before editing, read the exact lines with view_project_file start_line and end_line. It does not do hard thinking: debugging, design and safety checks stay with you.',
+    description: 'Ask the file reader (a fast, low-cost model) a question about files of the open project. It reads the whole files and answers in short bullets with exact names and path:line places, so you get the answer without loading the files yourself. Use it to understand big files (over 350 lines) or several files at once. Its answer is a summary: before editing, read the exact lines with view_project_file start_line and end_line. It does not do hard thinking: debugging, design and safety checks stay with you.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -551,7 +551,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'write_project_file_from_spec',
-    description: 'Create a NEW file in the open Project Mode project without writing its code yourself: the file writer (a fast, low-cost model) writes it from your spec, following the reference files you give, and saves it. You get back only the file name and line count, never the code. Use it for routine files that follow an existing pattern (tests, boilerplate, simple components, config, data files). Write tricky logic yourself with write_project_file. Only for files that do not exist yet.',
+    description: 'Create a NEW file in the open project without writing its code yourself: the file writer (a fast, low-cost model) writes it from your spec, following the reference files you give, and saves it. You get back only the file name and line count, never the code. Use it for routine files that follow an existing pattern (tests, boilerplate, simple components, config, data files). Write tricky logic yourself with write_project_file. Only for files that do not exist yet.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -564,7 +564,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'start_background_command',
-    description: 'Start a long-running command in the open Project Mode project (a dev server, a build, a test suite) in the background, so you can keep working while it runs (up to 30 minutes, at most 3 at once). Returns a job_id. Never use it for a quick command that finishes on its own (a check, an install, ssh): run that with execute_terminal_command, which waits and gives the whole output at once.',
+    description: 'Start a long-running command in the open project (a dev server, a build, a test suite) in the background, so you can keep working while it runs (up to 30 minutes, at most 3 at once). Returns a job_id. Never use it for a quick command that finishes on its own (a check, an install, ssh): run that with execute_terminal_command, which waits and gives the whole output at once.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -598,7 +598,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'run_project_helpers',
-    description: 'Send 1 to 5 helper agents to work on the open Project Mode project at the same time (at most 5 working at once). For each helper you choose its task, its model, and whether it may change the project. A read-only helper explores (list, read, search) and returns a full report with file paths and line numbers. Every helper also has your other tools: the web (search_web, open_url) from the start, and connected apps, pictures, documents and the rest through its own load_tools, so a helper can research on the web or work in a connected app. A helper cannot start helpers of its own or message other sessions or chats. A helper with can_edit also writes and edits files and runs commands to really do the work; give each one its own files so helpers do not edit the same file. Helpers never push to GitHub. They always work in the background and you stay free: tell the user what the helpers are doing and end your answer; the user can keep talking to you, you can send helpers messages with message_helper and read their notes and reports with check_helpers, and the report of each helper reaches you by itself when it finishes, to tell the user. A helper that fails restarts by itself and falls back to other models. If one still stops before it finished (a model problem, the connection, the person\'s usage), start that same helper again with restart_helper: it keeps everything it did and carries on from where it stopped; never start a new helper for the same work. Never tell the user helpers are working unless this tool answered "Started" in this run (check_helpers shows who is really working). Their tokens are charged like the chat.',
+    description: 'Send 1 to 5 helper agents to work on the open project at the same time (at most 5 working at once). For each helper you choose its task, its model, and whether it may change the project. A read-only helper explores (list, read, search) and returns a full report with file paths and line numbers. Every helper also has your other tools: the web (search_web, open_url) from the start, and connected apps, pictures, documents and the rest through its own load_tools, so a helper can research on the web or work in a connected app. A helper cannot start helpers of its own or message other sessions or chats. A helper with can_edit also writes and edits files and runs commands to really do the work; give each one its own files so helpers do not edit the same file. Helpers never push to GitHub. They always work in the background and you stay free: tell the user what the helpers are doing and end your answer; the user can keep talking to you, you can send helpers messages with message_helper and read their notes and reports with check_helpers, and the report of each helper reaches you by itself when it finishes, to tell the user. A helper that fails restarts by itself and falls back to other models. If one still stops before it finished (a model problem, the connection, the person\'s usage), start that same helper again with restart_helper: it keeps everything it did and carries on from where it stopped; never start a new helper for the same work. Never tell the user helpers are working unless this tool answered "Started" in this run (check_helpers shows who is really working). Their tokens are charged like the chat.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -613,7 +613,7 @@ export const getMcpTools = () => [
               restart_helper: { type: 'number', description: 'The number of a helper of this chat that stopped or failed before it finished: that same helper is started again (same number, task, tools and model) and carries on from where it stopped, with everything it did still in front of it. Give nothing else with it, or task with new words for it.' },
               model: { type: 'string', description: 'Model for this helper, by its name in the model list (e.g. "DeepSeek V4.1 Flash", "Claude Sonnet 5.5", "GLM 5.3", "Kimi K2.7 Code"). Pick a cheap fast model for simple work and a stronger one for hard work. Empty = a default.' },
               can_edit: { type: 'boolean', description: 'true = it may write and edit files and run commands; false (default) = read only.' },
-              browser: { type: 'boolean', description: 'Studio Mode: true = this helper is the Browser worker. It drives the user\'s live browser (open, click, type, read pages) instead of working on files.' },
+              browser: { type: 'boolean', description: 'Chat page with the side pane: true = this helper is the Browser worker. It drives the user\'s live browser (open, click, type, read pages) instead of working on files.' },
               type: { type: 'string', description: 'A helper type made with define_helper (its name): the helper gets that type\'s role and, unless given here, its model and can_edit.' },
               with_chat: { type: 'boolean', description: 'true = the helper also gets this chat\'s recent conversation (what the user asked and what was done so far), so you don\'t have to explain it all in the task.' },
               worktree: { type: 'boolean', description: 'A project from a folder on the user\'s computer (a Git repository), with can_edit: true = this helper works in its own copy of the project (git worktree) on its own branch, so helpers never edit the same files. Its report says the branch; merge it afterwards with git merge in the terminal.' }
@@ -626,7 +626,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'message_helper',
-    description: 'Send a message to a Project Mode helper that is still working (e.g. new instructions, an answer to its question, a correction). A helper that is waiting for your answer has it at once; another reads it with the result of its next step. The notes and questions a helper sends reach you by themselves, with the result of your next step or as a message that wakes this chat: answer a question with this tool right away.',
+    description: 'Send a message to a helper that is still working (e.g. new instructions, an answer to its question, a correction). A helper that is waiting for your answer has it at once; another reads it with the result of its next step. The notes and questions a helper sends reach you by themselves, with the result of your next step or as a message that wakes this chat: answer a question with this tool right away.',
     inputSchema: {
       type: 'object',
       properties: { helper: { type: 'number', description: 'Helper number, as given when it started.' }, message: { type: 'string' } },
@@ -635,7 +635,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'check_helpers',
-    description: 'See how the Project Mode helpers are doing: which are still working, new notes and questions they sent you, and the full report of each helper that finished (each report is given once). Can wait up to 120 seconds for something new.',
+    description: 'See how the helpers are doing: which are still working, new notes and questions they sent you, and the full report of each helper that finished (each report is given once). Can wait up to 120 seconds for something new.',
     inputSchema: {
       type: 'object',
       properties: { wait_seconds: { type: 'number', description: 'Wait up to this many seconds (0-120) for a new note or a finished helper. 0 = answer now.' } }
@@ -643,7 +643,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'update_project_github_repo',
-    description: 'Change the open Project Mode project\'s GitHub repo: rename it, or change its description, website or public/private setting. A rename is also saved on the project, so pushing keeps working.',
+    description: 'Change the open project\'s GitHub repo: rename it, or change its description, website or public/private setting. A rename is also saved on the project, so pushing keeps working.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -669,7 +669,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'execute_terminal_command',
-    description: 'Executes a native bash/terminal command directly on the host computer. You can use this to run curl, tesseract, Python, or system utilities. Files are in /data (this chat\x27s folder; /data/scratch is for test and trial files and is cleaned automatically). In a Project Mode chat, /data is the user\x27s project itself (the same files their code editor shows at /home/workspace/projects/<id>, which also works as a path) and commands start there.',
+    description: 'Executes a native bash/terminal command directly on the host computer. You can use this to run curl, tesseract, Python, or system utilities. Files are in /data (this chat\x27s folder; /data/scratch is for test and trial files and is cleaned automatically). In a project chat, /data is the user\x27s project itself (the same files their code editor shows at /home/workspace/projects/<id>, which also works as a path) and commands start there.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -4409,7 +4409,7 @@ export const handleToolCall = async (name, args, context = {}) => {
       const { userEmail = '', sessionId = 'default' } = context;
       // Classgrid Cloud is for simple HTML sites made in a chat with no project, not for Project Mode projects
       if (await projectForChat(sessionId).catch(() => null)) {
-        return { content: [{ type: 'text', text: 'Classgrid Cloud publishing is not available in Project Mode. Projects are published through GitHub and Vercel.' }], isError: true };
+        return { content: [{ type: 'text', text: 'Classgrid Cloud publishing is not available in a project chat. Projects are published through GitHub and Vercel.' }], isError: true };
       }
       const site = String(args.site || '').trim().toLowerCase();
       if (!/^[a-z0-9](?:[a-z0-9-]{1,38}[a-z0-9])$/.test(site)) {
@@ -6523,13 +6523,13 @@ ${lines}` }] };
       if (operation === 'create_repo' || operation === 'push_sandbox_files') {
         const project = context.sessionId ? await projectForChat(context.sessionId).catch(() => null) : null;
         if (project?.repo && (operation === 'create_repo' || `${owner}/${repo}`.toLowerCase() !== project.repo.toLowerCase())) {
-          return { content: [{ type: 'text', text: `Not done: this Project Mode project is already linked to the GitHub repo ${project.repo}, so a new or different repo would be a duplicate. Its changes go to ${project.repo} with push_project_to_github.` }] };
+          return { content: [{ type: 'text', text: `Not done: this project is already linked to the GitHub repo ${project.repo}, so a new or different repo would be a duplicate. Its changes go to ${project.repo} with push_project_to_github.` }] };
         }
         if (project && !project.repo && operation === 'create_repo') {
-          return { content: [{ type: 'text', text: 'Not done: in a Project Mode chat the repo is made with create_github_repo_for_project, which also links it to the project and pushes its files.' }] };
+          return { content: [{ type: 'text', text: 'Not done: in a project chat the repo is made with create_github_repo_for_project, which also links it to the project and pushes its files.' }] };
         }
         if (project?.repo && operation === 'push_sandbox_files') {
-          return { content: [{ type: 'text', text: `Not done: Project Mode files are pushed to ${project.repo} with push_project_to_github.` }] };
+          return { content: [{ type: 'text', text: `Not done: project files are pushed to ${project.repo} with push_project_to_github.` }] };
         }
       }
 

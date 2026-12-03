@@ -10,7 +10,7 @@ const onComputer = () => typeof window !== "undefined" && !!(window as unknown a
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   { id: "classgrid-guide", description: "Answer from the Classgrid AI guide", icon: BookOpen },
-  { id: "studio-guide", description: "Answer from the Studio Mode guide", icon: AppWindow },
+  { id: "studio-guide", description: "Answer from the chat and side pane guide", icon: AppWindow },
   { id: "project-guide", description: "Answer from the Project guide", icon: CodeXml },
   // What to make, by its name (owner, 2026-11-21: a model asked for "a /p page" made a picture instead): an artifact
   // is a web page in HTML that opens beside the chat (publish_page), a doc is writing to keep editing (create_doc)

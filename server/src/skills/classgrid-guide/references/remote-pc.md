@@ -27,7 +27,7 @@ There is nothing to pair: the phone and the computer are signed in to the same C
     their output, helpers, pictures, the answer).
 -   The box is the normal chat box: **+** for photos and files, the **mic**, the **model picker** (shared with the
     computer: a model picked on the phone becomes the chat's model there too), the **permission mode** (Request
-    Review, Default, Auto, Turbo), the **"/"** commands of Studio and Project chats, **Stop**.
+    Review, Default, Auto, Turbo), the **"/"** commands, **Stop**.
 -   When the computer needs your OK for a step, a **permission card** opens above the box (allow this time, always
     in this chat, always, or No with what to do instead). A phone notification "Your computer needs your OK" comes
     when the app is not open.

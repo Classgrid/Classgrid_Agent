@@ -1,18 +1,18 @@
-# Project Mode
+# The Project page
 
-Project Mode (Classgrid Code) is a VS Code editor in the browser with the Classgrid AI panel beside it: open a GitHub repo, ask the agent to build, fix or explain code, check its changes, and send the work back to GitHub.
+The Project page (Classgrid Code in the browser) is a VS Code editor in the browser with the Classgrid AI panel beside it: open a GitHub repo, ask the agent to build, fix or explain code, check its changes, and send the work back to GitHub.
 
-## 1. Open Project Mode
+## 1. Open the Project page
 
 - Go to chat.classgrid.in and sign in.
-- Project Mode is part of Studio, Classgrid's one mode: click **Project** in Studio's left sidebar, under Calls. Its address is chat.classgrid.in/c/studio/project. The left sidebar is Studio's, with Studio's search.
+- The Project page is a page, not a mode (Classgrid has no modes: Classgrid AI is one agent). Click **Project** in the left sidebar, under Calls. Its address is chat.classgrid.in/c/studio/project. The left sidebar and its search are the same as in the chat.
 - Each project keeps its own chats. A chat that belongs to no project is a conversation: conversations are listed under **Conversations** at the top of the sidebar and are never mixed with a project's chats. In the phone app, a conversation can be moved into a project with **Move to project** (long-press the chat).
 
 ## 2. GitHub is required
 
-Project Mode only works with GitHub. Code is kept on GitHub, never on Classgrid's servers.
+The Project page only works with GitHub. Code is kept on GitHub, never on Classgrid's servers.
 
-- **Connect GitHub**: the first visit shows **Connect GitHub to use Project Mode**. Click **Connect GitHub**, sign in, allow access. If the link breaks later, the button says **Reconnect GitHub**.
+- **Connect GitHub**: the first visit shows **Connect GitHub to use Project**. Click **Connect GitHub**, sign in, allow access. If the link breaks later, the button says **Reconnect GitHub**.
 - **Install the Classgrid app**: a card on the Projects page asks for it. Click **Install app**, choose the account or organisation and the repos, confirm. You come back to "Classgrid app installed".
 - Opening a project whose repo lacks the app shows an **Install the Classgrid app** window with **Install app**. Inside the editor, the same problem shows a banner: "Install the Classgrid app on {repo}." with an **Install Classgrid app** button.
 
@@ -83,12 +83,12 @@ Project Mode only works with GitHub. Code is kept on GitHub, never on Classgrid'
 
 ## 9. Permissions
 
-The agent's permission mode (**Request Review**, **Default**, **Auto**, **Turbo**) is shared with Studio Mode; see [settings.md](settings.md) (Permissions) or `https://classgrid.in/docs/studio-permissions`.
+The agent's permission mode (**Request Review**, **Default**, **Auto**, **Turbo**) is shared with the chat; see [settings.md](settings.md) (Permissions) or `https://classgrid.in/docs/studio-permissions`.
 
 ## 10. FAQ
 
 - **Do I need GitHub?** Yes. Connect GitHub and install the Classgrid app on the repo.
-- **Can I see my site running inside Project Mode?** No live preview link. Deploy a Vercel preview instead.
+- **Can I see my site running inside the Project page?** No live preview link. Deploy a Vercel preview instead.
 - **I closed the tab without pushing. Is my work lost?** No. About 5 minutes later it is saved to a `classgrid-backup-…` branch.
 - **Does "Accept all" save to GitHub?** No. Use **Push to GitHub**.
 - **Can I open a branch other than the default?** No. Opening downloads the default branch (or the open Classgrid pull request's branch).

@@ -1,25 +1,27 @@
 ---
 name: classgrid-guide
-description: Guide and sitemap for Classgrid AI (chat.classgrid.in, the Windows desktop app and the Android phone app): Studio (its one mode, with Conversations and Projects), Project Mode (the code editor in Studio), the desktop app, settings and permissions, and everything the agent connects to (WhatsApp, email, schedules, plugins, GitHub, Vercel). Use it when the user asks how to use, set up or change anything in Classgrid AI, what Classgrid can do, how it compares with other AI tools, about plans, limits, usage or top-ups, or where to download the apps.
+description: Guide and sitemap for Classgrid AI (chat.classgrid.in, the Windows desktop app and the Android phone app): the chat (with Conversations and Projects) and its side pane, the Project page (the code editor), the desktop app, settings and permissions, and everything the agent connects to (WhatsApp, email, schedules, plugins, GitHub, Vercel). Use it when the user asks how to use, set up or change anything in Classgrid AI, what Classgrid can do, how it compares with other AI tools, about plans, limits, usage or top-ups, or where to download the apps.
 ---
 
 # Classgrid AI Guide & Sitemap
 
-Classgrid AI is an AI agent that does real work for you, at chat.classgrid.in. It has one mode, **Studio**: Agent
-mode is merged into it, and there is no mode to switch. A chat that belongs to no project is a **Conversation**;
-conversations are listed at the top of Studio's sidebar, above the **Projects**, and are never mixed with a
-project's chats. Before answering a question about how Classgrid works, read the page below that matches what the
+Classgrid AI is one AI agent that does real work for you. It is available at chat.classgrid.in, in the desktop app
+(with a built-in browser, its own terminals and files), in the Classgrid extension (VS Code, Cursor and others), in
+Classgrid Code and in the phone app. Classgrid has no modes: if the user asks which mode they are in or what modes
+there are, say there are no modes, there is one agent, and name these places. A chat that belongs to no project is
+a **Conversation**; conversations are listed at the top of the left sidebar, above the **Projects**, and are never
+mixed with a project's chats. Before answering a question about how Classgrid works, read the page below that matches what the
 user is asking about:
 
 ## 1. Surfaces (offline pages)
 
--   **Studio**: [references/studio-mode.md](references/studio-mode.md)
-    -   The one mode: the sidebar with Conversations and Projects, the chat box, model picker, files, images, web
-        research, answer cards, Incognito, sharing (Share and Share Grid), Grids, and the pane with Browser, Files,
+-   **The chat and its side pane**: [references/studio-mode.md](references/studio-mode.md)
+    -   The sidebar with Conversations and Projects, the chat box, model picker, files, images, web
+        research, answer cards, Incognito, sharing (Share and Share Grid), Grids, and the side pane with Browser, Files,
         Terminal, Review, Project and Screenshots tabs, where you watch the agent work.
--   **Project Mode**: [references/project-mode.md](references/project-mode.md)
-    -   The AI code editor: a VS Code editor in the browser with the Classgrid AI panel beside it. It is part of
-        Studio, not a mode of its own: **Project** in Studio's left sidebar.
+-   **The Project page**: [references/project-mode.md](references/project-mode.md)
+    -   The AI code editor: a VS Code editor in the browser with the Classgrid AI panel beside it. It is a page,
+        not a mode: **Project** in the left sidebar.
 -   **Settings, models and permissions**: [references/settings.md](references/settings.md)
     -   Models, plans (Free, Pro, Max), limits and top-ups, Usage and Billing, skills and custom instructions, memory,
         privacy, incognito, and the permission modes.
@@ -38,7 +40,7 @@ user is asking about:
         chats, models, voice, plans and usage, projects, Library, Docs, schedules, calls, plugins, Remote PC,
         troubleshooting). For any question from a phone user, read the list there and then the matching page.
 -   **"/" commands**: [references/slash-commands.md](references/slash-commands.md)
-    -   The "/" commands in the Studio chat box, in conversations and project chats, and on its Project page (/artifact, /docs, /classgrid-guide, /studio-guide, /project-guide, /plan, /goal, /schedule, /browser,
+    -   The "/" commands in the chat box, in conversations and project chats, and on the Project page (/artifact, /docs, /classgrid-guide, /studio-guide, /project-guide, /plan, /goal, /schedule, /browser,
         /generative_ui, /grill-me, /plugin, /teamwork, /boost, /learn, /compact): what each does and how to use it.
 
 --------------------------------------------------------------------------------
@@ -49,9 +51,9 @@ These pages are quick references. When the user asks about something newer, some
 wants step-by-step help, open the matching live page and answer from it:
 
 -   **Docs home**: `https://classgrid.in/docs`
--   **Studio**: `https://classgrid.in/docs/studio-mode`
--   **Project Mode**: `https://classgrid.in/docs/project-mode`
--   **Studio permissions**: `https://classgrid.in/docs/studio-permissions`
+-   **The chat and its side pane**: `https://classgrid.in/docs/studio-mode`
+-   **The Project page**: `https://classgrid.in/docs/project-mode`
+-   **Permissions**: `https://classgrid.in/docs/studio-permissions`
 -   **Models**: `https://classgrid.in/docs/choose-a-model`
 -   **Plans and prices**: `https://classgrid.in/pricing` (for numbers, see section 3)
 -   **Skills and custom instructions**: `https://classgrid.in/docs/skills-and-custom-instructions`

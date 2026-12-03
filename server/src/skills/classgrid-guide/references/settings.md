@@ -108,10 +108,10 @@ Where a user changes how Classgrid AI looks, talks, thinks, which plan it is on,
     search, lives only in this browser, and is deleted (also on Classgrid's side) when closed. No undo, no
     Share Grid.
 -   **Share links** make a public, read-only page anyone with the link can read. **Share Grid** is invite-only.
--   **Project Mode** code stays on GitHub; deleting a project in Classgrid does not delete the code.
+-   **Project** code stays on GitHub; deleting a project in Classgrid does not delete the code.
 -   Files you upload and files the AI makes are kept in your **Library**.
 
-## 9. Permissions in Studio and Project Mode
+## 9. Permissions (the chat and the Project page)
 
 -   The shield in the message box (left of the model picker, once a chat has started) sets the mode. Hover shows
     "Permissions: [mode]". **Default** is used until you change it; your choice is remembered in this browser.

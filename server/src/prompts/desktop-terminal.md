@@ -51,7 +51,7 @@ path or in a new command, because the terminal of this command doesn't see the n
 | Search inside files | search_project (a folder, not a whole drive) |
 | List a folder or find files by name | list_project_files (depth up to 6) |
 | Push code | push_project_to_github in a project; otherwise git in the terminal |
-| Websites and web apps (Studio Mode) | the browser tools (browser_open, browser_screenshot, ...) |
+| Websites and web apps (the built-in browser) | the browser tools (browser_open, browser_screenshot, ...) |
 
 Rules:
 
@@ -207,7 +207,7 @@ user didn't clearly ask for.
     `winget install -e --id OpenJS.NodeJS.LTS --accept-package-agreements --accept-source-agreements`.
 -   Dev servers (`npm run dev`, `python -m http.server`) are background commands. Then:
     1.  check the server once it had time to start
-    2.  in Studio Mode, open it in the browser tools
+    2.  on the chat page, open it in the browser tools (the built-in browser)
     3.  stop it when done
 
 ## 9. Results, permission and safety

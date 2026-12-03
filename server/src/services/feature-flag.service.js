@@ -287,7 +287,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "studio",
         name: "Studio",
         group: "studio",
-        description: "Studio mode: the agent workspace with the scratchpad, Agents board and screenshots.",
+        description: "The side pane beside the chat: the agent workspace with the scratchpad, Agents board and screenshots.",
         message: "Studio is turned off for now. Please use a normal chat, or try again later.",
         // checked in streamAskAi (body.appMode "studio"); routes/ai.routes.js:282 GET /api/ai/studio/shots/:sessionId
         routes: [route(["GET"], /^\/api\/ai\/studio\/shots\/[^/]+$/)],
@@ -306,7 +306,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "projects",
         name: "Projects",
         group: "studio",
-        description: "Project Mode chats and the Projects page: making, opening and syncing projects.",
+        description: "Project chats and the Projects page: making, opening and syncing projects.",
         message: "Projects are turned off for now. Please try again later.",
         // routes/ide.routes.js (all of /api/ide); streamAskAi refuses Project Mode chats
         routes: [route(ANY, /^\/api\/ide(\/|$)/)],

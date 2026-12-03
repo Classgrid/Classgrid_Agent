@@ -3,8 +3,8 @@
 "/" commands are short words you type at the start of a message to tell Classgrid AI what kind of job it is. For
 example, `/plan` means "plan first, then build", and `/compact` means "shrink this chat's memory now".
 
-They work in **Studio**, in every chat (a conversation or a project's chat), and on its **Project** page
-(Project Mode, the code editor). In the table, "Studio" means Studio's chats and "Project" its Project page.
+They work in every chat (a conversation or a project's chat) on chat.classgrid.in and in the desktop app, and on
+the **Project** page (the code editor). In the table, "Chat" means the chat page and "Project" the Project page.
 
 --------------------------------------------------------------------------------
 
@@ -37,29 +37,29 @@ You can also type the whole command yourself without the list, for example `/goa
 
 | Command            | What it does                                     | Where             |
 | ------------------ | ------------------------------------------------ | ----------------- |
-| `/classgrid-guide` | Answers from the Classgrid AI guide              | Project, Studio   |
-| `/studio-guide`    | Answers from the Studio guide                    | Project, Studio   |
-| `/project-guide`   | Answers from the Project Mode guide              | Project, Studio   |
-| `/artifact`      | Makes an HTML page that opens beside the chat    | Project, Studio   |
-| `/docs`          | Writes a doc you keep editing, share and comment on | Project, Studio |
-| `/plan`          | Plans first, builds only after you approve       | Project, Studio   |
-| `/goal`          | Keeps working until the job is fully done        | Project, Studio   |
-| `/schedule`      | Makes a schedule or reminder                     | Project, Studio   |
-| `/browser`       | Uses the live browser                            | Studio only       |
-| `/generative_ui` | Answers with interactive cards                   | Project, Studio   |
-| `/grill-me`      | Asks you questions before starting               | Project, Studio   |
-| `/init`          | Writes the project's rules file (AGENTS.md)      | Project, Studio   |
-| `/run`           | Starts the app and checks it really works        | Project, Studio   |
-| `/import-memory` | Brings in a memory export from another AI        | Project, Studio   |
-| `/review`        | Reviews the code changes and fixes the problems  | Project, Studio   |
-| `/security-review` | Looks for security holes in the changes        | Project, Studio   |
-| `/simplify`      | Cleans up and simplifies the changed code        | Project, Studio   |
-| `/research`      | Deep research with helpers and a full report     | Project, Studio   |
-| `/plugin`        | Opens the Plugins page (nothing is sent)         | Project, Studio   |
-| `/teamwork`      | Splits the job across helpers working at once    | Project, Studio   |
-| `/boost`         | Thinks harder for this message                   | Project, Studio   |
-| `/learn`         | Saves what you say as a skill for future chats   | Project, Studio   |
-| `/compact`       | Shrinks the chat's memory now                    | Project, Studio   |
+| `/classgrid-guide` | Answers from the Classgrid AI guide              | Project, Chat     |
+| `/studio-guide`    | Answers from the chat and side pane guide        | Project, Chat     |
+| `/project-guide`   | Answers from the Project page guide              | Project, Chat     |
+| `/artifact`      | Makes an HTML page that opens beside the chat    | Project, Chat     |
+| `/docs`          | Writes a doc you keep editing, share and comment on | Project, Chat |
+| `/plan`          | Plans first, builds only after you approve       | Project, Chat     |
+| `/goal`          | Keeps working until the job is fully done        | Project, Chat     |
+| `/schedule`      | Makes a schedule or reminder                     | Project, Chat     |
+| `/browser`       | Uses the live browser                            | Chat only         |
+| `/generative_ui` | Answers with interactive cards                   | Project, Chat     |
+| `/grill-me`      | Asks you questions before starting               | Project, Chat     |
+| `/init`          | Writes the project's rules file (AGENTS.md)      | Project, Chat     |
+| `/run`           | Starts the app and checks it really works        | Project, Chat     |
+| `/import-memory` | Brings in a memory export from another AI        | Project, Chat     |
+| `/review`        | Reviews the code changes and fixes the problems  | Project, Chat     |
+| `/security-review` | Looks for security holes in the changes        | Project, Chat     |
+| `/simplify`      | Cleans up and simplifies the changed code        | Project, Chat     |
+| `/research`      | Deep research with helpers and a full report     | Project, Chat     |
+| `/plugin`        | Opens the Plugins page (nothing is sent)         | Project, Chat     |
+| `/teamwork`      | Splits the job across helpers working at once    | Project, Chat     |
+| `/boost`         | Thinks harder for this message                   | Project, Chat     |
+| `/learn`         | Saves what you say as a skill for future chats   | Project, Chat     |
+| `/compact`       | Shrinks the chat's memory now                    | Project, Chat     |
 | `/remote`        | Follow and answer this chat from your phone (`/remote off` turns it off; see remote-pc.md) | Desktop app, Classgrid Code, extension |
 
 --------------------------------------------------------------------------------
@@ -72,30 +72,30 @@ You can also type the whole command yourself without the list, for example `/goa
     Files tab: `SKILL.md` first, then the page that matches your question) and answers from it. You see each file it
     reads as "Analyzed ...md" in the chat, and you can click it to open it in Files.
 -   **Use it when:** you want to know how to use, set up or change something in Classgrid AI.
--   **Example:** `/classgrid-guide how do permissions work in Studio?`
+-   **Example:** `/classgrid-guide how do permissions work?`
 -   The guide files are Classgrid's, not your project's: they are never pushed to GitHub.
 
-### `/studio-guide`: answer from the Studio guide
+### `/studio-guide`: answer from the chat and side pane guide
 
--   **What happens:** the agent reads the Studio page of the guide
+-   **What happens:** the agent reads the guide's page about the chat and its side pane
     (`.classgrid/classgrid_guide/references/studio-mode.md`) and answers from it. You see "Analyzed studio-mode.md"
     in the chat.
--   **Use it when:** your question is about Studio: conversations and projects, the chat box, sharing, the pane and
+-   **Use it when:** your question is about the chat: conversations and projects, the chat box, sharing, the side pane and
     its tabs, the live browser, helpers, permissions.
 -   **Example:** `/studio-guide how do I push my changes?`
 
-### `/project-guide`: answer from the Project Mode guide
+### `/project-guide`: answer from the Project page guide
 
--   **What happens:** the agent reads the Project Mode page of the guide
+-   **What happens:** the agent reads the Project page of the guide
     (`.classgrid/classgrid_guide/references/project-mode.md`) and answers from it. You see "Analyzed
     project-mode.md" in the chat.
--   **Use it when:** your question is about Project Mode: the code editor, GitHub, pull requests, Vercel.
+-   **Use it when:** your question is about the Project page: the code editor, GitHub, pull requests, Vercel.
 -   **Example:** `/project-guide how do I connect GitHub?`
 
 ### `/artifact`: make an HTML page
 
 -   **What happens:** the AI builds a web page in HTML (a report, dashboard, slides, form, mini app, layout or
-    mock-up) and publishes it at `chat.classgrid.in/p/<id>`. In Studio it opens beside the chat, and each change you
+    mock-up) and publishes it at `chat.classgrid.in/p/<id>`. It opens beside the chat in the side pane, and each change you
     ask for shows there. It is never a picture: pictures inside the page are fine, the page itself is HTML.
 -   **Use it when:** you want something to look at, click or share, not a chat answer.
 -   **Example:** `/artifact a Play Store screenshot with our logo, a headline and this app screen in a phone`
@@ -103,7 +103,7 @@ You can also type the whole command yourself without the list, for example `/goa
 ### `/docs`: write a doc
 
 -   **What happens:** the AI writes a live doc (headings, lists, tables, like Markdown or Word) at
-    `chat.classgrid.in/docs/<id>` that you keep editing, share and comment on. In Studio it opens beside the chat.
+    `chat.classgrid.in/docs/<id>` that you keep editing, share and comment on. It opens beside the chat in the side pane.
 -   **Use it when:** you want writing to keep: a plan, notes, a report, an essay, a draft.
 -   **Example:** `/docs a launch plan for the Play Store release`
 
@@ -131,11 +131,11 @@ You can also type the whole command yourself without the list, for example `/goa
 -   **Use it when:** you want something to happen at a time, once or again and again.
 -   **Example:** `/schedule remind me every Monday at 9 AM to check the build`
 
-### `/browser`: use the live browser (Studio only)
+### `/browser`: use the live browser (chat page only)
 
--   **What happens:** the agent uses the **live browser** in Studio's Browser tab to do the job: it opens pages,
+-   **What happens:** the agent uses the **live browser** in the side pane's Browser tab to do the job: it opens pages,
     reads them, clicks, types and scrolls while you watch.
--   **Only in Studio's chats.** Its Project page (Project Mode) has no live browser, so this command does not show there.
+-   **Only on the chat page.** The Project page has no live browser, so this command does not show there.
 -   **Use it when:** the job needs a real website, like testing your app's page or filling something in.
 -   **Example:** `/browser open my site and check that the signup form works`
 -   The agent never types passwords, OTPs or card numbers for you. It stops and lets you do those yourself.
@@ -219,7 +219,7 @@ You can also type the whole command yourself without the list, for example `/goa
         (approval block, `"variant": "plan"`), and wait for approval before changing files.
     -   `/goal`: keep working; use `sleep_until` when you must wait; ask the user to confirm, then `end_task`.
     -   `/schedule`: `list_schedules` first, then `create_schedule`.
-    -   `/browser`: the browser tools (Studio only).
+    -   `/browser`: the browser tools (chat page only).
     -   `/generative_ui`: the Classgrid display blocks, or a `widget` card when no block fits.
     -   `/grill-me`: questions cards, one at a time, before any work.
     -   `/teamwork`: `run_project_helpers`, then check and combine their work.

@@ -19,7 +19,7 @@ const SCRATCHPAD = [
 ];
 
 const LOOK = [
-  fn("browser_screenshot", "Take a screenshot of the user's live browser (the page you and the user see in the Studio Browser tab). The image is returned to you."),
+  fn("browser_screenshot", "Take a screenshot of the user's live browser (the page you and the user see in the Browser tab of the side pane). The image is returned to you."),
   fn("browser_read", "Read the text of the current page and its links (up to 20,000 characters). It first scrolls through the page so content that loads late is included. Use it to find facts and links instead of guessing from a screenshot."),
 ];
 
@@ -198,7 +198,7 @@ export function makeBrowserHandlers({ userId, sessionId, desktop = false }) {
   return handlers;
 }
 
-export const BROWSER_WORKER_SYSTEM = `You are the Browser worker in Classgrid Studio. You drive the user's real web browser to do the task the Planner (the main AI) gave you, while the user watches it live.
+export const BROWSER_WORKER_SYSTEM = `You are the Browser worker in Classgrid AI. You drive the user's real web browser to do the task the Planner (the main AI) gave you, while the user watches it live.
 - Start by reading the scratchpad (scratchpad_read): it has the Planner's plan. Follow it.
 - Work step by step: open a page, look at the screenshot, then click (screenshot pixels; the page size is given with each screenshot), type, press keys or scroll. Every step returns a new screenshot: check it before the next step.
 - Look at the screenshots closely, not only the text: the design and UI/UX (layout, colours, fonts, spacing, images, buttons, how clear and easy the page is to use, anything broken or out of place). Report what you see in the design too.

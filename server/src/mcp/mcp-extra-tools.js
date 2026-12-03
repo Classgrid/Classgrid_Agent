@@ -105,7 +105,7 @@ const PROJECT_ID = { type: "string", description: "The project's id, from list_p
 
 export const MCP_EXTRA_TOOLS = [
     tool("list_projects",
-        "List the user's Classgrid projects (Project Mode and Mastero), newest first: id, name, GitHub repo, whether it is a Mastero project, and when it was last opened and changed. Use the id with the other project tools.",
+        "List the user's Classgrid projects (normal and Mastero projects), newest first: id, name, GitHub repo, whether it is a Mastero project, and when it was last opened and changed. Use the id with the other project tools.",
         {
             query: { type: "string", description: "Only projects whose name or repo contains these words." },
             limit: { type: "number", description: "How many to return, 1-100 (default 50)." },
@@ -269,7 +269,7 @@ async function listProjects(ctx, args) {
         .sort({ lastOpenedAt: -1, updatedAt: -1 })
         .lean();
     if (words) all = all.filter((p) => `${p.name} ${p.repo || ""}`.toLowerCase().includes(words));
-    if (!all.length) return words ? `No project matches "${args.query}".` : "The user has no Classgrid projects yet. They make one in Studio at chat.classgrid.in (Project in Studio's left sidebar).";
+    if (!all.length) return words ? `No project matches "${args.query}".` : "The user has no Classgrid projects yet. They make one at chat.classgrid.in (Project in the left sidebar).";
     const { page, ...meta } = paged(all, clampInt(args.offset, 0, 100000, 0), clampInt(args.limit, 1, 100, 50));
     return JSON.stringify({ ...meta, projects: page.map(projectRow) }, null, 2);
 }
@@ -292,7 +292,7 @@ async function gh(key, url, { raw = false } = {}) {
 // The project's GitHub repo, its key and its default branch, or { error } said plainly
 async function projectRepo(project) {
     if (!project.repo) {
-        return { error: `"${project.name}" has no GitHub repo, so its code can't be read here (Classgrid reads project code from GitHub only). Put it on GitHub from Classgrid (Studio > Project > GitHub) and try again.` };
+        return { error: `"${project.name}" has no GitHub repo, so its code can't be read here (Classgrid reads project code from GitHub only). Put it on GitHub from Classgrid (Project in the left sidebar > GitHub) and try again.` };
     }
     if (!/^[\w.-]+\/[\w.-]+$/.test(project.repo)) return { error: "This project's GitHub repo name is not valid." };
     await connectDB();

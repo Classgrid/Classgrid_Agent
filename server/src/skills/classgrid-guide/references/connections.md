@@ -24,7 +24,7 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - Open WhatsApp, find **+91 81492 77038** and tap the voice call button. A normal phone call does not reach the AI, and there is no call button inside chat.classgrid.in.
 - The AI answers: "Hi {first name}, this is Classgrid AI. What can I do for you?" Speak in English. You can interrupt it.
 - Quick questions are answered live, using the full agent and your connected apps (Gmail, Calendar, Drive, Notion, GitHub, Vercel and more). If an answer takes longer than about 90 seconds, it is sent to your WhatsApp instead.
-- Bigger jobs are saved as a task and done after you hang up. Coding or website work runs in Project Mode; other work (reports, emails, research) runs in a normal chat with no project (a conversation).
+- Bigger jobs are saved as a task and done after you hang up. Coding or website work runs in a project's chat; other work (reports, emails, research) runs in a normal chat with no project (a conversation).
 - After the call: "Got it. Classgrid AI is working on it now. I'll send you the result here when it's done." The result and a chat link come on WhatsApp.
 - No task saved: you get a short recap titled **Your call with Classgrid AI**. If the call drops, any request already made is kept and worked on.
 - Limits: your plan sets the longest call, the calls answered each day and the call minutes (see Settings → **Usage**), and your plan's limit must not be used up. The AI is told when time is almost up. The AI never calls you.
@@ -35,7 +35,7 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - Send an email to **agent@classgrid.in** from the same email address you sign in with. Mail from any other address is not linked to you and starts nothing.
 - The inbox is checked about every 45 seconds. You get a short automatic reply by email, and the work runs as a background task.
 - Attach any files the agent needs (up to 25 MB each). The agent reads them like files uploaded in chat.
-- An email task gets its own Project Mode project, named after the email's subject. Find its chat there.
+- An email task gets its own project, named after the email's subject. Find its chat there.
 - If a task is already open for you, a new email (or WhatsApp message) adds to that task instead of starting over.
 - The agent can also send emails for you from any conversation (a chat with no project): "Make this a PDF and email it to name@example.com." These come from agent@classgrid.in and can carry files. To send from your own address, connect **Gmail** or **Microsoft Outlook** and ask it to use that.
 
@@ -72,17 +72,17 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - Disconnect: **AI Hub** → **Plugins** → tap the app → **Disconnect**. Things already done in the app stay there.
 - The **Connected apps** tab in the AI Hub is the other direction: outside apps like Claude, Cursor or ChatGPT that you allowed to use your Classgrid account. **Remove** cuts one off straight away.
 
-## 8. GitHub (needed for Project Mode)
+## 8. GitHub (needed for projects)
 
-- First time in Project Mode: **Connect GitHub to use Project Mode** → **Connect GitHub** → sign in. If the link expires, click **Reconnect GitHub**.
+- First time on the Project page: **Connect GitHub to use Project** → **Connect GitHub** → sign in. If the link expires, click **Reconnect GitHub**.
 - Install the Classgrid GitHub app on the repos you want: **Install app** on the Projects page, pick the account and repos on GitHub.
 - New project: **New project** → **Project name** → **Create** → **Link a GitHub repo** (private repos work), or **Enter project without a repo**.
 - No repo yet: click **Ask Agent to create repo**. Repos the agent makes are private unless you ask otherwise.
 - A project opens the latest commit of the default branch (or the open Classgrid pull request's branch). Your changes go back to GitHub as a pull request on a classgrid/… branch. Ask "push straight to main" to push to the default branch with your own GitHub account instead; some accounts always push straight to main.
 
-## 9. Vercel (put a Project Mode site live)
+## 9. Vercel (put a project's site live)
 
-- Connect the **Vercel** plugin in the AI Hub. Project Mode has no deploy button of its own.
+- Connect the **Vercel** plugin in the AI Hub. The Project page has no deploy button of its own.
 - Then ask the agent: create a Vercel project, add environment variables (keep secret keys there, not in code), deploy a branch as a preview, or deploy to production.
 - Good flow: push your change → "Deploy that branch to Vercel as a preview and give me the link" → check it → merge or deploy to production.
 - Roll back a deploy or read build logs in your Vercel dashboard.
@@ -101,4 +101,4 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - **Why didn't the AI pick up my call?** The number must be verified on exactly one account, the call must be a WhatsApp voice call, and your plan's limit and calls for the day must not be used up.
 - **Will my daily reminder have new information each day?** No. The same text, written when you made it, is sent each time.
 - **Do I need to keep the browser open for a long task?** No. It runs on Classgrid's side and messages you when done.
-- **Can I publish to sites.classgrid.in from Project Mode?** No. Use the Vercel plugin, or publish from a conversation (a chat with no project).
+- **Can I publish to sites.classgrid.in from a project?** No. Use the Vercel plugin, or publish from a conversation (a chat with no project).

@@ -160,7 +160,7 @@ export const CLOUD_ONLY_TOOL_TEXT = "Error: this project is a folder on the user
 
 async function withProject(sessionId, fn) {
   const project = await projectForChat(sessionId);
-  if (!project) return "No project is open in this chat. The user opens one in Studio (Project in Studio's left sidebar, or the project picker above the chat box).";
+  if (!project) return "No project is open in this chat. The user opens one with Project in the left sidebar, or with the project picker above the chat box.";
   // A folder on the user's computer (or the chat's copy of the project there): its files are not on the cloud computer,
   // and the sandbox is never opened for it
   if (project.location === "local") return CLOUD_ONLY_TOOL_TEXT;
@@ -422,7 +422,7 @@ export const projectTools = {
   // The Classgrid project's own name (what the user sees in Project Mode); same check as renaming it on the website
   rename_project: async (sessionId, { new_name }) => {
     const project = await projectForChat(sessionId);
-    if (!project) return "No project is open in this chat. The user opens one in Studio (Project in Studio's left sidebar, or the project picker above the chat box).";
+    if (!project) return "No project is open in this chat. The user opens one with Project in the left sidebar, or with the project picker above the chat box.";
     const name = String(new_name || "").trim().slice(0, 80);
     if (!name) return "Error: give the new project name.";
     const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -443,7 +443,7 @@ export async function masteroAsk(sessionId, { ask, suggestion }) {
   // The cards come only between the Mastero button and Finish (one step at a time, in order): never on a project that
   // isn't being made a Mastero project, and never again once it is one
   if (project.mastero) return `"${project.name}" is a Mastero project already (on GitHub: ${project.repo}). No card was shown; there is nothing left to finish.`;
-  if (!project.masteroPending || !project.repo) return "No card was shown: Mastero hasn't started for this project. The user starts it with the Mastero button in Studio's Project tab.";
+  if (!project.masteroPending || !project.repo) return "No card was shown: Mastero hasn't started for this project. The user starts it with the Mastero button in the Project tab of the side pane.";
   const kind = ask === "logo" ? "logo" : ask === "confirm" ? "confirm" : "name";
   return JSON.stringify({
     shown: kind,
@@ -637,7 +637,7 @@ export async function pushProject(project, ssh, message, { direct: askedDirect =
 
   const dir = projectHostDir(project);
   const { stdout: isRepo } = await ssh.execCommand(`[ -d ${q(dir)}/.git ] && echo yes`);
-  if (!isRepo.trim()) return "The project code is not downloaded. Open the project in Studio first (Project in Studio's left sidebar).";
+  if (!isRepo.trim()) return "The project code is not downloaded. Open the project first (Project in the left sidebar).";
 
   await ssh.execCommand(`${excludeGuide(dir)}; git -C ${q(dir)} add -A`);
   const { stdout: staged } = await ssh.execCommand(`git -C ${q(dir)} diff --cached --stat | tail -1`);
@@ -907,7 +907,7 @@ async function searchByMeaningNow(project, ssh, query, maxResults) {
   const k = Math.min(Math.max(Number(maxResults) || 8, 1), 15);
   const dir = projectHostDir(project);
   const { stdout: hasCode } = await ssh.execCommand(`[ -n "$(ls -A ${q(dir)} 2>/dev/null)" ] && echo yes`);
-  if (!hasCode.trim()) return "The project's code is not downloaded right now. The user opens the project in Studio first (Project in Studio's left sidebar).";
+  if (!hasCode.trim()) return "The project's code is not downloaded right now. The user opens the project first (Project in the left sidebar).";
   const index = `/home/ubuntu/ide_users/${project.owner}/.classgrid/semindex/${project._id}.json`;
 
   const planned = await ssh.execCommand(`python3 ${SEM_SCRIPT} plan ${q(dir)} ${q(index)}`);
@@ -1037,7 +1037,7 @@ async function projectRulesFile(ssh, project) {
   return null;
 }
 
-const PROJECT_MODE_RULES = `PROJECT MODE RULES (this chat is in Project Mode; they don't apply to chats with no project):
+const PROJECT_MODE_RULES = `PROJECT RULES (this chat belongs to a project; they don't apply to chats with no project):
 - "Push" means push the code to GitHub (push_project_to_github, or git push in the terminal). Never deploy to Vercel or anywhere else for "push": deploy only when the user says deploy, publish the site, or names Vercel.
 - The user's project is the work. Create and change files only inside the project (/data is the project, and the user sees it live in their code editor). Every script, page or file you make is saved there.
 - No extra notes, reports or markdown files unless the user asks for that file in the project; answer in the chat instead.
@@ -1176,9 +1176,9 @@ ${rulesFile.text}`);
 
     const { stdout: hasCode } = await ssh.execCommand(`[ -n "$(ls -A ${q(projectHostDir(project))} 2>/dev/null)" ] && echo yes`);
     if (hasCode.trim() && await putGuideInProject(ssh, project).catch(() => false)) {
-      lines.push(`Classgrid AI's own guide is in ${GUIDE_PROJECT_DIR}/ (SKILL.md lists the pages in references/: Studio (conversations and projects), Project Mode, settings, connections and the "/" commands). When the user asks how to use, set up or change something in Classgrid AI, read SKILL.md and the matching page with view_project_file and answer from them. These files are Classgrid's, not the project's: never edit them, and they are never pushed to GitHub.`);
+      lines.push(`Classgrid AI's own guide is in ${GUIDE_PROJECT_DIR}/ (SKILL.md lists the pages in references/: the chat (conversations and projects), the Project page, settings, connections and the "/" commands). When the user asks how to use, set up or change something in Classgrid AI, read SKILL.md and the matching page with view_project_file and answer from them. These files are Classgrid's, not the project's: never edit them, and they are never pushed to GitHub.`);
     }
-    if (!hasCode.trim()) lines.push("The project's code is not downloaded right now (it leaves our servers a few minutes after the user closes the editor). The user can open the project in Project Mode to download it again.");
+    if (!hasCode.trim()) lines.push("The project's code is not downloaded right now (it leaves our servers a few minutes after the user closes the editor). The user can open the project on the Project page to download it again.");
     const { stdout } = await ssh.execCommand(`cat ${q(`/home/ubuntu/ide_users/${project.owner}/.classgrid/context.json`)} 2>/dev/null`);
     let ctx = null;
     try { ctx = JSON.parse(stdout); } catch {}

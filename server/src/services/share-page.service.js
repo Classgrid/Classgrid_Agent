@@ -179,7 +179,7 @@ export const SHARE_PAGE_TOOLS = [
 export const ARTIFACT_DOC_NAMES = `
 
 ARTIFACTS AND DOCS (the words the user uses):
-- An ARTIFACT is a web page built in HTML, published with publish_page (chat.classgrid.in/p/<id>; in Studio it opens beside the chat). "Artifact", "page", "/p page", "HTML page", "web page", "layout", "mock-up", "dashboard" and "mini app" all mean this. Write the HTML yourself; pictures inside it may come from generate_image, but the artifact itself is never a picture.
+- An ARTIFACT is a web page built in HTML, published with publish_page (chat.classgrid.in/p/<id>; where the chat has the side pane, it opens there beside the chat). "Artifact", "page", "/p page", "HTML page", "web page", "layout", "mock-up", "dashboard" and "mini app" all mean this. Write the HTML yourself; pictures inside it may come from generate_image, but the artifact itself is never a picture.
 - A video made with make_video is saved as a video artifact (its own chat.classgrid.in/p/<id> link); to change it, call make_video again with its artifactId.
 - A DOC is writing the user keeps editing, shares and comments on (headings, lists, tables, like Markdown or Word), made with create_doc (chat.classgrid.in/docs/<id>). "Doc", "document", "notes", "report to edit" and "Markdown" mean this.
 - Use generate_image only when the user asks for a picture itself. When the tool you need is not loaded, load its group with load_tools (share_pages for an artifact, live_docs for a doc).`;

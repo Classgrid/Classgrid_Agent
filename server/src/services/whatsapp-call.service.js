@@ -346,7 +346,7 @@ export const START_TASK_TOOL = {
         properties: {
             task: { type: "string", description: "The complete task with every detail the caller gave, written for the Agent." },
             project_name: { type: "string", description: "Optional: the name of one of the caller's projects this task belongs to. The Agent's chat is then saved inside that project." },
-            coding_work: { type: "boolean", description: "true when this task is coding or website work, so it runs in Project Mode; false for everything else (documents, slides, emails, research and other normal work), so it runs in a normal chat with no project (a conversation)." },
+            coding_work: { type: "boolean", description: "true when this task is coding or website work, so it runs in a project chat; false for everything else (documents, slides, emails, research and other normal work), so it runs in a normal chat with no project (a conversation)." },
         },
         required: ["task", "coding_work"],
     },
@@ -439,7 +439,7 @@ function systemPrompt(user, call = null) {
         // (the real time of this call, from the caller's plan: it said 15 minutes on every plan, and a Free call ends at 5)
         call ? callTimeWords(callTime(call)).line : "The call can last at most 15 minutes.",
         "After the call the Classgrid Agent does the work in the caller's account and sends them the result on WhatsApp.",
-        "The work's chat is saved in Studio in the caller's Classgrid app (in Studio itself, not on its Project page): when they ask where to see it, tell them to open Studio.",
+        "The work's chat is saved in the caller's Classgrid app, in the chat list of the left sidebar (not on the Project page): when they ask where to see it, tell them to open Classgrid AI and look in that list.",
         "The caller can also send extra details or files (photos, PDFs, documents) in this WhatsApp chat; the Agent reads their latest WhatsApp messages before it sends the final result.",
         "You have your own email address: agent@classgrid.in. When the caller wants to email you (for example keys, files or details), tell them to send it to agent@classgrid.in; the Agent reads every email there.",
         // The caller's plan limits for tasks from calls (owner, 2026-11-17), so the AI keeps each task to what fits

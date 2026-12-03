@@ -38,7 +38,7 @@ straight away.
 4. To stop an answer, tap the stop button where the send arrow was. It stops wherever the answer was started.
 
 The message box works like the normal one: **+** for photos, files and @ items, the mic, the model button (the
-model you pick becomes that chat's model on the computer too) and, in Studio and Project chats, the **/** commands.
+model you pick becomes that chat's model on the computer too) and the **/** commands.
 A message sent while the AI is answering waits above the box with **Send now** and a cross to remove it.
 
 ## How to change the permission mode

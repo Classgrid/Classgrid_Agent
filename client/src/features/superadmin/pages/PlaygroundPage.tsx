@@ -105,7 +105,7 @@ export function PlaygroundPage() {
               <EmptyHeader>
                 <EmptyMedia variant="icon"><FlaskConical /></EmptyMedia>
                 <EmptyTitle>Waiting for your next message</EmptyTitle>
-                <EmptyDescription>Send a message in the chat (Agent, or Project in Studio) from this account. Each round shows up here as it happens.</EmptyDescription>
+                <EmptyDescription>Send a message in a chat (a conversation or a project chat) from this account. Each round shows up here as it happens.</EmptyDescription>
               </EmptyHeader>
             </Empty>
           </CardContent>
