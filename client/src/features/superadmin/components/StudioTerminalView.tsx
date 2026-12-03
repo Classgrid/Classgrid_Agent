@@ -1,6 +1,6 @@
 // Studio Mode's Terminal tab: the commands the agent runs in this project and what they printed, live.
 // The list lives in the Studio page (useAgentTerminal), so switching tabs keeps it.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Plus, X } from "lucide-react";
 import { closeLocalTerminal, hasLocalTerminals, localShells, LocalTerminalView, openLocalTerminal, openProjectFolder, useLocalTerminals } from "./LocalTerminal";
@@ -48,7 +48,9 @@ export function useAgentTerminal() {
     window.addEventListener("agent:tool", onTool);
     return () => window.removeEventListener("agent:tool", onTool);
   }, []);
-  return { entries, clear: () => setEntries([]) };
+  // (one function for the whole visit: the Terminal tab is skipped when the Studio page renders again with nothing new for it)
+  const clear = useCallback(() => setEntries([]), []);
+  return { entries, clear };
 }
 
 export function StudioTerminalView({ entries, onClear }: { entries: TerminalEntry[]; onClear: () => void }) {

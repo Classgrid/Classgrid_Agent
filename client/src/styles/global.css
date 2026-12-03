@@ -122,6 +122,15 @@
   }
 }
 
+/* Studio: the width the chat and the right pane share (StudioModePage.tsx writes it on the pane's two boxes). It does
+   not pass down to what is inside them, so writing it at every step of a resize re-styles those two boxes only and
+   not every element of the pane. Before the page has measured, it is large enough to limit nothing. */
+@property --studio-room {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 100000px;
+}
+
 @layer base {
   :root {
     --radius: 0.75rem;

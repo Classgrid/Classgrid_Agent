@@ -1,7 +1,7 @@
 // Studio's file tab in the desktop app: a file on this computer that the agent worked on (or the user clicked), shown
 // like a code editor's agent shows it: PDF pages with a page and zoom bar, Excel and CSV sheets, Word pages,
 // pictures, video, sound and text. The app hands the file to these screens only (see desktop/main.js).
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -153,13 +153,40 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     rootRef.current?.requestFullscreen?.().catch(() => {});
   };
 
+  // The pages are drawn again only once the viewer's width has stopped changing. While it changes (full screen coming
+  // or going, the pane's edge dragged, the window resized) the pages already drawn are stretched to the new width,
+  // which costs nothing; until 2026-12-04 every page was drawn again at every step, so full screen and the drag
+  // lagged badly (owner: "this button lags too much ... minimising is not possible with it").
+  const docRef = useRef<HTMLDivElement>(null);
+  const liveWidth = useRef(600); // the viewer's width right now
+  const drawnWidth = useRef(600); // the width the pages are drawn at
+  drawnWidth.current = width;
+  const fitting = useRef(true); // (a zoom the reader picked does not follow the width, so nothing is stretched)
+  fitting.current = zoom === null;
+  const stretch = () => {
+    const doc = docRef.current;
+    if (!doc) return;
+    const by = fitting.current && drawnWidth.current ? liveWidth.current / drawnWidth.current : 1;
+    doc.style.setProperty("zoom", Math.abs(by - 1) < 0.002 ? "" : String(by));
+  };
   useEffect(() => {
     const box = boxRef.current;
     if (!box) return;
-    const ro = new ResizeObserver(() => setWidth(Math.max(200, box.clientWidth - 48)));
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let first = true;
+    const ro = new ResizeObserver(() => {
+      const now = Math.max(200, box.clientWidth - 48);
+      liveWidth.current = now;
+      if (timer) clearTimeout(timer);
+      if (first) { first = false; setWidth(now); return; }
+      stretch();
+      timer = setTimeout(() => setWidth(now), 180);
+    });
     ro.observe(box);
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); if (timer) clearTimeout(timer); };
   }, []);
+  // (the pages were just drawn at a new width, or the zoom changed: the stretch is worked out again, before the paint)
+  useLayoutEffect(stretch);
   // The page in view, while scrolling
   const onScroll = () => {
     const box = boxRef.current;
@@ -186,6 +213,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
   return (
     <div ref={rootRef} className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900">
       <div ref={boxRef} onScroll={onScroll} className="absolute inset-0 overflow-auto">
+        <div ref={docRef}>
         <Document
           file={file}
           onLoadSuccess={({ numPages }) => setPages(numPages)}
@@ -199,6 +227,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
             </div>
           ))}
         </Document>
+        </div>
       </div>
       {pages > 0 && (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 whitespace-nowrap rounded-xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur [&>*]:shrink-0">

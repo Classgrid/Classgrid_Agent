@@ -1,6 +1,6 @@
 // Studio Mode: the agent works in a real browser while you watch. The chat is on the left, and the right pane has
 // tabs (Browser, Files, Terminal) like an agent manager. The live browser itself is joined to the Browser tab next.
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, Terminal, Upload, Users, X } from "lucide-react";
@@ -70,12 +70,33 @@ const MIN_SIDEBAR = 256; // the normal sidebar width (16rem): it can only be dra
 const WEB_SIDEBAR = 288; // the sidebar's one width on the website and in the desktop app (18rem, marketing_ui/sidebar.tsx)
 const MAX_SIDEBAR = 500;
 const MIN_PANE = 320;
-const MIN_CHAT = 320;
+// The narrowest the chat gets beside the pane. Website and desktop app: 420px (owner, 2026-12-04: "keep this limit",
+// the width at which the message box still has all its buttons on one line, the AI Hub's among them, and the strip
+// under it reads in full; at the old 320px the buttons wrapped onto two lines and the folder's path was cut).
+// Classgrid Code's panel is narrow itself and keeps 320px.
+const MIN_CHAT = import.meta.env.VITE_EDITOR !== "1" ? 420 : 320;
 // Website and desktop app (not Classgrid Code's panel): the chat list, the chat and the right pane share the window by
 // the rules written at "sidebarAutoClosed" below
 const AUTO_SIDES = import.meta.env.VITE_EDITOR !== "1";
 // The widest the pane is SHOWN: the chat beside it keeps MIN_CHAT (--studio-room is the row's width, kept on the row)
 const PANE_ROOM = `max(${MIN_PANE}px, calc(var(--studio-room, 100vw) - ${MIN_CHAT}px))`;
+
+// The pane's views, skipped when the page renders again with nothing new for them. The page renders at every step of
+// a drag of the pane's edge: rendering the open view (the file tree and the code, the terminal) each time, and the
+// whole chat with it, made the drag lag behind the mouse (owner, 2026-12-04: "right sidebar gets too much lag while
+// getting dragged").
+const FilesView = memo(StudioFilesView);
+const TerminalView = memo(StudioTerminalView);
+const ProjectView = memo(StudioProjectView);
+const ShotsView = memo(StudioShotsView);
+const UploadsView = memo(StudioUploadsView);
+const LocalFileView = memo(StudioLocalFileView);
+const FileViewTab = memo(StudioFileViewTab);
+const AgentsView = memo(StudioAgentsView);
+const ShareGridView = memo(StudioShareGridView);
+const ReviewView = memo(StudioReviewView);
+const LocalBrowserView = memo(StudioLocalBrowserView);
+const BrowserView = memo(StudioBrowserView);
 
 // The pane's tabs and the selected one, kept across a refresh
 const TABS_KEY = "cg_studio_tabs";
@@ -456,8 +477,9 @@ export function StudioModePage() {
   });
 
   useEffect(() => {
+    if (resizing) return; // (written once when a drag of the pane's edge ends, not at every step of it)
     try { localStorage.setItem(PANE_KEY, JSON.stringify(pane)); } catch { /* storage blocked */ }
-  }, [pane]);
+  }, [pane, resizing]);
 
   // While the chat scrolls, the sidebar button fades out (styles/global.css); it comes back once scrolling stops
   const chatColRef = useRef<HTMLDivElement>(null);
@@ -494,8 +516,17 @@ export function StudioModePage() {
   sidebarStateRef.current = sidebarState;
   // (a chat list that is open again, by the user or by this, is no longer "closed by this")
   useEffect(() => { if (sidebarState === "expanded") sidebarAutoClosed.current = false; }, [sidebarState]);
-  // The row's width: on the row at once (the pane's shown width follows it in the same frame, with no render), and
-  // in `room` once it has stopped changing
+  // The row's width: given to the pane at once (its shown width follows it in the same frame, with no render), and
+  // in `room` once it has stopped changing.
+  // It is written on the pane's two boxes only (--studio-room does not pass down to what is inside them: styles/
+  // global.css). Until 2026-12-04 it was written on the row, and a value on the row passes down to everything in the
+  // chat and the pane: at every step of a window resize, of full screen coming or going and of the chat list sliding,
+  // the browser worked out the style of every element in both again.
+  const roomPx = useRef(0);
+  const paneBoxes = useRef<(HTMLElement | null)[]>([null, null]);
+  const giveRoom = (el: HTMLElement | null) => { if (el && roomPx.current) el.style.setProperty("--studio-room", `${roomPx.current}px`); };
+  const paneOuterRef = useCallback((el: HTMLDivElement | null) => { paneBoxes.current[0] = el; giveRoom(el); }, []);
+  const paneInnerRef = useCallback((el: HTMLDivElement | null) => { paneBoxes.current[1] = el; giveRoom(el); }, []);
   useLayoutEffect(() => {
     const row = rowRef.current;
     if (!row) return;
@@ -504,7 +535,8 @@ export function StudioModePage() {
     const note = () => {
       const width = Math.round(row.getBoundingClientRect().width);
       if (!width) return;
-      row.style.setProperty("--studio-room", `${width}px`);
+      roomPx.current = width;
+      paneBoxes.current.forEach(giveRoom);
       if (timer) clearTimeout(timer);
       if (first) { first = false; setRoom(width); return; }
       timer = setTimeout(() => setRoom(width), 160);
@@ -528,7 +560,7 @@ export function StudioModePage() {
     if (!AUTO_SIDES || isMobile || resizing) return; // (while the pane is dragged, startResize decides)
     const roomNow = rowRef.current?.getBoundingClientRect().width || 0;
     if (!roomNow) return;
-    const CHAT_SMALLEST = 340;
+    const CHAT_SMALLEST = MIN_CHAT + 20;
     if (sidebarStateRef.current === "expanded") {
       // (no room for the three even with the pane at its smallest)
       if (paneOpen && !maximized && roomNow - MIN_PANE < CHAT_SMALLEST) { sidebarAutoClosed.current = true; setSidebarOpen(false); }
@@ -785,6 +817,24 @@ export function StudioModePage() {
   ];
 
   const activeTab = tabs.find((t) => t.id === active) || null;
+  // (one function for the whole visit, so the Review tab is skipped when the page renders again with nothing new for it)
+  const reloadFiles = useCallback(() => setFilesReload((n) => n + 1), []);
+  // The chat is made once and put in the row as it is. This page renders again at every step of a drag of the pane's
+  // edge, and whenever a tab, the terminal or the chat list changes; none of that concerns the chat, and rendering the
+  // whole conversation each time is what made the drag lag. It is made again only when the pane opens or closes (the
+  // chat's own menu shows while the pane is closed).
+  const chatPanel = useMemo(() => (
+    <AskAiPanel
+      open={true}
+      onOpenChange={() => {}}
+      variant="full-page"
+      pageContext={{ path: "/c/studio", title: "Studio" }}
+      // (the project tab on top of the message box, in the desktop app and on the website: taken off the website
+      // on 2026-12-01 and put back the next day, both at the owner's word)
+      inputHeader={<StudioProjectPicker />}
+      studioMenu={!paneOpen}
+    />
+  ), [paneOpen]);
 
   const quick = reduce ? { duration: 0 } : { duration: 0.2, ease: EASE };
   const pill = reduce ? { duration: 0 } : { type: "spring" as const, stiffness: 520, damping: 40 };
@@ -875,16 +925,7 @@ export function StudioModePage() {
             </motion.div>
           )}
         </AnimatePresence>
-        <AskAiPanel
-          open={true}
-          onOpenChange={() => {}}
-          variant="full-page"
-          pageContext={{ path: "/c/studio", title: "Studio" }}
-          // (the project tab on top of the message box, in the desktop app and on the website: taken off the website
-          // on 2026-12-01 and put back the next day, both at the owner's word)
-          inputHeader={<StudioProjectPicker />}
-          studioMenu={!paneOpen}
-        />
+        {chatPanel}
       </div>
 
       {/* Right pane: slides in and out from the right */}
@@ -892,6 +933,7 @@ export function StudioModePage() {
         {paneOpen && (
           <motion.div
             key="pane"
+            ref={paneOuterRef}
             className={`relative shrink-0 !bg-sidebar ${maximized ? "flex-1" : ""}`}
             initial={reduce ? false : { width: 0, opacity: 0 }}
             // (shown no wider than leaves the chat its smallest width; pane.width itself is never changed for that)
@@ -913,7 +955,7 @@ export function StudioModePage() {
 
             {/* The content keeps its full width while the pane slides, so nothing squeezes */}
             <div className="absolute inset-0 overflow-hidden">
-              <div className="h-full flex flex-col" style={{ width: maximized ? "100%" : AUTO_SIDES ? `min(${pane.width}px, ${PANE_ROOM})` : pane.width }}>
+              <div ref={paneInnerRef} className="h-full flex flex-col" style={{ width: maximized ? "100%" : AUTO_SIDES ? `min(${pane.width}px, ${PANE_ROOM})` : pane.width }}>
                 {/* Tab bar */}
                 <div className={`shrink-0 flex items-center gap-1 h-12 pr-2 border-b border-border ${maximized ? "pl-14" : "pl-2"}`}>
                   <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none]">
@@ -1009,7 +1051,7 @@ export function StudioModePage() {
                 {tabs.some((t) => t.kind === "browser") && (
                   <div className={activeTab?.kind === "browser" ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
                     {/* In the desktop app the browser runs on this computer; on the website it is the cloud browser */}
-                    {hasLocalBrowser() ? <StudioLocalBrowserView paused={resizing || sidebarResizing} /> : <StudioBrowserView />}
+                    {hasLocalBrowser() ? <LocalBrowserView paused={resizing || sidebarResizing} /> : <BrowserView />}
                   </div>
                 )}
                 {/* Content: each tab fades in */}
@@ -1022,15 +1064,15 @@ export function StudioModePage() {
                     exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
                     transition={quick}
                   >
-                    {activeTab?.kind === "files" && <StudioFilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || shownPaneW >= 720} reloadKey={filesReload} reveal={reveal} />}
-                    {activeTab?.kind === "terminal" && <StudioTerminalView entries={terminal.entries} onClear={terminal.clear} />}
-                    {activeTab?.kind === "project" && <StudioProjectView projectId={studioProject} reloadKey={filesReload} />}
-                    {activeTab?.kind === "shots" && <StudioShotsView />}
-                    {activeTab?.kind === "uploads" && <StudioUploadsView />}
-                    {activeTab?.kind === "file" && activeTab.path && <StudioLocalFileView path={activeTab.path} />}
-                    {activeTab?.kind === "view" && activeTab.view && <StudioFileViewTab key={activeTab.id} view={activeTab.view} />}
-                    {activeTab?.kind === "agents" && <StudioAgentsView />}
-                    {activeTab?.kind === "share" && <StudioShareGridView />}
+                    {activeTab?.kind === "files" && <FilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || shownPaneW >= 720} reloadKey={filesReload} reveal={reveal} />}
+                    {activeTab?.kind === "terminal" && <TerminalView entries={terminal.entries} onClear={terminal.clear} />}
+                    {activeTab?.kind === "project" && <ProjectView projectId={studioProject} reloadKey={filesReload} />}
+                    {activeTab?.kind === "shots" && <ShotsView />}
+                    {activeTab?.kind === "uploads" && <UploadsView />}
+                    {activeTab?.kind === "file" && activeTab.path && <LocalFileView path={activeTab.path} />}
+                    {activeTab?.kind === "view" && activeTab.view && <FileViewTab key={activeTab.id} view={activeTab.view} />}
+                    {activeTab?.kind === "agents" && <AgentsView />}
+                    {activeTab?.kind === "share" && <ShareGridView />}
                     {activeTab?.kind === "doc" && activeTab.docId && (
                       <LiveDocView
                         key={activeTab.docId}
@@ -1049,7 +1091,7 @@ export function StudioModePage() {
                         onTitle={(title) => setTabs((all) => all.map((x) => (x.id === activeTab.id && x.title !== title ? { ...x, title } : x)))}
                       />
                     )}
-                    {activeTab?.kind === "review" && <StudioReviewView projectId={studioProject} onChanged={() => setFilesReload((n) => n + 1)} />}
+                    {activeTab?.kind === "review" && <ReviewView projectId={studioProject} onChanged={reloadFiles} />}
                     {!activeTab && <Launcher onOpen={openTab} />}
                   </motion.div>}
                 </AnimatePresence>
