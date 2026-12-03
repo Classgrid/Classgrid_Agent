@@ -217,6 +217,9 @@ export const toolFailed = (text) => /^\s*(error\b|tool error|failed\b|not run\b|
 // 2.1 s, V4.1 Flash 2.7 -> 1.1 s, Kimi K2.6 6.1 -> 3.1 s, GLM 5.3 3.3 -> 1.1 s). Other models: nothing is changed.
 export function noThinkingFor(model) {
     const m = String(model || "");
+    // (DeepSeek V4.1 Flash also gets reasoning_effort "none", which replaces the Effort's level the provider sends with
+    // every round, provider.body: read live 2026-12-03, both together think not at all)
+    if (/deepseek-v4\.1/i.test(m)) return { reasoning_effort: "none", chat_template_kwargs: { thinking: false } };
     if (/deepseek|kimi|moonshot/i.test(m)) return { chat_template_kwargs: { thinking: false } };
     // GLM 5.3 (measured 2026-11-14): reasoning_effort low alone still thinks for ~13 s before the first word, and
     // thinking:false alone makes it write its thinking as the answer; both together answer in half a second

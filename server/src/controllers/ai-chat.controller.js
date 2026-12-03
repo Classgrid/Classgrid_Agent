@@ -1845,9 +1845,29 @@ function withModelIdentity(systemContent, model, isStaff, { selected, previousMo
 // High, Extra high and Max (the model menu's Effort, owner 2026-12-03): the levels that think at length
 const isHighEffort = (effort) => effort === "high" || effort === "xhigh" || effort === "max";
 
+// The Effort picked, as each Cloudflare model's own reasoning_effort (owner, 2026-12-03: "Cloudflare models do have it,
+// read their docs"). Levels from each model's page on developers.cloudflare.com/workers-ai/models/, and every one sent
+// once to the model the same day (all answered, more thinking at the higher levels):
+//   DeepSeek V4.1 Flash: none, low, high (its default), max      GLM 5.3: low, high, max (its default; cannot be off)
+//   Qwen 3.8 27B: low, medium, xhigh (its default)               GPT-OSS 120B / 20B: low, medium (its default), high
+// Keyed by the Effort (null = Medium). Medium is each model's middle level, never above High: GLM's and Qwen's own
+// defaults are their top level, so for them Medium is now sent as high / medium. GLM 4.7 Flash and Gemma 4 think but
+// have no level setting, Llama 4 Scout and Mistral Small do not think: the loop's own thinking rule (isHighEffort)
+// is all they get.
+const CF_REASONING_EFFORT = {
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { low: "low", high: "high", xhigh: "max", max: "max" },
+    "@cf/zai-org/glm-5.3": { low: "low", medium: "high", high: "high", xhigh: "max", max: "max" },
+    "@cf/qwen/qwen3.8-27b": { low: "low", medium: "medium", high: "xhigh", xhigh: "xhigh", max: "xhigh" },
+    "@cf/openai/gpt-oss-120b": { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
+    "@cf/openai/gpt-oss-20b": { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
+};
+const cfReasoningEffort = (model, effort) => CF_REASONING_EFFORT[model]?.[effort || "medium"] || null;
+
 // (a Gemini model picked in the dropdown runs on Google Cloud, in the same chat loop: every place that asks for a picker
-// model's provider gets Google's for it, services/gemini.service.js; `effort` is the Effort picked, for Gemini only)
+// model's provider gets Google's for it, services/gemini.service.js; `effort` is the Effort picked: Google's
+// thinking_level for Gemini, the model's own reasoning_effort for a Cloudflare model that has one)
 const cloudflareStreamProvider = (model, affinity, effort) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : ({
+    ...(effort !== undefined && cfReasoningEffort(model, effort) ? { body: { reasoning_effort: cfReasoningEffort(model, effort) } } : {}),
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
         ? `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`
