@@ -115,7 +115,7 @@ export const DEFAULT_PLANS = [
         calls_per_week: 10, calls_per_month: 30, call_tasks_per_call: 3, call_tasks_at_once: 2, call_task_max_minutes: 10,
         whatsapp_per_day: 10, whatsapp_per_period: 100, whatsapp_reset_value: 1, whatsapp_reset_unit: "month",
         projects_max: 3, sandbox_hours_per_month: 3, sandbox_sessions: 1,
-        uploads_per_window: 30, upload_max_mb: 30, files_per_message: 6, library_storage_mb: 600, devices_max: 2,
+        uploads_per_window: 30, upload_max_mb: 30, files_per_message: 6, library_storage_mb: 600, devices_max: 5,
         priority: false, support_level: "community",
         features_text: ["40 new chats every 5 hours, no limit inside a chat", "Claude models: no", "4 images and photo edits a week", "30 free WhatsApp call minutes a month, 3 calls a day, 3 small tasks a call", "3 cloud projects", "Grids, Schedule, Library, Calls, desktop and Android apps"],
     },
