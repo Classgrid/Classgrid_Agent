@@ -678,14 +678,21 @@ async function askAddToEditors(names) {
   return response === 0;
 }
 
-// Updates: the installed app checks our R2 storage (desktop/latest.yml) on start and every 6 hours, downloads a new
-// version in the background and offers a restart. The screens are packed inside the app, so every website change
+// Updates: the installed app checks our R2 storage (desktop/latest.yml) on start, every hour, and when the computer
+// wakes from sleep (owner, 2026-12-03: every app gets a new version within the hour; it was every 6 hours), downloads
+// a new version in the background and offers a restart. The screens are packed inside the app, so every website change
 // reaches the app this way (scripts/release.mjs publishes a version).
 function startUpdates() {
   if (!app.isPackaged) return;
   const { autoUpdater } = require("electron-updater");
+  const { powerMonitor } = require("electron");
   autoUpdater.disableDifferentialDownload = true; // R2 public links don't do partial downloads: always the whole file
+  // (a version the person already answered "Later" to is not asked about again at every hourly check: it is used the
+  // next time Classgrid opens)
+  let askedFor = "";
   autoUpdater.on("update-downloaded", async (info) => {
+    if (askedFor === info.version) return;
+    askedFor = info.version;
     const { response } = await dialog.showMessageBox(win, {
       type: "info",
       title: "Classgrid",
@@ -701,5 +708,6 @@ function startUpdates() {
   autoUpdater.on("error", (err) => console.log("[updates]", err.message));
   const check = () => autoUpdater.checkForUpdates().catch((err) => console.log("[updates]", err.message));
   check();
-  setInterval(check, 6 * 60 * 60 * 1000);
+  setInterval(check, 60 * 60 * 1000);
+  powerMonitor.on("resume", check);
 }
