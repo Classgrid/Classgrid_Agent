@@ -1,0 +1,114 @@
+// Gemini on Google Cloud (owner, 2026-12-03, with the Google for Startups Cloud credit): Google's Gemini chat models and
+// its picture model, paid from Classgrid's Google Cloud project.
+//
+// - Chat: Google Cloud's OpenAI-shaped chat address (".../endpoints/openapi/chat/completions"), so a Gemini model runs
+//   in the same chat loop as every other model (services/llm-stream.js): streaming, tool calls, usage. Read live that
+//   day: it streams OpenAI chunks, calls tools, and sends the usage in its last chunk, with the thinking counted apart
+//   (completion_tokens_details.reasoning_tokens; Google bills thinking as output). Each tool call carries Google's
+//   "thought signature" (extra_content.google.thought_signature), which has to go back with that call in the next
+//   round, so the loop keeps it.
+// - Pictures: Nano Banana 2.1 (generateContent with an image answer), half of all pictures; ElevenLabs makes the other
+//   half and each is the other's fallback (ai-chat.controller.js, the picture handler).
+//
+// Settings (server/.env, and the GitHub secret PRODUCTION_ENV for the live server):
+//   GEMINI_CLOUD_API_KEY   the Google Cloud API key (sent as x-goog-api-key; Google refuses it as a Bearer token)
+//   GEMINI_CLOUD_PROJECT   the Google Cloud project the key belongs to (its number), default below
+//   GEMINI_CLOUD_LOCATION  "global" by default: Google puts its newest models there (the key's own region,
+//                          asia-southeast1, had none of the Gemini 4 models on 2026-12-03)
+// Without a key, no Gemini model is offered as working: a request fails and the loop's fallback models answer.
+
+const DEFAULT_PROJECT = "839800568622";
+
+const project = () => String(process.env.GEMINI_CLOUD_PROJECT || DEFAULT_PROJECT).trim();
+const location = () => String(process.env.GEMINI_CLOUD_LOCATION || "global").trim();
+const apiKey = () => String(process.env.GEMINI_CLOUD_API_KEY || "").trim();
+const host = () => (location() === "global" ? "aiplatform.googleapis.com" : `${location()}-aiplatform.googleapis.com`);
+
+export const geminiEnabled = () => !!apiKey();
+
+/**
+ * The Gemini chat models Classgrid offers, with what the model picker shows. Tested one by one with Classgrid's key
+ * on 2026-12-03 (each answered). Left out on purpose:
+ *  - gemini-4-neon and gemini-4-carbon: Google refuses them ("Access requires an eligible paid billing account"); the
+ *    project has the startup credit only (owner: "we only have 2000 dollar")
+ *  - gemini-4-argon: answered, but Google's price page says it is deprecated and from 2026-12-15 its requests go to
+ *    gemini-4-carbon, which the project cannot use, so it would stop working in twelve days
+ *  - gemini-3.7-flash: now sent on to gemini-3.8-flash by Google itself
+ *  - gemini-3-flash-preview: Google's "legacy Flash"; gemini-3.5-flash: no price on Google's price page
+ */
+export const GEMINI_CHAT_MODELS = new Map([
+    ["gemini-4-hydrogen", { name: "Gemini 4 Hydrogen" }],
+    ["gemini-3.8-flash", { name: "Gemini 3.8 Flash" }],
+    ["gemini-3.1-pro-preview", { name: "Gemini 3.1 Pro" }],
+    ["gemini-3.5-flash-lite", { name: "Gemini 3.5 Flash-Lite" }],
+    ["gemini-3.1-flash-lite", { name: "Gemini 3.1 Flash-Lite" }],
+]);
+
+export const isGeminiModel = (model) => typeof model === "string" && GEMINI_CHAT_MODELS.has(model);
+
+/**
+ * The chat loop's provider for a Gemini model (the same shape as Cloudflare's, services/llm-stream.js). No apiKey: the
+ * loop then sends no Authorization header, and the key goes as x-goog-api-key.
+ */
+export function geminiStreamProvider(model) {
+    return {
+        name: "gemini",
+        url: `https://${host()}/v1/projects/${project()}/locations/${location()}/endpoints/openapi/chat/completions`,
+        apiKey: "",
+        // (the model's name as Google's OpenAI-shaped address takes it; the loop sends provider.model)
+        model: `google/${model}`,
+        timeoutMs: 300000,
+        headers: { "x-goog-api-key": apiKey() },
+    };
+}
+
+/** "google/gemini-4-hydrogen" (what the loop sent) -> "gemini-4-hydrogen" (Classgrid's id) */
+export const geminiIdOf = (model) => String(model || "").replace(/^google\//, "");
+
+// ── Pictures ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+export const GEMINI_IMAGE_MODEL = "gemini-nano-banana-2.1";
+// The shapes Nano Banana takes (Google's image settings, the same set the chat's generate_image offers, minus the
+// ones it does not list); any other shape asked for goes as the nearest one
+const GEMINI_SHAPES = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
+const NEAREST_SHAPE = { "1:2": "9:16", "2:1": "16:9", "1:3": "9:16", "3:1": "21:9" };
+const SIZES = new Set(["1K", "2K", "4K"]);
+
+export class GeminiError extends Error {
+    constructor(message, { status, code } = {}) {
+        super(message);
+        this.name = "GeminiError";
+        this.status = status;
+        this.code = code;
+    }
+}
+
+/**
+ * A picture from Nano Banana 2.1. `references`: pictures to edit or work from ({ buffer, mimeType }), at most 10.
+ * `aspectRatio` "auto" leaves the shape to the model (an edit keeps the given picture's shape). Returns
+ * { buffer, mimeType, model, usage } (usage: Google's usageMetadata, for the cost log).
+ */
+export async function generateGeminiImage(prompt, { aspectRatio = "1:1", resolution = "1K", references = [], timeoutMs = 120000 } = {}) {
+    const text = String(prompt || "").trim();
+    if (!text) throw new GeminiError("image: no prompt", { code: "no_prompt" });
+    if (!geminiEnabled()) throw new GeminiError("image: GEMINI_CLOUD_API_KEY is not set", { code: "no_key" });
+    const parts = [
+        ...(Array.isArray(references) ? references : []).slice(0, 10).filter((r) => r?.buffer?.length).map((r) => ({
+            inlineData: { mimeType: String(r.mimeType || "image/png").split(";")[0].trim() || "image/png", data: Buffer.from(r.buffer).toString("base64") },
+        })),
+        { text },
+    ];
+    const shape = aspectRatio === "auto" ? null : GEMINI_SHAPES.includes(aspectRatio) ? aspectRatio : NEAREST_SHAPE[aspectRatio] || "1:1";
+    const imageConfig = { ...(shape ? { aspectRatio: shape } : {}), imageSize: SIZES.has(resolution) ? resolution : "1K" };
+    const res = await fetch(`https://${host()}/v1/projects/${project()}/locations/${location()}/publishers/google/models/${GEMINI_IMAGE_MODEL}:generateContent`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey() },
+        body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseModalities: ["IMAGE"], imageConfig } }),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw new GeminiError(`image: ${res.status} ${String(json?.error?.message || "").slice(0, 200)}`.trim(), { status: res.status });
+    const candidate = json?.candidates?.[0];
+    const image = (candidate?.content?.parts || []).find((p) => p?.inlineData?.data);
+    if (!image) throw new GeminiError(`image: no picture in the answer (${candidate?.finishReason || "no reason given"})`, { code: candidate?.finishReason || "no_image" });
+    return { buffer: Buffer.from(image.inlineData.data, "base64"), mimeType: image.inlineData.mimeType || "image/png", model: GEMINI_IMAGE_MODEL, usage: json.usageMetadata || null };
+}

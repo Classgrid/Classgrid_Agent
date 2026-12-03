@@ -94,6 +94,13 @@ const MODEL_PRICING_USD_PER_M = {
     // Targets of the server-side refusal fallback; logged when one of them actually answered
     "claude-opus-5":     { prompt: 5,   completion: 25,  cacheRead: 0.5,  cacheWrite: 6.25 },
     "claude-opus-4-8":   { prompt: 5,   completion: 25,  cacheRead: 0.5,  cacheWrite: 6.25 },
+    // Gemini on Google Cloud (Google's price page, Standard tier, read 2026-12-03; output includes thinking). 3.8 Flash
+    // is at its introductory price until 2026-12-31 (from 2027-01-01: 1.50 / 7.50 / 0.15); 3.1 Pro up to 200K input
+    "gemini-4-hydrogen":      { prompt: 1.5,  completion: 7.5,  cacheRead: 0.075 },
+    "gemini-3.8-flash":       { prompt: 0.75, completion: 3.75, cacheRead: 0.075 },
+    "gemini-3.1-pro-preview": { prompt: 2,    completion: 12,   cacheRead: 0.2 },
+    "gemini-3.5-flash-lite":  { prompt: 0.3,  completion: 2.5,  cacheRead: 0.03 },
+    "gemini-3.1-flash-lite":  { prompt: 0.25, completion: 1.5,  cacheRead: 0.025 },
     // Fallback: use the cheapest text model rates if model is unrecognised
     "default": { prompt: 0.027, completion: 0.201 }
 };

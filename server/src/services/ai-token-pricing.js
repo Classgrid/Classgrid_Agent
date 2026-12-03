@@ -60,7 +60,28 @@ const PRICES = {
     // Targets of Claude's server-side refusal fallback
     "claude-opus-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
     "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25 },
+    // Gemini on Google Cloud (services/gemini.service.js), from Google's price page (aistudio.google.com/docs/pricing,
+    // Standard tier, read 2026-12-03; Google Cloud's own price list could not be read that day). Output includes the
+    // thinking, which Google bills as output. longAbove/long: the dearer rates for a request whose input is above that
+    // many tokens.
+    "gemini-4-hydrogen": { input: 1.5, output: 7.5, cacheRead: 0.075 },
+    // (an introductory price until 2026-12-31; from 2027-01-01 it doubles to 1.50 / 7.50 / 0.15)
+    "gemini-3.8-flash": geminiFlash38(),
+    "gemini-3.1-pro-preview": { input: 2, output: 12, cacheRead: 0.2, longAbove: 200000, long: { input: 4, output: 18, cacheRead: 0.4 } },
+    "gemini-3.5-flash-lite": { input: 0.3, output: 2.5, cacheRead: 0.03 },
+    "gemini-3.1-flash-lite": { input: 0.25, output: 1.5, cacheRead: 0.025 },
+    // Nano Banana 2.1, pictures: $30 per 1M picture tokens (1,120 tokens = $0.0336 at 1K), text and thinking $7.50
+    "gemini-nano-banana-2.1": { input: 1.5, output: 7.5, imageOutput: 30 },
 };
+// Gemini 3.8 Flash's price changes on 2027-01-01 (Google's price page): read at the moment of each request
+function geminiFlash38() {
+    const later = () => Date.now() >= Date.UTC(2027, 0, 1);
+    return {
+        get input() { return later() ? 1.5 : 0.75; },
+        get output() { return later() ? 7.5 : 3.75; },
+        get cacheRead() { return later() ? 0.15 : 0.075; },
+    };
+}
 const BASELINE = PRICES["@cf/deepseek-ai/deepseek-v4-pro-0813"];
 
 /** Prices for a logged model id: exact match, else the longest known id it starts with (dated snapshots). */
@@ -78,7 +99,9 @@ export function pricesFor(model) {
  */
 export function chargeableTokens(usage, model) {
     if (!usage) return 0;
-    const p = pricesFor(model);
+    const listed = pricesFor(model);
+    // (a model with dearer rates for a long input, like Gemini 3.1 Pro above 200K tokens)
+    const p = listed.longAbove && (usage.prompt_tokens || 0) > listed.longAbove ? { ...listed, ...listed.long } : listed;
     const cacheRead = usage.cache_read_input_tokens || 0;
     const cacheWrite = usage.cache_creation_input_tokens || 0;
     const uncachedInput = Math.max(0, (usage.prompt_tokens || 0) - cacheRead - cacheWrite);

@@ -221,6 +221,9 @@ export function noThinkingFor(model) {
     // GLM 5.3 (measured 2026-11-14): reasoning_effort low alone still thinks for ~13 s before the first word, and
     // thinking:false alone makes it write its thinking as the answer; both together answer in half a second
     if (/glm/i.test(m)) return { reasoning_effort: "low", chat_template_kwargs: { thinking: false } };
+    // Gemini (Google Cloud's OpenAI-shaped address): its least thinking. "low", not "none": the Pro models cannot turn
+    // their thinking off
+    if (/^google\/gemini/i.test(m)) return { reasoning_effort: "low" };
     return {};
 }
 
@@ -240,7 +243,9 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
             signal: controller.signal,
             // (provider.headers: e.g. Cloudflare's x-session-affinity, so a chat's requests reach the machine that keeps
             // its prompt cache)
-            headers: { Authorization: `Bearer ${provider.apiKey}`, "Content-Type": "application/json", ...(provider.headers || {}) },
+            // (a provider with no apiKey sends its key in provider.headers: Gemini on Google Cloud takes x-goog-api-key
+            // and refuses its key as a Bearer token, services/gemini.service.js)
+            headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), "Content-Type": "application/json", ...(provider.headers || {}) },
             body: JSON.stringify({
                 model: provider.model,
                 messages,
@@ -350,10 +355,20 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
                     if (tc.id) call.id = tc.id;
                     if (tc.function?.name) call.function.name += tc.function.name;
                     if (tc.function?.arguments) call.function.arguments += tc.function.arguments;
+                    // Gemini's thought signature: it goes back with this call in the next round, or Gemini refuses the
+                    // conversation (services/gemini.service.js). Other providers send no extra_content.
+                    if (tc.extra_content) call.extra_content = tc.extra_content;
                 }
             }
         }
         splitter.flush();
+        // Gemini counts its thinking apart from what it wrote (completion_tokens_details.reasoning_tokens, read live
+        // 2026-12-03: 3 written + 144 thinking, total 167) and Google bills the thinking as output, so it is counted as
+        // output here, as the other providers already report it
+        const thoughtTokens = Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
+        if (provider.name === "gemini" && usage && thoughtTokens > 0 && (usage.prompt_tokens || 0) + (usage.completion_tokens || 0) < (usage.total_tokens || 0)) {
+            usage = { ...usage, completion_tokens: (usage.completion_tokens || 0) + thoughtTokens };
+        }
 
         if (budgetCut) {
             // Only the input was used; nothing written in this round counts as an answer or a tool call

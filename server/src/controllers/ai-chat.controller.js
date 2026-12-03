@@ -85,6 +85,7 @@ import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpo
 import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
 import { usageParts, claudeSwitches, keepsCloudflareRounds, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
 import * as eleven from "../services/elevenlabs.service.js";
+import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
 import { planOf, isUnlimited, filesPerMessage, libraryRoomFor } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
 import { ensureBrowser } from "../services/studio-browser.service.js";
@@ -1386,6 +1387,9 @@ export const CF_PICKER_MODELS = new Map([
     ["@cf/google/gemma-4-26b-a4b-it", "native"],
     ["@cf/meta/llama-4-scout-17b-16e-instruct", "native"],
     ["@cf/mistralai/mistral-small-3.1-24b-instruct", "openai"],
+    // Gemini on Google Cloud (owner, 2026-12-03): picked in the same dropdown, answered through the same chat loop on
+    // Google's own address (cloudflareStreamProvider hands them to services/gemini.service.js)
+    ...[...GEMINI_CHAT_MODELS.keys()].map((id) => [id, "gemini"]),
 ]);
 
 // Feature flags: which flag covers a model (Claude Fable, the other Claude models, Auto, or any other model picked by name)
@@ -1419,7 +1423,8 @@ function chatFeatureOff(body, off) {
  * another provider on this OpenAI-style chat path (Grok, OpenAI, Mistral…) is added to the list below by hand.
  * ─────────────────────────────────────────────────────────
  */
-const CF_VISION_MODELS = new Set(["@cf/deepseek-ai/deepseek-v4.1-flash-1017"]);
+// (every Gemini model sees images: added by hand, as the rule above says for a model from another provider)
+const CF_VISION_MODELS = new Set(["@cf/deepseek-ai/deepseek-v4.1-flash-1017", ...GEMINI_CHAT_MODELS.keys()]);
 // 64x64 solid red PNG for the picture test (some models refuse very small images)
 const VISION_TEST_PNG = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeUlEQVR4nO3PQQkAMAzAwCqpf1ETMxF7HINABFzm7H7dcEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFj13PLIEAOXyUUwAAAABJRU5ErkJggg==";
 async function detectVisionModels() {
@@ -1510,6 +1515,7 @@ export const MODEL_DISPLAY_NAMES = {
     "@cf/nvidia/nemotron-3-120b-a12b": "Nemotron 3 120B",
     "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout",
     "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",
+    ...Object.fromEntries([...GEMINI_CHAT_MODELS].map(([id, m]) => [id, m.name])),
 };
 const MODEL_IDENTITY_MARKER = "\n\nMODEL IN USE: ";
 
@@ -1832,7 +1838,9 @@ function withModelIdentity(systemContent, model, isStaff, { selected, previousMo
 // and returns the same OpenAI-style chunks (delta.content / reasoning_content / tool_calls).
 // affinity: one id per chat (or helper), sent as x-session-affinity so each request of that chat reaches the Cloudflare
 // machine holding its prompt cache (prefix caching: the repeated start of the prompt is read from cache, billed lower)
-const cloudflareStreamProvider = (model, affinity) => ({
+// (a Gemini model picked in the dropdown runs on Google Cloud, in the same chat loop: every place that asks for a picker
+// model's provider gets Google's for it, services/gemini.service.js)
+const cloudflareStreamProvider = (model, affinity) => isGeminiModel(model) ? geminiStreamProvider(model) : ({
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
         ? `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`
@@ -8401,7 +8409,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     AiUsageLog.create({
                         organization_id: orgId || null,
                         userId: userId,
-                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : 'cloudflare',
+                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) ? 'google' : 'cloudflare',
                         model: usedModel,
                         feature: 'chat_ai',
                         promptTokens: inputTokens || 0,
@@ -9886,29 +9894,46 @@ export const generateImage = async (req, res) => {
         // model wrote (generate_image), from "@Create image" it is the person's own words. Until 2026-11-17 a second,
         // fixed model (DeepSeek Flash) rewrote it first, and its rewrite could change what was asked for (owner: "I
         // told it to make a boy, it came out a girl ... use the main model directly, not DeepSeek").
-        if (eleven.elevenLabsEnabled()) {
+        // Half the pictures are made by Gemini on Google Cloud (Nano Banana 2.1, paid from the Google credit) and half by
+        // ElevenLabs (owner, 2026-12-03: "every user's pictures half by Gemini and half by ElevenLabs"): one shared count
+        // in Redis takes turns, and each is the other's fallback; Cloudflare's Flux stays the last one. When Redis
+        // cannot be read, a coin decides.
+        const pictureMakers = [];
+        if (geminiEnabled()) pictureMakers.push("gemini");
+        if (eleven.elevenLabsEnabled()) pictureMakers.push("elevenlabs");
+        if (pictureMakers.length === 2) {
+            const turn = await redis.incr("ai:image:maker-turn").catch(() => null);
+            if ((turn === null ? Math.random() < 0.5 : turn % 2 === 0)) pictureMakers.reverse();
+        }
+        let references = null; // (the pictures to edit, fetched once for whichever maker goes first)
+        const timeoutMs = imageSize === "4K" ? 240000 : imageSize === "2K" ? 180000 : 120000; // (a bigger picture takes longer)
+        for (const maker of pictureMakers) {
+            if (success) break;
             try {
-                const references = [];
-                for (const u of imageUrls) {
-                    const src = await fetch(u, { signal: AbortSignal.timeout(30000) });
-                    if (!src.ok) throw new Error(`A picture to edit could not be fetched (${src.status})`);
-                    references.push({ buffer: Buffer.from(await src.arrayBuffer()), mimeType: src.headers.get("content-type") || "" });
+                if (!references) {
+                    const fetched = [];
+                    for (const u of imageUrls) {
+                        const src = await fetch(u, { signal: AbortSignal.timeout(30000) });
+                        if (!src.ok) throw new Error(`A picture to edit could not be fetched (${src.status})`);
+                        fetched.push({ buffer: Buffer.from(await src.arrayBuffer()), mimeType: src.headers.get("content-type") || "" });
+                    }
+                    references = fetched; // (only a whole set: a fetch that failed half-way is tried again by the next maker)
                 }
-                // The quality goes by the plan (owner, 2026-11-18: "Free normal, Pro and Max get better"): a new picture
-                // on Free at medium, on Pro, Max and Enterprise at high; an edit at high on every plan. From 2026-11-17
-                // to 2026-11-18 every picture was made at high.
-                // (a bigger picture takes longer to make)
-                const made = await eleven.generateImage(prompt, { references, quality: eleven.imageQuality(imagePlanKey, references.length > 0), aspectRatio: imageShape, resolution: imageSize, timeoutMs: imageSize === "4K" ? 240000 : imageSize === "2K" ? 180000 : 120000 });
+                const made = maker === "gemini"
+                    ? await generateGeminiImage(prompt, { references, aspectRatio: imageShape, resolution: imageSize, timeoutMs })
+                    // The quality goes by the plan (owner, 2026-11-18: "Free normal, Pro and Max get better"): a new
+                    // picture on Free at medium, on Pro, Max and Enterprise at high; an edit at high on every plan.
+                    : await eleven.generateImage(prompt, { references, quality: eleven.imageQuality(imagePlanKey, references.length > 0), aspectRatio: imageShape, resolution: imageSize, timeoutMs });
                 madeShape = imageShape;
                 madeSize = imageSize;
                 imageBuffer = made.buffer;
                 imageMime = made.mimeType;
-                imageModel = `elevenlabs/${made.model}`;
-                imageProvider = "elevenlabs";
+                imageModel = maker === "gemini" ? `google/${GEMINI_IMAGE_MODEL}` : `elevenlabs/${made.model}`;
+                imageProvider = maker === "gemini" ? "google" : "elevenlabs";
                 success = true;
             } catch (err) {
                 lastError = err;
-                console.error("[ElevenLabs Image] failed, using Cloudflare Flux:", err.message);
+                console.error(`[Image] ${maker === "gemini" ? "Gemini (Nano Banana 2.1)" : "ElevenLabs"} failed, trying the next maker:`, err.message);
             }
         }
 
