@@ -9997,17 +9997,13 @@ export const generateImage = async (req, res) => {
         // model wrote (generate_image), from "@Create image" it is the person's own words. Until 2026-11-17 a second,
         // fixed model (DeepSeek Flash) rewrote it first, and its rewrite could change what was asked for (owner: "I
         // told it to make a boy, it came out a girl ... use the main model directly, not DeepSeek").
-        // Half the pictures are made by Gemini on Google Cloud (Nano Banana 2.1, paid from the Google credit) and half by
-        // ElevenLabs (owner, 2026-12-03: "every user's pictures half by Gemini and half by ElevenLabs"): one shared count
-        // in Redis takes turns, and each is the other's fallback; Cloudflare's Flux stays the last one. When Redis
-        // cannot be read, a coin decides.
+        // Every picture is made by Gemini on Google Cloud (Nano Banana 2.1, paid from the Google credit); ElevenLabs makes
+        // it only when Gemini fails, and Cloudflare's Flux stays the last one (owner, 2026-12-03 evening: "send all
+        // pictures to Gemini, ElevenLabs only as the backup", to keep the small ElevenLabs picture credit). That afternoon
+        // the two took turns, half each.
         const pictureMakers = [];
         if (geminiEnabled()) pictureMakers.push("gemini");
         if (eleven.elevenLabsEnabled()) pictureMakers.push("elevenlabs");
-        if (pictureMakers.length === 2) {
-            const turn = await redis.incr("ai:image:maker-turn").catch(() => null);
-            if ((turn === null ? Math.random() < 0.5 : turn % 2 === 0)) pictureMakers.reverse();
-        }
         let references = null; // (the pictures to edit, fetched once for whichever maker goes first)
         const timeoutMs = imageSize === "4K" ? 240000 : imageSize === "2K" ? 180000 : 120000; // (a bigger picture takes longer)
         for (const maker of pictureMakers) {
