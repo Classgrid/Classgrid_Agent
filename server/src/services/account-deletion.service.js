@@ -87,6 +87,7 @@ import UserStorageQuota from "../models/UserStorageQuota.js";
 import { OAuthAuthCode, OAuthToken } from "../models/OAuth.js";
 import UserSession from "../models/UserSession.js";
 import WhatsappDirectSend from "../models/WhatsappDirectSend.js";
+import UsageMark from "../models/UsageMark.js";
 
 const CHUNK = 200;
 const chunks = (list, size = CHUNK) => {
@@ -326,6 +327,9 @@ export async function deleteAccountData(user, { io = null } = {}) {
         // Applications for student prices: the place of study, the study email, the decision (the proof document
         // itself goes with the storage folders, deleteStoredFiles)
         ["studentApplications", StudentApplication, { user_id: user._id }],
+        // The marks of deleted chats and files that still count on the plan's limits (models/UsageMark.js): kept by
+        // the person's email (chats) or id (uploads), so they go with the account and not 35 days later
+        ["usageMarks", UsageMark, { who: { $in: [String(user._id), ...emails] } }],
     ];
     for (const [name, Model, filter] of byUser) {
         await step(name, async () => (await Model.deleteMany(filter)).deletedCount || 0);

@@ -56,7 +56,7 @@ import { cfModel } from "../services/cf-retired-models.js";
 import { chargeableTokens, pricesFor } from "../services/ai-token-pricing.js";
 import { FIRST_ROUND_OUTPUT, addRound, roundTokensLeft, roundMaxOutput, roundInputTooBig, answerOutputRoom, spillPastPool, claudeInsidePlan, noteSettled, meterLow, refillMeter, METER_REFRESH_MS } from "../services/answer-meter.js";
 import { withMadePictures as withMadePicturesOf } from "../utils/made-pictures.js";
-import { getPresignedUploadUrl, uploadBufferToR2 } from "../config/r2Client.js";
+import { getPresignedUploadUrl, uploadBufferToR2, r2KeyOfUrl, r2ObjectSize } from "../config/r2Client.js";
 import { rememberStoredFile } from "../services/stored-files.service.js";
 import { primarySupabaseClient as supabase } from "../config/supabaseClient.js";
 import {
@@ -68,6 +68,7 @@ import {
     updateSessionTitle,
     otherChatTitles,
     deleteSession,
+    noteChatLeft,
     updateSessionPinned,
     getSessionById,
     createSharedSnapshot,
@@ -86,7 +87,7 @@ import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from 
 import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
 import * as eleven from "../services/elevenlabs.service.js";
 import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
-import { planOf, isUnlimited, filesPerMessage, libraryRoomFor } from "../services/plan-limits.service.js";
+import { planOf, isUnlimited, filesPerMessage, messageFiles, libraryRoomFor, newChatAllowed, checkUploadAllowed, uploadsLeft, countUploads } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
 import { ensureBrowser } from "../services/studio-browser.service.js";
 import { gateHandlers, askPermission, PERMISSION_MODES } from "../services/permission-gate.js";
@@ -136,7 +137,7 @@ import { phoneBlockedTool, PHONE_BLOCKED_TEXT } from "../utils/phone-tools.js";
 import { takesChatProject } from "../utils/chat-own-project.js";
 import { confirmedEmails, cleanEmail as cleanAccountEmail } from "../utils/account-email.js";
 import { offFeatures, sendFeatureOff, toolOffBy, isFlaggedTool, getFeatureFlagDefinition } from "../services/feature-flag.service.js";
-import { takeInlineImages, findInlineImage, withInlineImages, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
+import { takeInlineImages, findInlineImage, withInlineImages, inlineImageBytes, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
 import { pickedApps, pickedGroupIds, pickedAppsNote } from "../utils/picked-apps.js";
 import { isHiddenPlugin, isHiddenConnectorTool, isHiddenCustomServer } from "../utils/hidden-plugins.js";
 import CustomMcpServer from "../models/CustomMcpServer.js";
@@ -2154,13 +2155,44 @@ export const streamAskAi = async (req, res) => {
     const planRow = await planOf(req.user).catch(() => null);
     // The plan's pictures and files in one message (PlanConfig files_per_message; the chat boxes stop there too, this
     // is for any app that sends more)
+    // (every file the message carries: body.attachments and body.fileUrls together, the same file once. Only
+    // attachments were counted, so a request that named its files in fileUrls carried any number: owner, 2026-12-04)
+    const carried = messageFiles(body);
     {
-        const sent = Array.isArray(body.attachments) ? body.attachments.length : 0;
+        const sent = carried.count;
         const most = sent ? await filesPerMessage(req.user).catch(() => null) : null;
         if (most && sent > most) {
             res.writeHead(402, { "Content-Type": "application/json" });
             res.end(JSON.stringify({ error: `You can attach up to ${most} pictures or files in one message${planRow ? ` on your ${planRow.name} plan` : ""}. Send the rest in another message.`, code: "files_per_message", limit: most, plan: planRow?.key || null }));
             return;
+        }
+    }
+    // The plan's upload limits for what this message carries (owner, 2026-12-04). Two things reached the AI without
+    // ever meeting them:
+    //   - a picture the desktop app or Classgrid Code sends inside this request (inlineImages above) is an upload
+    //     like one sent through the attach button, but was never counted in "files you can upload" (the plan's
+    //     uploads_per_window). The allowance is asked here, before the answer starts, and the pictures are counted
+    //     once the message is taken (countUploads, where the user's message is saved). They take no room in the
+    //     Library, so its storage is not asked. An answer picked up again after a restart (resumeTurn, below: only
+    //     the desktop app's own answers can be) sends the same pictures a second time: they were asked about and
+    //     counted with the first send. Such a request either goes on with that answer or ends with an error.
+    //   - a file attached through the attach button was only ever checked against the size the app stated: its real
+    //     size is read from storage the first time a message carries it (ai-library.controller.js checkRealSizes).
+    // A check that fails never blocks the message.
+    if (req.user?._id) {
+        const refuseUpload = (check) => {
+            res.writeHead(check.status, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ error: check.error, code: check.code, plan: check.plan }));
+        };
+        const pickedUpAgain = body.pcTools === true && !fromWebsite && !body.taskOrigin && !body.wakeUp && typeof body.resumeTurn === "string" && !!body.resumeTurn;
+        if (inlineImages.length && !pickedUpAgain) {
+            const largest = Math.max(...inlineImages.map(inlineImageBytes));
+            const inlineCheck = await checkUploadAllowed(req.user, largest, { files: inlineImages.length, inLibrary: false }).catch(() => ({ ok: true }));
+            if (!inlineCheck.ok) { refuseUpload(inlineCheck); return; }
+        }
+        if (carried.urls.some((u) => u.includes("ai-chat-uploads/"))) {
+            const sizeCheck = await import("./ai-library.controller.js").then((m) => m.checkRealSizes(req.user, carried.urls)).catch(() => ({ ok: true }));
+            if (!sizeCheck.ok) { refuseUpload(sizeCheck); return; }
         }
     }
     // Plans on: a thinking level outside the plan (Deep on Free) answers at Normal instead
@@ -2813,34 +2845,25 @@ export const streamAskAi = async (req, res) => {
                 initialTitle = initialTitle.length > 50 ? initialTitle.substring(0, 47) + "..." : initialTitle;
             }
             
-            // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit)
+            // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit).
+            // The rule is one function for every place a chat is made (services/plan-limits.service.js newChatAllowed)
             {
-                const chatPlan = await planOf(req.user).catch(() => null);
-                if (chatPlan) {
-                    const perWindow = Number(chatPlan.chats_per_window), perWeek = Number(chatPlan.chats_per_week);
-                    const windowMs = Math.max(1000, (Number(chatPlan.window_reset_value) || 5) * ({ second: 1000, minute: 60000, hour: 3600000, day: 86400000, week: 604800000, month: 2592000000 }[chatPlan.window_reset_unit] || 3600000));
-                    const { chatsStartedSince } = await import("../services/ai-chat.service.js");
-                    const [inWindow, inWeek] = await Promise.all([
-                        perWindow >= 0 ? chatsStartedSince(userEmail, Date.now() - windowMs) : Promise.resolve(0),
-                        perWeek >= 0 ? chatsStartedSince(userEmail, Date.now() - 7 * 86400000) : Promise.resolve(0),
-                    ]);
-                    const hit = (perWindow >= 0 && inWindow >= perWindow) ? { n: perWindow, when: `${chatPlan.window_reset_value} ${chatPlan.window_reset_unit}${chatPlan.window_reset_value === 1 ? "" : "s"}` } : (perWeek >= 0 && inWeek >= perWeek) ? { n: perWeek, when: "week" } : null;
-                    if (hit) {
-                        // The answer's stream has already started here (its headers are sent), so the refusal goes
-                        // down the stream as an error event, never as a second set of headers (that threw
-                        // ERR_HTTP_HEADERS_SENT and the chat showed "The AI took too long", 2026-11-14)
-                        const refusal = { error: `You've started all ${hit.n} new chats your ${chatPlan.name} plan allows per ${hit.when}. Keep going in one of your chats (a chat has no limit), or upgrade your plan.`, code: "chats_cap_reached", plan: chatPlan.key };
-                        if (res.headersSent) {
-                            res.write(`data: ${JSON.stringify({ type: "error", ...refusal })}
+                const chatCheck = await newChatAllowed(req.user, userEmail).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
+                if (!chatCheck.ok) {
+                    // The answer's stream has already started here (its headers are sent), so the refusal goes
+                    // down the stream as an error event, never as a second set of headers (that threw
+                    // ERR_HTTP_HEADERS_SENT and the chat showed "The AI took too long", 2026-11-14)
+                    const refusal = chatCheck.refusal;
+                    if (res.headersSent) {
+                        res.write(`data: ${JSON.stringify({ type: "error", ...refusal })}
 
 `);
-                            res.end();
-                        } else {
-                            res.writeHead(429, { "Content-Type": "application/json" });
-                            res.end(JSON.stringify(refusal));
-                        }
-                        return;
+                        res.end();
+                    } else {
+                        res.writeHead(429, { "Content-Type": "application/json" });
+                        res.end(JSON.stringify(refusal));
                     }
+                    return;
                 }
             }
             const session = await createSession(userEmail, initialTitle, hideFromUser);
@@ -2887,6 +2910,11 @@ export const streamAskAi = async (req, res) => {
                 return;
             }
         }
+        // The message is taken: the pictures sent inside it now count in the plan's "files you can upload" (owner,
+        // 2026-12-04; they were asked about before the answer started, see the upload check above). They have no
+        // Library row to be counted by, so each gets an upload mark. Not for an answer picked up again: its pictures
+        // were counted when it was first sent. In the background: counting never holds the answer back.
+        if (inlineImages.length && !resumeState && req.user?._id) countUploads(req.user._id, inlineImages.map(() => `inline:${crypto.randomUUID()}`));
         // Messages the person sent while the last answer worked and the AI did not get to (the app's saidBefore,
         // "Send immediately"; utils/user-notes.js). Each is saved as its own message, one after the other, in front
         // of this one: they are separate messages in the chat (owner, 2026-11-24: "they were separate messages, you
@@ -5778,7 +5806,8 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             // (the card's name: the title, else the file name, else "Video"; a new version keeps its name when none is given)
                             const title = String(args?.title || "").trim() || (artifactId ? "" : (args?.fileName ? name.replace(/\.mp4$/, "").replace(/[-_]+/g, " ").trim() : "") || "Video");
                             const sceneList = Array.isArray(args?.scenes) && args.scenes.length ? cleanScenes(args.scenes, videoSeconds(args?.seconds), title || "Video") : [];
-                            const video = await renderVideo({ ...(args || {}), thumbs: sceneList.map(sceneThumbTime) }, stages);
+                            // (the account, so the render passes the plan's cloud-hours check and its time is counted: video-render.service.js)
+                            const video = await renderVideo({ ...(args || {}), thumbs: sceneList.map(sceneThumbTime) }, stages, { userId: req.user?._id, sessionId });
                             stages.start("upload");
                             const { key, url } = await uploadToCdn(video.mp4, name, "video/mp4");
                             stages.done();
@@ -6611,7 +6640,9 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                 for (const att of args.attachments) {
                                     if (att.path && att.path.startsWith('/data/')) {
                                         console.log(`[send_email] Fetching sandbox file: ${att.path}`);
-                                        const result = await handleToolCall('execute_terminal_command', { command: `cat ${att.path} | base64 -w 0` }, { sessionId, desktop: !fromWebsite });
+                                        // (with the person's id, like every other step in the cloud sandbox: without it
+                                        // this time was not counted in the plan's cloud sandbox hours; owner, 2026-12-04)
+                                        const result = await handleToolCall('execute_terminal_command', { command: `cat ${att.path} | base64 -w 0` }, { sessionId, userId: String(req.user?._id || ""), isStaff: isStaffRole(req.user?.role), desktop: !fromWebsite });
                                         if (result && result.content && result.content[0] && result.content[0].text && !result.isError) {
                                             processedAttachments.push({
                                                 filename: att.filename,
@@ -7819,6 +7850,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             const { makeLocalLoopDriver } = await import("../services/local-loop.service.js");
             // (the plan's files in one message, for a message sent while this answer works, as for any message)
             const sayFilesMost = await filesPerMessage(req.user).catch(() => null);
+            // A picture sent inside such a message is an upload too (owner, 2026-12-04; the upload check where this
+            // answer's own message was taken). The app's "say" is answered at once, taken or not, so how many more
+            // files the plan's window has room for is read ahead: when this answer starts and again after every
+            // message taken. null: nothing limits the person, or the number could not be read (never a reason to
+            // turn a message away).
+            let sayUploadsLeft = null;
+            const readSayUploadsLeft = () => uploadsLeft(req.user).then((n) => { sayUploadsLeft = n; }, () => {});
+            readSayUploadsLeft();
             localLoop = makeLocalLoopDriver({
                 turnId: durableTurn.id,
                 userId: String(userId),
@@ -7829,9 +7868,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 onSay: (note) => {
                     const files = Array.isArray(note?.files) ? note.files.filter((f) => f && typeof f.url === "string") : [];
                     // More files than the plan allows in one message: not taken here; the app sends it when the
-                    // answer ends, and that request is told the plan's limit (files_per_message, above)
-                    if (sayFilesMost && files.length > sayFilesMost) return false;
+                    // answer ends, and that request is told the plan's limit (files_per_message, above). The same
+                    // file named twice is one file, as in a message's own count (messageFiles).
+                    if (sayFilesMost && messageFiles({ attachments: files }).count > sayFilesMost) return false;
                     if (!files.some((f) => isDataUrl(f.url))) return saidMeanwhile.add(note);
+                    // More pictures than the plan's upload window has room for: not taken here either; the app
+                    // sends it when the answer ends, and that request is refused with the upload check's sentence
+                    const sent = new Set(files.filter((f) => isDataUrl(f.url)).map((f) => f.url.trim())).size;
+                    if (sayUploadsLeft !== null && sent > sayUploadsLeft) return false;
                     // (one picture at a time, so the number is the plan's, not the inline helper's own cap)
                     const kept = [];
                     const pics = [];
@@ -7842,6 +7886,12 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         if (got.length) { pics.push(...got); kept.push(...holder.attachments); }
                     }
                     inlineImages.push(...pics);
+                    // (they count as uploads from here, like the pictures of the answer's own message; the room
+                    // left is read again once they are written down)
+                    if (pics.length && req.user?._id) {
+                        if (sayUploadsLeft !== null) sayUploadsLeft = Math.max(0, sayUploadsLeft - pics.length);
+                        countUploads(req.user._id, pics.map(() => `inline:${crypto.randomUUID()}`)).then(readSayUploadsLeft);
+                    }
                     // (and the pictures themselves, for a model that sees pictures: it gets them with the message)
                     return saidMeanwhile.add({ ...note, files: kept, images: pics.map((p) => ({ mimeType: p.mimeType, dataUrl: p.dataUrl })) });
                 },
@@ -8629,6 +8679,15 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     if (req.user && (req.user.email || req.user.id) && (await libraryRoomFor(req.user, 0).catch(() => ({ ok: true }))).ok) {
                         try {
                             const AiLibraryFile = (await import('../models/AiLibraryFile.js')).default;
+                            // The link's real size, where it can be known (owner, 2026-12-04: every link was saved
+                            // as 0 bytes): a file in our own R2 storage is asked its size. Kept at 0 for a link to
+                            // anywhere else (the CDN bucket and outside sites cannot be asked this way) and for a
+                            // file the person's Library already has a row for, whose bytes are counted there.
+                            let linkBytes = 0;
+                            const linkKey = r2KeyOfUrl(fileUrl);
+                            if (linkKey && !(await AiLibraryFile.exists({ user_id: req.user.id || req.user._id, cdn_url: fileUrl }).catch(() => true))) {
+                                linkBytes = await r2ObjectSize(linkKey).catch(() => 0);
+                            }
                             await AiLibraryFile.create({
                                 user_email: req.user.email || "unknown",
                                 user_id: req.user.id || req.user._id,
@@ -8638,7 +8697,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 cdn_url: fileUrl,
                                 mime_type: `application/${extension}`,
                                 file_type: fileType,
-                                size_bytes: 0,
+                                size_bytes: linkBytes,
                                 source: 'generated'
                             });
                         } catch (libErr) {
@@ -8996,8 +9055,9 @@ export const uploadChatImage = async (req, res) => {
             return res.status(400).json({ error: "fileName and mimeType required" });
         }
         // Plans on: the plan's upload limits (largest file, files per session window, Library storage; the app sends
-        // the size before uploading)
-        const { checkUploadAllowed } = await import("../services/plan-limits.service.js");
+        // the size before uploading). The size here is the one the app states: the file goes straight to storage, so
+        // its real size is read the first time a message carries it (ai-library.controller.js checkRealSizes), and
+        // the Library row below keeps the stated size until then.
         const uploadCheck = await checkUploadAllowed(req.user, size).catch(() => ({ ok: true }));
         if (!uploadCheck.ok) {
             return res.status(uploadCheck.status).json({ error: uploadCheck.error, code: uploadCheck.code, plan: uploadCheck.plan });
@@ -9175,6 +9235,10 @@ export const deleteChatSession = async (req, res) => {
         // Share Grid: deleting a shared chat only takes it off your list. A member leaves; the owner leaves and
         // the person who joined first becomes the new owner. The chat is really deleted only when nobody is left.
         const outcome = await leaveSharedChat(owned, req.user.email);
+        // The owner took a shared chat off their list and it went to the next person: for the plan's number of new
+        // chats it is still a chat this person started, like a deleted one (owner, 2026-12-04; ai-chat.service.js
+        // noteChatLeft, which never throws). `owned` is the chat's row from before it changed hands.
+        if (outcome === "transferred") await noteChatLeft(owned);
         if (outcome !== "delete") {
             req.app.get("io")?.to(`aigrid:${id}`).emit("aigrid:update", { sessionId: id, kind: "members", by: String(req.user.email).toLowerCase() });
             return res.json({ success: true, left: true });
@@ -9884,11 +9948,27 @@ export const generateImage = async (req, res) => {
         if (!userEmail) {
             return res.status(401).json({ error: "Unauthorized" });
         }
+        // A picture asked for with no chat open ("@Create image" on a new chat) makes a chat for it further down.
+        // That chat was made with no check of the plan's number of new chats (owner, 2026-12-04), so a person at
+        // their limit got a new chat with every picture. The same rule as a typed message that starts a chat
+        // (services/plan-limits.service.js newChatAllowed), asked here, before the picture is made or counted.
+        // chatChecked: this request has asked the rule (see where the chat is made).
+        let chatChecked = false;
+        const ownChatFor = async (id) => {
+            if (!id) return null;
+            const sessionData = await getSessionById(id).catch(() => null);
+            return sessionData && (await canAccessSession(sessionData, userEmail)) ? id : null;
+        };
+        if (!isIncognito && !isInternalCall && !(await ownChatFor(sessionId))) {
+            const chatCheck = await newChatAllowed(req.user, userEmail).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
+            if (!chatCheck.ok) return res.status(429).json(chatCheck.refusal);
+            chatChecked = true;
+        }
         {
             const User = (await import('../models/User.js')).default;
             const Organization = (await import('../models/Organization.js')).default;
             const GlobalAiConfig = (await import('../models/GlobalAiConfig.js')).default;
-            
+
             authUserForImage = await User.findById(req.user._id);
             if (!authUserForImage) {
                 return res.status(401).json({ error: "Unauthorized" });
@@ -10109,11 +10189,10 @@ export const generateImage = async (req, res) => {
 
         if (!isIncognito && !isInternalCall) {
             // Only the user's own chat can receive the image.
-            if (activeSessionId) {
-                const sessionData = await getSessionById(activeSessionId).catch(() => null);
-                if (!sessionData || !(await canAccessSession(sessionData, userEmail))) activeSessionId = null;
-            }
-            if (!activeSessionId && userEmail) {
+            activeSessionId = await ownChatFor(activeSessionId);
+            // (the chat it was asked for went away while the picture was being made: the plan's number of new
+            // chats is asked now, and at the limit the picture is given back without a chat of its own)
+            if (!activeSessionId && userEmail && (chatChecked || (await newChatAllowed(req.user, userEmail).catch(() => ({ ok: true }))).ok)) {
                 const newSession = await createSession(userEmail, prompt.substring(0, 50));
                 if (newSession) {
                     activeSessionId = newSession.id;

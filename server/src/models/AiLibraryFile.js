@@ -40,6 +40,10 @@ const aiLibraryFileSchema = new mongoose.Schema({
   mime_type: { type: String },
   file_type: { type: String, enum: ['image', 'video', 'pdf', 'pptx', 'doc', 'audio', 'other'], default: 'other' },
   size_bytes: { type: Number, default: 0 },
+  // When the file's real size was read from storage (owner, 2026-12-04). A file attached in the chat is uploaded
+  // straight to storage, so size_bytes starts as the size the app stated; the first time a message carries the file
+  // the real size is read and kept (controllers/ai-library.controller.js checkRealSizes). null = not read yet.
+  size_checked_at: { type: Date, default: null },
   source: { type: String, enum: ['uploaded', 'generated'], default: 'uploaded' },
   // The This PC folder it was added into with "Add a folder" (AiLibraryFolder); null = under Uploaded
   folder_id: { type: mongoose.Schema.Types.ObjectId, ref: 'AiLibraryFolder', default: null },

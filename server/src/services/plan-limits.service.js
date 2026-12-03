@@ -151,12 +151,66 @@ export async function filesPerMessage(user) {
     const all = Object.values((await planTable()).plans || {}).map(valueOf).filter(Boolean);
     return all.length ? Math.max(...all) : DEFAULT_FILES_PER_MESSAGE;
 }
+/**
+ * Every picture and file one message carries: { count, urls } (owner, 2026-12-04). A request names its files in
+ * body.attachments ([{ url, name }]), in body.fileUrls (plain links), or in both; only attachments were counted, so a
+ * request that sent its files as fileUrls carried as many as it liked. Both lists are counted together and a file
+ * named in both (the same link) is one file. An attachment with no link is still a file. `urls`: the links, once each.
+ */
+export function messageFiles(body) {
+    const urls = new Set();
+    let unnamed = 0;
+    for (const a of Array.isArray(body?.attachments) ? body.attachments : []) {
+        const url = typeof a === "string" ? a.trim() : typeof a?.url === "string" ? a.url.trim() : "";
+        if (url) urls.add(url);
+        else if (a) unnamed += 1;
+    }
+    for (const u of Array.isArray(body?.fileUrls) ? body.fileUrls : []) {
+        if (typeof u === "string" && u.trim()) urls.add(u.trim());
+    }
+    return { count: urls.size + unnamed, urls: [...urls] };
+}
+
+// ── New chats (the plan's chats_per_window and chats_per_week; a chat itself has no message limit) ──
+// One rule for every place a chat is made (owner, 2026-12-04): a typed message that starts a chat, a picture made
+// with no chat open, voice mode. It was written out in the chat controller and again in voice mode, and "@Create
+// image" with no chat made one with no check at all. What is counted is chatsStartedSince (ai-chat.service.js): the
+// person's chats made in the window, deleted ones included. No plan row (plans off, Classgrid staff): no limit.
+const CHAT_WINDOW_UNIT_MS = { second: 1000, minute: 60000, hour: 3600000, day: 86400000, week: 604800000, month: 2592000000 };
+/**
+ * May this person start one more chat? { ok: true }, or { ok: false, refusal: { error, code: "chats_cap_reached",
+ * plan } }: the refusal is sent as it is, in the caller's own response format. A count that cannot be read never
+ * blocks a chat.
+ */
+export async function newChatAllowed(user, email) {
+    const plan = await planOf(user).catch(() => null);
+    if (!plan) return { ok: true };
+    const perWindow = Number(plan.chats_per_window), perWeek = Number(plan.chats_per_week);
+    const windowMs = Math.max(1000, (Number(plan.window_reset_value) || 5) * (CHAT_WINDOW_UNIT_MS[plan.window_reset_unit] || 3600000));
+    const started = async (sinceMs) => {
+        try {
+            const { chatsStartedSince } = await import("./ai-chat.service.js");
+            return await chatsStartedSince(email, sinceMs);
+        } catch (e) {
+            console.error("[plans] the chats started could not be counted:", e?.message || e);
+            return 0;
+        }
+    };
+    const [inWindow, inWeek] = await Promise.all([
+        perWindow >= 0 ? started(Date.now() - windowMs) : 0,
+        perWeek >= 0 ? started(Date.now() - 7 * 86400000) : 0,
+    ]);
+    const hit = (perWindow >= 0 && inWindow >= perWindow) ? { n: perWindow, when: `${plan.window_reset_value} ${plan.window_reset_unit}${plan.window_reset_value === 1 ? "" : "s"}` } : (perWeek >= 0 && inWeek >= perWeek) ? { n: perWeek, when: "week" } : null;
+    if (!hit) return { ok: true };
+    return { ok: false, refusal: { error: `You've started all ${hit.n} new chats your ${plan.name} plan allows per ${hit.when}. Keep going in one of your chats (a chat has no limit), or upgrade your plan.`, code: "chats_cap_reached", plan: plan.key } };
+}
 
 // ── Uploads (owner, 2026-11-14: the plan's upload limits are enforced) ──
 // Every upload (the chat's attach button and the Library page) asks this first. Plans off, or Classgrid staff: no limit.
 // Checks, in order: the largest file (upload_max_mb), the files uploaded in the plan's session window
-// (uploads_per_window, counted from the Library's uploaded files) and the Library's storage (library_storage_mb, every
-// file in the Library, uploaded or made by the AI, as Settings > Usage counts it). -1 = unlimited, 0 = not included.
+// (uploads_per_window: the Library's uploaded files and the upload marks, see uploadsInWindow below) and the Library's
+// storage (library_storage_mb, every file in the Library, uploaded or made by the AI, as Settings > Usage counts it).
+// -1 = unlimited, 0 = not included.
 const UNIT_MS = { minute: 60 * 1000, hour: 60 * 60 * 1000, day: 24 * 60 * 60 * 1000, week: 7 * 24 * 60 * 60 * 1000, month: 30 * 24 * 60 * 60 * 1000 };
 const mbText = (mb) => (mb >= 1024 ? `${Math.round((mb / 1024) * 10) / 10} GB` : `${Math.round(mb)} MB`);
 function untilText(ms) {
@@ -223,34 +277,122 @@ export async function libraryRoomFor(user, sizeBytes = 0) {
     return { ok: false, planName: s.plan.name, used: mbText(s.used_bytes / (1024 * 1024)), cap: mbText(s.max_bytes / (1024 * 1024)) };
 }
 
-export async function checkUploadAllowed(user, sizeBytes) {
+/** The plan's largest file in bytes, or null when the plan does not limit it */
+function uploadMaxBytes(plan) {
+    const maxMb = Number(plan?.upload_max_mb);
+    return !plan || isUnlimited(maxMb) || !Number.isFinite(maxMb) || maxMb < 0 ? null : maxMb * 1024 * 1024;
+}
+/** The refusal of a file bigger than the plan's largest upload (the same words wherever the size is found out) */
+const uploadTooLargeText = (plan) => `This file is bigger than the ${plan.upload_max_mb} MB per upload of your ${plan.name} plan. Upgrade your plan, or pick a smaller file.`;
+
+// What "files uploaded in the plan's session window" counts (owner, 2026-12-04). It was the Library's uploaded files
+// alone, so deleting a file gave its place back, and a file that never gets a Library row was never counted: a
+// picture the desktop app or Classgrid Code sends inside the chat request (utils/inline-images.js), a file sent on
+// WhatsApp (whatsapp-inbox.service.js). Now: the Library's uploaded files made in the window, plus the upload marks
+// in it (models/UsageMark.js: one for each uploaded file deleted since, dated when it was uploaded, and one for each
+// of those files without a row, dated when it arrived).
+/**
+ * { limit, used, oldest, windowMs } for this plan's uploads_per_window, or null when the plan does not limit uploads.
+ * oldest: the time (ms) of the earliest counted upload, so the refusal can say when a place comes free. A count that
+ * cannot be read is 0 (a check that fails never blocks an upload).
+ */
+async function uploadsInWindow(plan, userId) {
+    const limit = Number(plan?.uploads_per_window);
+    if (!plan || !userId || isUnlimited(limit) || !Number.isFinite(limit) || limit < 0) return null;
+    const windowMs = Math.max(1, Number(plan.window_reset_value) || 5) * (UNIT_MS[plan.window_reset_unit] || UNIT_MS.hour);
+    const since = new Date(Date.now() - windowMs);
+    const { default: AiLibraryFile } = await import("../models/AiLibraryFile.js");
+    const inLibrary = { user_id: userId, source: "uploaded", created_at: { $gte: since } };
+    const [first, rows, marks] = await Promise.all([
+        AiLibraryFile.find(inLibrary).sort({ created_at: 1 }).limit(1).select("created_at").lean().catch(() => []),
+        AiLibraryFile.countDocuments(inLibrary).catch(() => 0),
+        import("../models/UsageMark.js").then((m) => m.usageMarksSince("upload", String(userId), since, { oldest: true }))
+            .catch((e) => { console.error("[plans] the upload marks could not be read:", e?.message || e); return { count: 0, oldest: null }; }),
+    ]);
+    const times = [first[0]?.created_at ? new Date(first[0].created_at).getTime() : null, marks.oldest].filter((t) => Number.isFinite(t));
+    return { limit, used: (rows || 0) + (marks.count || 0), oldest: times.length ? Math.min(...times) : null, windowMs };
+}
+
+/**
+ * How many more files this person may upload in the plan's session window right now: a number (0 = none), or null
+ * when nothing limits them (no plan row, or a plan with no upload limit). For a caller that must decide without
+ * waiting (a message sent while an answer works); every other caller asks checkUploadAllowed.
+ */
+export async function uploadsLeft(user) {
+    const plan = await planOf(user).catch(() => null);
+    const counted = await uploadsInWindow(plan, user?._id);
+    return counted ? Math.max(0, counted.limit - counted.used) : null;
+}
+
+/**
+ * Writes down files that count as uploads but get no Library row (a picture sent inside the chat request, a file sent
+ * on WhatsApp), so the window's count includes them. `keys`: one name per file, the same name for the same file (a
+ * file written down twice is counted once). Never throws.
+ */
+export async function countUploads(userId, keys, at = new Date()) {
+    if (!userId || !keys?.length) return;
+    try {
+        const { recordUsageMarks } = await import("../models/UsageMark.js");
+        await recordUsageMarks(keys.map((key) => ({ kind: "upload", who: String(userId), at, key })));
+    } catch (e) {
+        console.error("[plans] uploads could not be counted:", e?.message || e);
+    }
+}
+
+/**
+ * What to do with a file attached in the chat once storage says how big it really is (owner, 2026-12-04). The chat's
+ * attach button uploads straight to storage, so POST /api/ai/upload only ever saw the size the app stated: the
+ * plan's largest file was checked against that, and the Library kept it as the file's size. The real size is read
+ * once, the first time a message carries the file (ai-library.controller.js checkRealSizes), and this decides:
+ *   { action: "unknown" }             storage did not answer: nothing changes, and it is asked again next time
+ *   { action: "refuse", error }       bigger than the plan's largest upload: the file and its Library row go
+ *   { action: "resize", size }        another size than the one kept: the Library row gets the real one
+ *   { action: "keep" }                the size kept is the real one
+ * `plan`: the person's plan row, or null (plans off, Classgrid staff: no largest file, the size is still set right).
+ */
+export function realSizeDecision(plan, storedBytes, realBytes) {
+    const real = realBytes === null || realBytes === undefined ? NaN : Number(realBytes);
+    if (!Number.isFinite(real) || real < 0) return { action: "unknown" };
+    const max = uploadMaxBytes(plan);
+    if (max !== null && real > max) return { action: "refuse", error: uploadTooLargeText(plan) };
+    if (real !== (Number(storedBytes) || 0)) return { action: "resize", size: real };
+    return { action: "keep" };
+}
+
+/**
+ * May this person upload now? { ok: true } or { ok: false, status: 413, error, code: "plan_limit", plan }.
+ * sizeBytes: the file's size (of several files, the largest).
+ * files: how many files are being uploaded at once (the pictures inside one chat message); 1 for a single upload.
+ * inLibrary: false for a file that is not put in the Library (a picture inside the chat request, a file sent on
+ * WhatsApp): its size and the window's count are checked, the Library's storage is not, since it takes no room there.
+ */
+export async function checkUploadAllowed(user, sizeBytes, { files = 1, inLibrary = true } = {}) {
     const plan = await planOf(user).catch(() => null);
     if (!plan) return { ok: true };
     const size = Math.max(0, Number(sizeBytes) || 0);
     const refuse = (error) => ({ ok: false, status: 413, error, code: "plan_limit", plan: plan.key });
     // 1. One file's size
-    const maxMb = Number(plan.upload_max_mb);
-    if (!isUnlimited(maxMb) && Number.isFinite(maxMb) && maxMb >= 0 && size > maxMb * 1024 * 1024) {
-        return refuse(`This file is bigger than the ${plan.upload_max_mb} MB per upload of your ${plan.name} plan. Upgrade your plan, or pick a smaller file.`);
-    }
-    const { default: AiLibraryFile } = await import("../models/AiLibraryFile.js");
+    const maxBytes = uploadMaxBytes(plan);
+    if (maxBytes !== null && size > maxBytes) return refuse(uploadTooLargeText(plan));
     const userId = user?._id;
     if (!userId) return { ok: true };
-    // 2. Files uploaded in the plan's session window
-    const perWindow = Number(plan.uploads_per_window);
-    if (!isUnlimited(perWindow) && Number.isFinite(perWindow) && perWindow >= 0) {
-        const windowMs = Math.max(1, Number(plan.window_reset_value) || 5) * (UNIT_MS[plan.window_reset_unit] || UNIT_MS.hour);
-        const since = new Date(Date.now() - windowMs);
-        const recent = await AiLibraryFile.find({ user_id: userId, source: "uploaded", created_at: { $gte: since } })
-            .sort({ created_at: 1 }).limit(Math.max(1, perWindow)).select("created_at").lean().catch(() => []);
-        const recentCount = await AiLibraryFile.countDocuments({ user_id: userId, source: "uploaded", created_at: { $gte: since } }).catch(() => 0);
-        if (recentCount >= perWindow) {
+    // 2. Files uploaded in the plan's session window (uploadsInWindow above: what is counted)
+    const counted = await uploadsInWindow(plan, userId);
+    if (counted) {
+        const perWindow = counted.limit;
+        const asked = Math.max(1, Math.floor(Number(files)) || 1);
+        if (counted.used + asked > perWindow) {
             if (perWindow === 0) return refuse(`Uploading files is not part of your ${plan.name} plan. Upgrade your plan to upload files.`);
-            const oldest = recent[0]?.created_at ? new Date(recent[0].created_at).getTime() : Date.now();
             const period = `${Number(plan.window_reset_value) || 5} ${plan.window_reset_unit || "hour"}${(Number(plan.window_reset_value) || 5) === 1 ? "" : "s"}`;
-            return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan. You can upload again ${untilText(oldest + windowMs - Date.now())}, or upgrade your plan for more.`);
+            // (several files at once that do not all fit, with places still free: the sentence says how many fit now)
+            const left = Math.floor(perWindow - counted.used);
+            if (asked > 1 && left >= 1) return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan, and ${left} more right now. Send fewer files, or upgrade your plan for more.`);
+            const oldest = counted.oldest ?? Date.now();
+            return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan. You can upload again ${untilText(oldest + counted.windowMs - Date.now())}, or upgrade your plan for more.`);
         }
     }
+    if (!inLibrary) return { ok: true };
+    const { default: AiLibraryFile } = await import("../models/AiLibraryFile.js");
     // 3. The Library's storage
     const capMb = Number(plan.library_storage_mb);
     if (!isUnlimited(capMb) && Number.isFinite(capMb) && capMb >= 0) {

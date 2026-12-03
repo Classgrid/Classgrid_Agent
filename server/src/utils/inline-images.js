@@ -32,6 +32,17 @@ function cleanName(name, mimeType) {
 const decodedBytes = (b64) => Math.floor((b64.length * 3) / 4) - (b64.endsWith("==") ? 2 : b64.endsWith("=") ? 1 : 0);
 
 /**
+ * The size in bytes of a picture takeInlineImages returned. A picture sent this way is an upload like one sent
+ * through the attach button: the chat controller asks the plan's upload limits for it (its size, and the files the
+ * person may upload in the plan's window) and counts it there (owner, 2026-12-04: it was never counted).
+ */
+export const inlineImageBytes = (image) => {
+    const url = String(image?.dataUrl || "");
+    const comma = url.indexOf(",");
+    return comma < 0 ? 0 : decodedBytes(url.slice(comma + 1));
+};
+
+/**
  * Takes the inline pictures out of a chat request, in place: every data: URL in body.fileUrls and
  * body.attachments is replaced by its placeholder (or removed), so nothing later in the request (saving,
  * history, logs, tools) ever sees the base64. Returns the pictures for the AI:

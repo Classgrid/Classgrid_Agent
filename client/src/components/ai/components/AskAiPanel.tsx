@@ -3301,7 +3301,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     }
   }, [input, attachedFiles, pastedTexts, lastSentDocsPath]);
 
-  const MAX_FILE_SIZE = 150 * 1024 * 1024; // 150MB
+  // The largest file the box takes: the plan's own number (Super Admin > Plans, upload_max_mb), read from the plan
+  // overview, like the number of files. It was a fixed 150 MB for every plan, so a plan with 200 MB could not attach
+  // its largest files here and the button's hint said "max 35MB" (owner, 2026-12-04: the plans table must be true).
+  // 200 MB is the most the server takes from anyone; a plan with no number (staff, plans off, not loaded yet) gets
+  // that, and the server has the last word in every case.
+  const HARD_MAX_FILE_MB = 200;
+  const planMaxFileMb = Number(planOverview?.plan?.limits?.upload_max_mb);
+  const maxFileMb = planMaxFileMb > 0 ? Math.min(planMaxFileMb, HARD_MAX_FILE_MB) : HARD_MAX_FILE_MB;
+  const MAX_FILE_SIZE = maxFileMb * 1024 * 1024;
   const ACCEPTED_FILE_TYPES = "image/*,audio/*,video/*,.pdf,.md,.txt,.csv,.doc,.docx,.xlsx,.pptx";
 
   function formatFileSize(bytes: number) {
@@ -3330,7 +3338,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
 
     for (const f of newFiles) {
       if (f.size > MAX_FILE_SIZE) {
-        toast.error(`"${f.name}" is too large (${formatFileSize(f.size)}).`, { description: `Limit: ${maxFiles} files • 150MB each` });
+        toast.error(`"${f.name}" is too large (${formatFileSize(f.size)}).`, { description: `Limit: ${maxFiles} files • ${maxFileMb} MB each` });
         return;
       }
     }
@@ -3453,7 +3461,10 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         setAttachedFiles(prev => prev.map(f => f.id === newFile.id ? { ...f, status: "error" } : f));
       }
     }
-  }, [attachedFiles.length]);
+    // (maxFiles is in the list: it is 6 until the plan has loaded, and without it this function went on using that 6
+    // for the first files picked after a page load, so a Max account was stopped at 6 instead of 15; owner, 2026-12-04.
+    // The plan's largest file, MAX_FILE_SIZE, arrives the same way.)
+  }, [attachedFiles.length, maxFiles, MAX_FILE_SIZE]);
 
   const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -7643,7 +7654,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         onClick={() => fileInputRef.current?.click()}
                         disabled={attachedFiles.length >= maxFiles}
                         className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
-                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Add photos and files (max 35MB)"}
+                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : `Add photos and files (up to ${maxFileMb} MB each)`}
                       >
                         {studioBox ? <Plus className={cn("h-5 w-5", isAnyFileUploading && "opacity-50")} strokeWidth={1.75} /> : <Paperclip className={cn("h-4 w-4 -rotate-45", isAnyFileUploading && "opacity-50")} />}
                       </button>
@@ -8433,7 +8444,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 onClick={() => fileInputRef.current?.click()}
                                 disabled={attachedFiles.length >= maxFiles}
                                 className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
-                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Add photos and files (max 35MB)"}
+                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : `Add photos and files (up to ${maxFileMb} MB each)`}
                               >
                                 {studioBox ? <Plus className="h-5 w-5" strokeWidth={1.75} /> : <Paperclip className="h-4 w-4 -rotate-45" />}
                               </button>

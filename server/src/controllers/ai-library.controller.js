@@ -228,6 +228,109 @@ export const getLibrary = async (req, res) => {
   }
 };
 
+// Deletes one Library file for good: its object, its record, its place in albums, its share link, and its bytes in
+// the old per-user counter. Used by Delete in the Library and by the real-size check (checkRealSizes below).
+// counted (owner, 2026-12-04): a file the person uploaded still counts in the plan's "files you can upload" window
+// after it is deleted (deleting a file gave its place back), so it leaves an upload mark dated when it was uploaded
+// (models/UsageMark.js). The mark is written just before the record goes, never after: an upload made in the moment
+// between the two would be counted without this file. When the record then cannot be deleted, the mark is taken
+// back. A mark that cannot be written never stops the delete. counted: false for a file that is taken away because
+// it was never allowed (bigger than the plan's largest upload): it is as if it had been refused when it was sent.
+async function deleteForGood(file, userId, { counted = true } = {}) {
+  if (file.file_key && file.source === 'uploaded') {
+    try {
+      await deleteFromR2(file.file_key);
+    } catch (err) {
+      console.error('Error deleting from R2:', err);
+    }
+  }
+  let marked = [];
+  if (counted && file.source === 'uploaded' && file.created_at) {
+    marked = await import('../models/UsageMark.js')
+      .then((m) => m.recordUsageMarks([{ kind: 'upload', who: String(userId), at: file.created_at, key: String(file._id) }]))
+      .catch((err) => { console.error('Error writing the upload mark:', err?.message || err); return []; });
+  }
+  try {
+    await AiLibraryFile.deleteOne({ _id: file._id });
+  } catch (err) {
+    if (marked.length) await import('../models/UsageMark.js').then((m) => m.forgetUsageMarks('upload', marked)).catch(() => {});
+    throw err;
+  }
+  await AiLibraryAlbum.updateMany({ user_id: userId }, { $pull: { file_ids: file._id } }).catch(() => {});
+  // (its share link goes with it: it would open nothing)
+  await dropLibraryShares([file._id]);
+  // (a file in the Trash deleted for good: the AI-made file's own object on the CDN bucket goes too, once its
+  // record is gone)
+  await deleteAiMadeObjects([file]);
+
+  let quota = await UserStorageQuota.findOne({ user_id: userId });
+  if (quota) {
+    quota.used_bytes = Math.max(0, quota.used_bytes - (file.size_bytes || 0));
+    quota.updated_at = new Date();
+    await quota.save();
+  }
+}
+
+// The key of a file the chat's attach button uploaded (ai-chat.controller.js uploadChatImage)
+const CHAT_UPLOAD_KEY = /^ai-chat-uploads\/[^/]+$/;
+/**
+ * The real size of the files a chat message carries (owner, 2026-12-04). A file attached in the chat is uploaded
+ * straight to storage (POST /api/ai/upload gives the app a link to put it at), so the plan's largest file was only
+ * ever checked against the size the app stated, and the Library kept that stated size as the file's size. Here, the
+ * first time a message carries such a file, storage is asked how big the object really is (a HEAD request, nothing is
+ * downloaded) and services/plan-limits.service.js realSizeDecision says what follows:
+ *   - bigger than the plan's largest upload: the object and its Library row are deleted and the message is refused
+ *     with the sentence the upload check gives for a file that is too large;
+ *   - another size than the one kept: the Library row gets the real size, so the Library's storage counts what is
+ *     really there;
+ *   - storage does not answer (or has no such object yet): the file goes through as before, and is asked about
+ *     again the next time a message carries it.
+ * A file is asked about once: its row then has size_checked_at. Only the sender's own files made by the chat's attach
+ * button (key "ai-chat-uploads/...") are looked at: a Library page upload goes through this server, which measures it.
+ * `urls`: the links the message carries. Returns { ok: true } or { ok: false, status: 413, error, code: "plan_limit",
+ * plan }. Anything that fails here lets the message through (a check that fails never blocks the person).
+ */
+export async function checkRealSizes(user, urls) {
+  const userId = user?._id;
+  const keys = [...new Set((Array.isArray(urls) ? urls : []).map((u) => {
+    try { return /^https?:\/\//i.test(u) ? decodeURIComponent(new URL(u).pathname.replace(/^\/+/, '')) : ''; } catch { return ''; }
+  }).filter((k) => CHAT_UPLOAD_KEY.test(k)))];
+  if (!userId || !keys.length) return { ok: true };
+  try {
+    const rows = await AiLibraryFile.find({ user_id: userId, source: 'uploaded', file_key: { $in: keys }, size_checked_at: null })
+      .select('file_key size_bytes source created_at').lean();
+    if (!rows.length) return { ok: true };
+    const [{ planOf, realSizeDecision }, { r2ObjectSize }] = await Promise.all([import('../services/plan-limits.service.js'), import('../config/r2Client.js')]);
+    const plan = await planOf(user).catch(() => null);
+    const sizes = await Promise.all(rows.map((row) => r2ObjectSize(row.file_key).catch(() => null)));
+    let refusal = null;
+    let changed = false;
+    for (const [i, row] of rows.entries()) {
+      const decision = realSizeDecision(plan, row.size_bytes, sizes[i]);
+      if (decision.action === 'unknown') continue;
+      if (decision.action === 'refuse') {
+        await deleteForGood(row, userId, { counted: false });
+        changed = true;
+        refusal = refusal || { ok: false, status: 413, error: decision.error, code: 'plan_limit', plan: plan.key };
+        continue;
+      }
+      const set = { size_checked_at: new Date() };
+      if (decision.action === 'resize') {
+        set.size_bytes = decision.size;
+        changed = true;
+        // (the old per-user counter follows the real size too)
+        await UserStorageQuota.updateOne({ user_id: userId }, { $inc: { used_bytes: decision.size - (row.size_bytes || 0) }, $set: { updated_at: new Date() } }).catch(() => {});
+      }
+      await AiLibraryFile.updateOne({ _id: row._id }, { $set: set });
+    }
+    if (changed) libraryChanged(userId);
+    return refusal || { ok: true };
+  } catch (err) {
+    console.error('Error in checkRealSizes:', err);
+    return { ok: true };
+  }
+}
+
 export const deleteFromLibrary = async (req, res) => {
   try {
     const { id } = req.params;
@@ -245,27 +348,7 @@ export const deleteFromLibrary = async (req, res) => {
       return res.status(200).json({ success: true, trashed: true, quota: await libraryStorageFor(req.user) });
     }
 
-    if (file.file_key && file.source === 'uploaded') {
-      try {
-        await deleteFromR2(file.file_key);
-      } catch (err) {
-        console.error('Error deleting from R2:', err);
-      }
-    }
-    await AiLibraryFile.deleteOne({ _id: id });
-    await AiLibraryAlbum.updateMany({ user_id: userId }, { $pull: { file_ids: file._id } }).catch(() => {});
-    // (its share link goes with it: it would open nothing)
-    await dropLibraryShares([file._id]);
-    // (a file in the Trash deleted for good: the AI-made file's own object on the CDN bucket goes too, once its
-    // record is gone)
-    await deleteAiMadeObjects([file]);
-
-    let quota = await UserStorageQuota.findOne({ user_id: userId });
-    if (quota) {
-      quota.used_bytes = Math.max(0, quota.used_bytes - (file.size_bytes || 0));
-      quota.updated_at = new Date();
-      await quota.save();
-    }
+    await deleteForGood(file, userId);
 
     try {
       getIO().to(userId.toString()).emit("ai_library_updated");

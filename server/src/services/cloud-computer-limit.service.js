@@ -4,8 +4,10 @@
 // limit of each plan is 100 percent really used ... fix all issues").
 //
 // The cloud computer is every container that runs for a person on the sandbox server: the AI's terminal commands and
-// code runs, background commands, the code editor box (ide-u-<user>), its package install box (ide-npm-<user>) and
-// Studio's live browser (studio-b-<user>).
+// code runs, background commands, the video recorder (make_video, services/video-render.service.js), the code editor
+// box (ide-u-<user>), its package install box (ide-npm-<user>) and Studio's live browser (studio-b-<user>).
+// (owner, 2026-12-04: the video recorder ran with no label and no check, and the install box started with no check
+// when Studio opened a project; both now follow the rule below.)
 //
 // HOURS. Once a minute (the box check in routes/ide.routes.js, which already holds a lock so one server process does
 // it) the running containers are listed and every account with at least one running gets that minute. One minute is
@@ -73,7 +75,8 @@ export const hoursRefusal = (plan, cap) => (cap === 0
     : `You've used the ${cap} hours of cloud computer a month of your ${plan.name} plan. It refills on ${nextMonthText()}. Upgrade your plan for more.`);
 
 /**
- * May this account use the cloud computer now, by its hours? (the editor box, the live browser, a background command)
+ * May this account use the cloud computer now, by its hours? (the editor box, its package install box, the live
+ * browser, a background command)
  * Returns { allowed: true, plan } or { allowed: false, code, error }.
  */
 export async function cloudHoursGate(userId) {
@@ -102,8 +105,8 @@ async function otherBusyChats(ssh, uid, ownSession) {
 }
 
 /**
- * The check before a run on the sandbox (terminal command, code run, background command): the hours, then how many
- * chats run at once. `ssh` is the open connection to the sandbox. Returns { allowed: true, label } with the docker
+ * The check before a run on the sandbox (terminal command, code run, background command, video recording): the
+ * hours, then how many chats run at once. `ssh` is the open connection to the sandbox. Returns { allowed: true, label } with the docker
  * flags for the run, or { allowed: false, code, error }.
  */
 export async function cloudComputerGate(ssh, { userId, sessionId } = {}) {

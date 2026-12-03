@@ -622,6 +622,14 @@ async function handleDeepLink(link) {
   }
 }
 
+// Windows knows an app by its Application User Model ID. The installer gives the Start menu shortcut "in.classgrid.app"
+// (electron-builder.yml, appId), and Windows shows a notification properly, with the app's name and icon, kept in the
+// notification panel, only when the running app says the same ID. The app never said one, so Windows knew it as
+// Electron's stand-in "electron.app.Classgrid", an entry that belongs to no shortcut (owner, 2026-12-04: "only the
+// sound is heard, it does not show in Windows' notifications"). Only in the installed app: run from the project
+// folder there is no shortcut to match.
+if (process.platform === "win32" && app.isPackaged) app.setAppUserModelId("in.classgrid.app");
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {

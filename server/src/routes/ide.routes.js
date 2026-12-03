@@ -691,10 +691,13 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
     // Studio Mode downloads the code for the agent only: no code editor box (packages are still installed, below)
     const noEditor = !!req.body?.noEditor;
     if (noEditor) await touchStudio(req.user._id).catch(() => {});
+    // The plan's cloud computer hours a month (services/cloud-computer-limit.service.js): used up = no editor box,
+    // and no package install box either (owner, 2026-12-04: Studio opens a project with no editor box, so the check
+    // was skipped and the install box, which is part of the cloud computer too, started for an account with no hours
+    // left). Studio's open still succeeds with the code downloaded, as before: only the install box is not started.
+    const { cloudHoursGate } = await import("../services/cloud-computer-limit.service.js");
+    const hours = await cloudHoursGate(req.user._id);
     if (!noEditor) {
-      // The plan's cloud computer hours a month (services/cloud-computer-limit.service.js): used up = no editor box
-      const { cloudHoursGate } = await import("../services/cloud-computer-limit.service.js");
-      const hours = await cloudHoursGate(req.user._id);
       if (!hours.allowed) return res.status(403).json({ error: hours.error, code: hours.code });
       await ensureBox(ssh, String(req.user._id));
     }
@@ -710,8 +713,9 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
     // The install box can use up to 1.5 GB: only start it when the server has that much free, so it never
     // pushes the sandbox over (opening the project again later installs what is missing)
     const { stdout: freeMb } = await ssh.execCommand(`awk '/^MemAvailable:/ { print int($2 / 1024) }' /proc/meminfo`);
-    if (folders.length && Number(freeMb) < 1700) console.error(`[IDE] Package install skipped for now: only ${freeMb.trim()} MB free`);
-    if (folders.length && Number(freeMb) >= 1700) {
+    if (folders.length && !hours.allowed) console.log(`[IDE] Package install not started for ${req.user._id}: ${hours.code}`);
+    else if (folders.length && Number(freeMb) < 1700) console.error(`[IDE] Package install skipped for now: only ${freeMb.trim()} MB free`);
+    if (folders.length && hours.allowed && Number(freeMb) >= 1700) {
       installing = true;
       const inBox = `/home/workspace/projects/${project._id}`;
       const steps = folders.map((f) => `cd ${inBox}/${f} && npm install --ignore-scripts --no-audit --no-fund >> /home/workspace/.classgrid/npm-install-${project._id}.log 2>&1`).join("; ");

@@ -506,7 +506,7 @@ function micCancel() {
 // every picture a JPEG for the AI anyway (lib/desktopImages.ts shrinkForAi).
 const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".avif": "image/avif", ".tif": "image/tiff", ".tiff": "image/tiff" };
 const FILE_TYPES = { ...IMAGE_TYPES, ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".ppt": "application/vnd.ms-powerpoint", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".zip": "application/zip", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4" };
-const CLIP_MAX_BYTES = 150 * 1024 * 1024; // the chat box's own limit for one file (AskAiPanel.tsx MAX_FILE_SIZE)
+const CLIP_MAX_BYTES = 200 * 1024 * 1024; // the most the chat box takes for one file on any plan (AskAiPanel.tsx HARD_MAX_FILE_MB); the box then applies the person's own plan
 // One PowerShell stays open (started with the editor), so a paste doesn't wait for PowerShell to start each time
 const CLIP_END = "__cg_clip_end__";
 const CLIP_SETUP = [

@@ -92,8 +92,6 @@ async function projectMountFor(sessionId) {
 import Handlebars from 'handlebars';
 
 import { Readable } from 'stream';
-import { cfAiFetch } from "../services/cf-neuron-cap.service.js";
-import * as eleven from "../services/elevenlabs.service.js";
 import { applyZoomTokens, refreshZoomToken } from "../services/zoom-oauth.js";
 import { isDeadTokenError, SLACK_CLEARED, SLACK_SEARCH_ON, slackProfile } from "../services/slack-auth.js";
 
@@ -4020,42 +4018,16 @@ export const handleToolCall = async (name, args, context = {}) => {
         const cleanMime = mimeType.split(';')[0];
         const audioBuffer = await audioResponse.arrayBuffer();
 
-        // ElevenLabs Scribe first (the grant, 2026-11-14); Cloudflare's Whisper when it is not set up or fails
-        if (eleven.elevenLabsEnabled()) {
-          try {
-            const { text, seconds } = await eleven.speechToText(Buffer.from(audioBuffer), { mimeType: cleanMime });
-            // (the seconds heard are counted on the plan's voice minutes of the day by the caller)
-            if (text) { try { context?.onSeconds?.(seconds); } catch { /* the count only */ } return { content: [{ type: 'text', text }] }; }
-          } catch (e) {
-            console.error("[transcribe_audio] ElevenLabs failed, using Cloudflare:", e.message);
-          }
-        }
-
-        // Send to Cloudflare Workers AI Whisper
-        const cfUrl = `https://api.cloudflare.com/client/v4/accounts/${cfAccountId}/ai/run/@cf/openai/whisper-large-v3-turbo`;
-        const aiResponse = await cfAiFetch(cfUrl, {
-          method: 'POST',
-          headers: {
-            'Authorization': `Bearer ${cfToken}`,
-            'Content-Type': cleanMime
-          },
-          body: audioBuffer
-        });
-
-        if (!aiResponse.ok) {
-          const errText = await aiResponse.text();
-          console.error("[transcribe_audio] failed:", aiResponse.status, errText);
-          return { content: [{ type: 'text', text: "Transcription failed. Please try again." }] };
-        }
-
-        const aiResult = await aiResponse.json();
-
-        if (aiResult.success && aiResult.result && aiResult.result.text) {
-          return { content: [{ type: 'text', text: aiResult.result.text }] };
-        } else {
-          console.error("[transcribe_audio] unexpected result:", JSON.stringify(aiResult));
-          return { content: [{ type: 'text', text: "Transcription failed. Please try again." }] };
-        }
+        // The same speech to text as a voice note (services/ai/voice.service.js transcribeAudioDetailed): ElevenLabs
+        // Scribe first (the grant, 2026-11-14), Cloudflare's Whisper when it is not set up or fails, and the audio's
+        // length whichever of the two heard it. Until 2026-12-04 this tool had its own copy of both, and the Whisper
+        // way gave no length: with ElevenLabs away, what was heard here was never counted on the plan's voice
+        // minutes of the day, nor paid for past them (owner, 2026-12-04).
+        const { transcribeAudioDetailed } = await import("../services/ai/voice.service.js");
+        const { text, seconds } = await transcribeAudioDetailed(Buffer.from(audioBuffer), cleanMime);
+        // (the seconds heard are counted on the plan's voice minutes of the day by the caller)
+        try { context?.onSeconds?.(seconds); } catch { /* the count only */ }
+        return { content: [{ type: 'text', text }] };
       } catch (e) {
         console.error("[transcribe_audio] error:", e.message);
         return { content: [{ type: 'text', text: "Transcription failed. Please try again." }] };

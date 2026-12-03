@@ -39,7 +39,8 @@ import Organization from "../models/Organization.js";
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
 import { isSharedTestWhatsapp } from "../utils/chat-onboarding.js";
 import { callTimeWords, workTimeNote, askRefusedForUsage, isBudgetStop } from "../utils/plan-words.js";
-import { hasEnoughTokens, deductTokens, planWording, chargeClaudeOnPlan } from "./ai-credits.service.js";
+import { hasEnoughTokens, deductTokens, planWording, chargeClaudeOnPlan, weekCounters, creditsAvailable } from "./ai-credits.service.js";
+import { callAnswerModel, claudeRanOutOnCall } from "./voice-model.service.js";
 import { callRefusedLimitText, callMinutesUsedUpText, callCountLimitText } from "./email-templates.service.js";
 import {
     callCountCaps, fullCallLimit, callsLineText, callTimesSince, callTaskCaps, callTaskRefusal, callTaskRefusedToolText,
@@ -62,6 +63,7 @@ export const CALL_MODEL = "claude-haiku-5-5"; // fastest Claude, so the voice re
 // When Claude cannot answer (its monthly spend limit is reached, an outage, a bad key), the same call goes on with
 // GLM 5.3 on Cloudflare: the same conversation, the same tools (owner, 2026-11-14)
 export const FALLBACK_MODEL = "@cf/zai-org/glm-5.3";
+// It is also the stand-in that answers a whole call when the caller's plan has no Claude for it (callModelFor below)
 const MAX_CALL_MS = 15 * 60 * 1000;
 const WRAP_UP_MS = MAX_CALL_MS - 15 * 1000; // 15 s before the end the AI is told the time is almost up
 const OVERTIME_MS = 30 * 1000; // at the limit, a sentence or answer in progress may finish (up to 30 s more)
@@ -111,15 +113,44 @@ export function callsBackAt(enough, free, nowMs = Date.now()) {
 // counted on the weekly Claude credits as well as the session window and the week (chargeClaudeOnPlan; owner,
 // 2026-11-21: "in calls we use Claude but the Claude limit is not taken off"). Until that day a call counted on the
 // session and the week only. With the plan's limits used up the person's credits pay (call.tokenSource), as before.
-function chargeCall(call, usage, model) {
+// The week's Claude credits can run out in the middle of a call: the charge says so (claudeRanOutOnCall: a part of
+// the answer was paid by neither the Claude credits nor the person's credits), and the call's next answers come from
+// the stand-in, as they would have if the call had started then (owner, 2026-12-04; callModelFor).
+// bySystem: a Claude model the system put in for a Cloudflare model that could not answer (standInTurn). It is not
+// the plan's Claude: counted on the person's normal limits, never on the weekly Claude credits (cap-fallback.service.js).
+function chargeCall(call, usage, model, { bySystem = false } = {}) {
     const cost = chargeableTokens(usage, model);
     const orgId = call.user.organization_id || null;
     const label = { model, what: "WhatsApp call" };
     (async () => {
-        const plan = call.tokenSource === "weekly_free" && /^claude-/.test(String(model)) ? await planOf(call.user).catch(() => null) : null;
-        if (plan && Number(plan.claude_credits_per_week) !== 0) await chargeClaudeOnPlan(call.user._id, orgId, cost, { fable: /^claude-fable-/.test(String(model)), label });
-        else await deductTokens(call.user._id, orgId, cost, call.tokenSource, { label });
+        const plan = !bySystem && call.tokenSource === "weekly_free" && /^claude-/.test(String(model)) ? await planOf(call.user).catch(() => null) : null;
+        if (plan && Number(plan.claude_credits_per_week) !== 0) {
+            const charge = await chargeClaudeOnPlan(call.user._id, orgId, cost, { fable: /^claude-fable-/.test(String(model)), label });
+            if (call.model === CALL_MODEL && claudeRanOutOnCall(charge)) {
+                call.model = FALLBACK_MODEL;
+                console.log(`[WA call] ${call.id}: the week's Claude credits ran out during the call; ${FALLBACK_MODEL} answers from here`);
+            }
+        } else await deductTokens(call.user._id, orgId, cost, call.tokenSource, { label });
     })().catch((e) => console.error("[WA call] token charge failed:", e.message));
+}
+
+// Which model answers this person's call (owner, 2026-12-04). Until that day every call was answered by Claude
+// (CALL_MODEL) and only the session and the week were checked before it: a plan with 0 weekly Claude credits (no
+// Claude at all) and a plan whose week of Claude credits was used up still got Claude on a call. Now the call asks
+// the plan's Claude rules the way voice mode asks them of a picked model, through the same function
+// (voice-model.service.js callAnswerModel): Claude with Claude credits left in the week, Claude paid from the
+// person's credits when the week's are used up, and else the stand-in (FALLBACK_MODEL, the model voice mode answers
+// with on Auto). The call is never refused for this: nobody picked its model, so another one answers it.
+// `plan` is the caller's plan row (null: plans off or a staff account, Claude as before). The week's count is read
+// only for a plan with a number of Claude credits, the person's credits only once those are used up. A count that
+// cannot be read never takes Claude away. Returns callAnswerModel's { model, claude, why }.
+async function callModelFor(user, plan) {
+    const limited = !!plan && Number(plan.claude_credits_per_week) > 0;
+    const counters = limited ? await weekCounters(user._id, user.ai_tokens).catch(() => null) : null;
+    const ask = { claudeModel: CALL_MODEL, standInModel: FALLBACK_MODEL, plan, counters };
+    const answer = callAnswerModel(ask);
+    if (answer.why !== "claude_cap_reached") return answer;
+    return callAnswerModel({ ...ask, credits: await creditsAvailable(user._id).catch(() => null) });
 }
 
 // The calls this number had in the last 24 h: how many, and when each was answered (ms, oldest first)
@@ -556,7 +587,43 @@ async function fallbackTurn(call, { noTools = false, onSentence = null } = {}) {
     return { text: answer.text, tools: answer.tools, cutOff: answer.cutOff };
 }
 
+// One answer of a call whose plan has no Claude for it (call.model is the stand-in: callModelFor). GLM 5.3 answers,
+// and when Cloudflare cannot (the day's free Neurons are used up, an error, a timeout) the call goes on the way voice
+// mode on Auto does (ai-voice.controller.js askModel; owner, 2026-12-03: "chain Gemini - Claude - Cloudflare"): a
+// Gemini model first, then Claude Haiku. That Claude is the system's choice, not the plan's Claude: it is counted on
+// the person's normal limits (chargeCall bySystem) and never where the super admin turned it off (claudeSwitches).
+async function standInTurn(call, { noTools = false, onSentence = null } = {}) {
+    try {
+        return await fallbackTurn(call, { noTools, onSentence });
+    } catch (e) {
+        if (call.ended) throw e;
+        const capFallback = await import("./cap-fallback.service.js");
+        const switches = await capFallback.claudeSwitches().catch(() => ({ claudeOff: false, disabled: [] }));
+        const ask = { system: systemPrompt(call.user, call), tools: CALL_TOOLS, messages: call.messages, noTools, onSentence };
+        const keep = (answer) => {
+            chargeCall(call, answer.usage, answer.model, { bySystem: true });
+            if (answer.content.length) call.messages.push({ role: "assistant", content: answer.content });
+            return { text: answer.text, tools: answer.tools, cutOff: answer.cutOff };
+        };
+        const gemini = capFallback.geminiFor("simple", switches);
+        const claude = capFallback.claudeFor("simple", switches);
+        if (!gemini && !claude) throw e;
+        console.warn(`[WA call] ${FALLBACK_MODEL} failed (${String(e?.message || e).slice(0, 160)}); answering with ${gemini || claude}`);
+        if (gemini) {
+            try {
+                return keep(await geminiVoiceAnswer({ ...ask, model: gemini }));
+            } catch (geminiErr) {
+                if (!claude) throw geminiErr;
+                console.warn(`[WA call] ${gemini} could not answer (${String(geminiErr?.message || geminiErr).slice(0, 160)}); ${claude} is asked`);
+            }
+        }
+        return keep(await claudeVoiceAnswer({ ...ask, model: claude }));
+    }
+}
+
 async function claudeTurn(call, { noTools = false, onSentence = null } = {}) {
+    // The plan has no Claude for this call (from its start, or since its Claude credits ran out): the stand-in answers
+    if (call.model !== CALL_MODEL) return standInTurn(call, { noTools, onSentence });
     try {
         return await claudeOnlyTurn(call, { noTools, onSentence });
     } catch (e) {
@@ -851,7 +918,8 @@ const RECAP_PROMPT = "Write a short WhatsApp recap (2-3 lines, no title, plain t
 async function callSummary(call) {
     const lines = call.transcript.filter((l) => l.startsWith("Caller:") || l.startsWith("AI:")).join("\n").slice(-6000);
     if (!lines) return "";
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    // (the recap is written by the model that answers the call: no Claude for it when the plan has none, callModelFor)
+    const res = call.model !== CALL_MODEL ? null : await fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify({
@@ -862,10 +930,10 @@ async function callSummary(call) {
         }),
         signal: AbortSignal.timeout(20000),
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-        // Claude is out (its monthly limit, an outage): GLM 5.3 on Cloudflare writes the recap
-        console.warn(`[WA call] Claude ${res.status} for the recap; writing it with ${FALLBACK_MODEL}`);
+    const data = res ? await res.json().catch(() => ({})) : {};
+    if (!res?.ok) {
+        // Claude is out (its monthly limit, an outage) or not in the plan: GLM 5.3 on Cloudflare writes the recap
+        if (res) console.warn(`[WA call] Claude ${res.status} for the recap; writing it with ${FALLBACK_MODEL}`);
         const alt = await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
             method: "POST",
             headers: cfHeaders("application/json"),
@@ -1359,13 +1427,14 @@ const candidateSummary = (sdp) => sdp.split("\r\n").filter((l) => l.startsWith("
     .map((l) => { const p = l.split(" "); return `${p[7] || "?"} ${p[2]} ${p[4]}:${p[5]}`; }).join(", ") || "none";
 
 // taskCaps: the plan's limits for tasks from this call (call-limits.service.js callTaskCaps); taskLimitsLine: the same,
-// told to the AI in its instructions
-export async function answerCall({ id, from, sdp, user, tokenSource, callsLine = "", maxMs = MAX_CALL_MS, freeUntil = 0, paidOk = true, limitBackAt = null, taskCaps = null, taskLimitsLine = "", planName = "" }) {
+// told to the AI in its instructions; model: the model that answers the call (callModelFor: CALL_MODEL, or the
+// stand-in when the plan has no Claude for it)
+export async function answerCall({ id, from, sdp, user, tokenSource, callsLine = "", maxMs = MAX_CALL_MS, freeUntil = 0, paidOk = true, limitBackAt = null, taskCaps = null, taskLimitsLine = "", planName = "", model = CALL_MODEL }) {
     const { RTCPeerConnection, nonstandard } = await loadWrtc();
     const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }], portRange: { min: 10000, max: 60000 } });
     const source = new nonstandard.RTCAudioSource();
     const call = {
-        id, from, user, pc, source, tokenSource, callsLine, maxMs, freeUntil, paidOk, limitBackAt, taskCaps: taskCaps || callTaskCaps(null), taskLimitsLine, planName,
+        id, from, user, pc, source, tokenSource, model, callsLine, maxMs, freeUntil, paidOk, limitBackAt, taskCaps: taskCaps || callTaskCaps(null), taskLimitsLine, planName,
         startedAt: Date.now(), ended: false, busy: false, tasks: [],
         messages: [], transcript: [],
         outQueue: [], outCurrent: null, outPos: 0, speechEndedAt: 0,
@@ -1373,7 +1442,7 @@ export async function answerCall({ id, from, sdp, user, tokenSource, callsLine =
     };
     calls.set(id, call);
     // The call's record exists from its first second (the Calls page in the app shows it as live)
-    record.callStarted({ callId: id, user, phone: from, startedAt: call.startedAt, model: CALL_MODEL });
+    record.callStarted({ callId: id, user, phone: from, startedAt: call.startedAt, model: call.model });
 
     pc.ontrack = (e) => {
         if (e.track.kind !== "audio" || call.sink) return;
@@ -1573,7 +1642,11 @@ export async function handleCallsWebhook(value) {
             const freeUntil = free.left > 0 ? Date.now() + free.left * 1000 : 0;
             markBusy(number, maxMs / 1000 + 120);
             const callsLine = callsLineText(countCaps, callTimes);
-            const answered = await answerCall({ id: c.id, from, sdp: c.session.sdp, user, tokenSource: enough?.source || "personal", callsLine, maxMs, freeUntil, paidOk: !!enough?.allowed, limitBackAt: free.resetAt, taskCaps, taskLimitsLine: callTaskLimitsLine(taskCaps, callPlan), planName: callPlan?.name || "" });
+            // The model that answers: Claude by the plan's Claude rules, else the stand-in; the call is taken either
+            // way (callModelFor). If the rules can't be asked, Claude answers as before.
+            const answerBy = await callModelFor(user, callPlan).catch(() => ({ model: CALL_MODEL, claude: true, why: null }));
+            if (!answerBy.claude) console.log(`[WA call] ${c.id}: no Claude on the ${callPlan?.name || "caller's"} plan for this call (${answerBy.why}); ${answerBy.model} answers`);
+            const answered = await answerCall({ id: c.id, from, sdp: c.session.sdp, user, tokenSource: enough?.source || "personal", callsLine, maxMs, freeUntil, paidOk: !!enough?.allowed, limitBackAt: free.resetAt, taskCaps, taskLimitsLine: callTaskLimitsLine(taskCaps, callPlan), planName: callPlan?.name || "", model: answerBy.model });
             if (answered) redis.zadd(CALLS_KEY(number), Date.now(), c.id).then(() => redis.expire(CALLS_KEY(number), 2 * 24 * 60 * 60)).catch(() => {});
         } catch (e) {
             console.error(`[WA call] ${c.id} failed:`, e.message);

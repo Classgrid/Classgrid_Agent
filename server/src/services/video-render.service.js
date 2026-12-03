@@ -190,6 +190,52 @@ const even = (n, fallback) => {
 /** The length a video is made at (seconds): 1-120, 10 when not given. */
 export const videoSeconds = (seconds) => Math.max(1, Math.min(VIDEO_LIMITS.maxSeconds, Number(seconds) || 10));
 
+// The recorder is a container on the sandbox like a terminal command or a code run, so it is part of the plan's cloud
+// computer (owner, 2026-12-04: it had no label, so its minutes were never counted in the plan's hours a month, and no
+// check, so it started for an account whose hours were used up). The rule is the one in
+// services/cloud-computer-limit.service.js. That file is loaded only when the account is known, so a recording with
+// no account works with nothing but the sandbox, as before.
+const accountOf = (account) => (account?.userId ? String(account.userId) : "");
+
+/**
+ * The plan's check before a recording starts: the hours, then how many chats run at once (cloudComputerGate, the
+ * same as a terminal command). `ssh`: the open connection to the sandbox. `account`: { userId, sessionId }, the
+ * person who asked and their chat. Returns the docker flags that say whose container it is, so its time is counted
+ * ("" when the account is not known: there is nobody to count it for). Throws the plan's own words when the plan
+ * refuses it. A check that cannot be made never stops the recording.
+ */
+export async function renderGate(ssh, account) {
+    const userId = accountOf(account);
+    if (!userId) return "";
+    let cloud;
+    try {
+        const { cloudComputerGate } = await import("./cloud-computer-limit.service.js");
+        cloud = await cloudComputerGate(ssh, { userId, sessionId: account.sessionId });
+    } catch (e) {
+        console.warn("[make_video] cloud computer check failed:", e.message);
+        return "";
+    }
+    if (!cloud.allowed) throw Object.assign(new Error(cloud.error), { code: cloud.code });
+    return cloud.label || "";
+}
+
+/**
+ * The recorder stopped with no result. Labelled, it is switched off like every other run when the plan's hours run
+ * out while it records: then the reason is the plan's words ("You've used the 3 hours ..."), so the AI does not try
+ * again. "" when the hours did not end it, or the account is not known.
+ */
+async function hoursEndedIt(account) {
+    const userId = accountOf(account);
+    if (!userId) return "";
+    try {
+        const { cloudHoursGate } = await import("./cloud-computer-limit.service.js");
+        const hours = await cloudHoursGate(userId);
+        return hours.allowed ? "" : hours.error;
+    } catch {
+        return "";
+    }
+}
+
 /**
  * Renders the page. Returns { mp4: Buffer, checks: [{ at, jpg: Buffer }], thumbs: [{ n, at, jpg: Buffer }], frames,
  * errors, cfg } or throws. `thumbs` (optional): moments (seconds) to keep a picture of besides the three stills, for
@@ -197,8 +243,11 @@ export const videoSeconds = (seconds) => Math.max(1, Math.min(VIDEO_LIMITS.maxSe
  * left out.
  * `stages` (a stageRun over VIDEO_STAGES, utils/tool-stages.js): each stage of the work is reported to it as it
  * happens. When this throws, the stage that was running is left running: the caller knows the reason and fails it.
+ * `account` ({ userId, sessionId }): whose recording this is, for the plan's cloud computer check and count
+ * (renderGate). It is its own argument and never read from the first one, which carries what the AI wrote: the AI
+ * must not be able to name another account.
  */
-export async function renderVideo({ html, seconds, fps, width, height, thumbs }, stages = null) {
+export async function renderVideo({ html, seconds, fps, width, height, thumbs }, stages = null, account = null) {
     if (!String(html || "").trim()) throw new Error("html is empty: give the full animated HTML page.");
     const cfg = {
         seconds: videoSeconds(seconds),
@@ -214,6 +263,8 @@ export async function renderVideo({ html, seconds, fps, width, height, thumbs },
     stages?.start("prepare");
     const ssh = await sandboxSsh();
     try {
+        // The plan's cloud computer hours and chats at once, before anything of this recording is on the sandbox
+        const label = await renderGate(ssh, account);
         await ssh.execCommand(`mkdir -p ${dir}`);
         await ssh.execCommand(`cat > ${dir}/index.html`, { stdin: String(html) });
         await ssh.execCommand(`cat > ${dir}/clock.js`, { stdin: CLOCK_JS });
@@ -221,7 +272,8 @@ export async function renderVideo({ html, seconds, fps, width, height, thumbs },
         await ssh.execCommand(`cat > ${dir}/config.json`, { stdin: JSON.stringify(cfg) });
         // (the recorder's marks are read as they come: Chromium opening the page, the frame it is at, the joining)
         let unread = "";
-        const run = await ssh.execCommand(`docker run --rm --shm-size=1g -v ${dir}:/work -w /work classgrid-ai-sandbox node /work/render.js`, {
+        // (the label says whose recorder this is: the once-a-minute count adds its time to that account)
+        const run = await ssh.execCommand(`docker run --rm${label ? ` ${label}` : ""} --shm-size=1g -v ${dir}:/work -w /work classgrid-ai-sandbox node /work/render.js`, {
             onStdout: (chunk) => {
                 const got = readMarks(unread + chunk.toString("utf8"));
                 unread = got.rest;
@@ -230,7 +282,7 @@ export async function renderVideo({ html, seconds, fps, width, height, thumbs },
         });
         const resultText = (await ssh.execCommand(`cat ${dir}/result.json 2>/dev/null`)).stdout;
         let result;
-        try { result = JSON.parse(resultText); } catch { throw new Error(`The renderer stopped: ${(run.stderr || withoutMarks(run.stdout) || "no output").slice(-1500)}`); }
+        try { result = JSON.parse(resultText); } catch { throw new Error((await hoursEndedIt(account)) || `The renderer stopped: ${(run.stderr || withoutMarks(run.stdout) || "no output").slice(-1500)}`); }
         if (!result.ok) throw new Error(result.error || `ffmpeg failed: ${result.ffmpeg || "unknown"}${result.errors?.length ? `\nPage errors: ${result.errors.join(" | ")}` : ""}`);
         stages?.start("fetch");
         await ssh.getFile(path.join(local, "out.mp4"), `${dir}/out.mp4`);

@@ -27,7 +27,7 @@
 //
 // The turn is a normal voice turn of a chat in every other way: it is saved in the user's chat (so it is in the
 // chat list and on the chat screen afterwards, titled the same way), the same usage check stops it when the credits
-// are used up, the plan's number of new chats holds, every model answer is charged to the user's credits, and a
+// are used up, the plan's number of new chats and its messages a day hold, every model answer is charged to the user's credits, and a
 // turn that was read aloud counts as one voice reply of the day (ai-speak.controller.js), exactly like the
 // speaker button.
 //
@@ -50,6 +50,7 @@
 // 429 voice_input_cap_reached (the day's voice input minutes are used), 413 audio_too_long,
 // 402 model_locked / claude_cap_reached (the picked model is not in the plan, or its weekly Claude or Fable credits
 // are used up), 403 not_your_chat, 404 chat_not_found, 409 chat_ended, 429 ai_quota_exceeded / ai_blocked / chats_cap_reached,
+// 429 messages_cap_reached (the plan's messages a day are used: a voice turn is one message, counted with the typed ones),
 // 503 usage_check_failed.
 //
 // The stream (text/event-stream, each event one `data: {json}` line, `data: [DONE]` last):
@@ -72,12 +73,12 @@
 import User from "../models/User.js";
 import AiUsageLog from "../models/AiUsageLog.js";
 import redis from "../config/redis.js";
-import { createSession, saveMessage, getSessionById, chatsStartedSince, memoryText } from "../services/ai-chat.service.js";
+import { createSession, saveMessage, getSessionById, memoryText } from "../services/ai-chat.service.js";
 import { getHistory, appendToHistory } from "../services/ai-chat-history.service.js";
 import { canAccessSession, gridLabelMap } from "../services/ai-chat-grid.service.js";
 import { hasEnoughTokens, deductTokens, chargeClaudeOnPlan, creditsAvailable } from "../services/ai-credits.service.js";
 import { chargeableTokens } from "../services/ai-token-pricing.js";
-import { planOf } from "../services/plan-limits.service.js";
+import { planOf, newChatAllowed } from "../services/plan-limits.service.js";
 import { textToSpeech, elevenLabsEnabled, TTS_MODEL } from "../services/elevenlabs.service.js";
 import { voiceIdFor, speakerGenderNote } from "../services/voice-choices.js";
 import { isWebsite } from "../utils/client-app.js";
@@ -87,9 +88,10 @@ import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, runAgentTask
 import { isGeminiModel } from "../services/gemini.service.js";
 import { CLAUDE_CHAT_MODELS } from "../services/llm-stream-anthropic.js";
 import { disabledModels, fableAccess, isFableModel } from "../services/model-access.service.js";
-import { voiceModelRefusal } from "../services/voice-model.service.js";
+import { voiceModelRefusal, claudeOnCredits, dailyMessageRefusal } from "../services/voice-model.service.js";
 import { weekCounters } from "../services/ai-credits.service.js";
-import { voiceInputAllowed, countVoiceInput, chargeListening, pcmToWav, voiceGapSeconds, setVoiceClock } from "../services/voice-input-limit.service.js";
+import { voiceInputAllowed, voiceTurnInput, chargeListening, pcmToWav, voiceGapSeconds, setVoiceClock } from "../services/voice-input-limit.service.js";
+import { takeDailyMessage } from "../services/daily-messages.service.js";
 import { transcribeAudioDetailed } from "../services/ai/voice.service.js";
 import { spokenWords } from "../services/voice-heard.js";
 import SystemLog from "../models/SystemLog.js";
@@ -183,17 +185,11 @@ export const isVoiceModel = (id) => typeof id === "string" && (CLAUDE_CHAT_MODEL
 
 // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit). The same
 // rule, counted the same way, as a typed message that starts a chat (ai-chat.controller.js streamAskAi).
+// (the one check a typed message uses, plan-limits.service.js newChatAllowed, so both count a deleted chat too and say
+// the same sentence; this file had its own copy until 2026-12-04)
 async function newChatRefusal(user, email) {
-    const plan = await planOf(user).catch(() => null);
-    if (!plan) return null;
-    const perWindow = Number(plan.chats_per_window), perWeek = Number(plan.chats_per_week);
-    const windowMs = Math.max(1000, (Number(plan.window_reset_value) || 5) * ({ second: 1000, minute: 60000, hour: 3600000, day: 86400000, week: 604800000, month: 2592000000 }[plan.window_reset_unit] || 3600000));
-    const [inWindow, inWeek] = await Promise.all([
-        perWindow >= 0 ? chatsStartedSince(email, Date.now() - windowMs) : Promise.resolve(0),
-        perWeek >= 0 ? chatsStartedSince(email, Date.now() - 7 * 86400000) : Promise.resolve(0),
-    ]);
-    const hit = (perWindow >= 0 && inWindow >= perWindow) ? { n: perWindow, when: `${plan.window_reset_value} ${plan.window_reset_unit}${plan.window_reset_value === 1 ? "" : "s"}` } : (perWeek >= 0 && inWeek >= perWeek) ? { n: perWeek, when: "week" } : null;
-    return hit ? { message: `You've started all ${hit.n} new chats your ${plan.name} plan allows per ${hit.when}. Keep going in one of your chats (a chat has no limit), or upgrade your plan.`, plan: plan.key } : null;
+    const check = await newChatAllowed(user, email).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
+    return check.ok ? null : { message: check.refusal.error, plan: check.refusal.plan };
 }
 
 // The chat's earlier messages for the model, newest kept: never more than HISTORY_MAX_CHARS in all
@@ -205,8 +201,9 @@ function trimHistory(history) {
     return kept;
 }
 
-// POST /api/ai/voice/turn
-export const voiceTurn = async (req, res) => {
+// One voice turn (voiceTurn below runs it). `voiceInput` is the turn's voice input (voice-input-limit.service.js
+// voiceTurnInput): the seconds are counted here as they become known, and voiceTurn charges them once at the end.
+const answerVoiceTurn = async (req, res, voiceInput) => {
     const startedAt = Date.now();
     const body = req.body || {};
     const user = req.user;
@@ -241,6 +238,7 @@ export const voiceTurn = async (req, res) => {
             inputGate = { allowed: true }; // (a count that cannot be read never blocks)
         }
         if (!inputGate.allowed) return refusal(res, 429, inputGate.error, "voice_input_cap_reached");
+        voiceInput.check(inputGate); // (past the day's minutes this turn pays for its length, once, when it is over)
         const sttStartedAt = Date.now();
         // Only spoken words count (services/voice-heard.js): noise and silence come back as nothing said, never as a
         // sound tag or an invented "Thank you." that the AI would answer. ElevenLabs gets STT_WAIT_MS before Whisper
@@ -278,14 +276,16 @@ export const voiceTurn = async (req, res) => {
             isNew ? [] : getHistory(sessionId, HISTORY_DEPTH).catch(() => []),
             isNew ? null : gridLabelMap(sessionId).catch(() => null),
             isVoiceModel(askedModel) ? disabledModels().catch(() => []) : [],
-            isVoiceModel(askedModel) ? planOf(user).catch(() => null) : null,
+            // (for every turn, not only one with a picked model: the plan's messages a day are checked below)
+            planOf(user).catch(() => null),
         ]);
         // The words of a turn sent as sound (asked for above, while these checks ran)
         if (pcm) {
             const text = await heardText;
             if (text === null) { noteNotAnswered("speech_to_text_failed"); return refusal(res, 503, "I couldn't hear that just now. Say it again.", "speech_to_text_failed"); }
-            // The seconds that were listened to count on the day's voice input minutes, words or not
-            countVoiceInput(user, inputGate, audioSeconds);
+            // The seconds that were listened to count on the day's voice input minutes, words or not (past the day's
+            // minutes they are charged with the rest of the turn, once: voiceTurn)
+            voiceInput.count(audioSeconds);
             chargeListening(user, inputGate, audioSeconds); // (the sound that went to speech-to-text, as credits)
             if (!text || NO_WORDS.test(text)) { noteNotAnswered("nothing_said"); return refusal(res, 400, "I didn't catch that. Say it again.", "nothing_said"); }
             heard = text;
@@ -324,7 +324,8 @@ export const voiceTurn = async (req, res) => {
         });
         if (refusedModel?.code === "claude_cap_reached") {
             const credits = await creditsAvailable(userId).catch(() => null);
-            if (credits?.source && credits.total > 0) claudeCredits = credits;
+            // (the same rule decides whether Claude answers a WhatsApp call: voice-model.service.js)
+            if (claudeOnCredits(refusedModel, credits)) claudeCredits = credits;
         }
         if (refusedModel && !claudeCredits) return refusal(res, refusedModel.status, refusedModel.message, refusedModel.code, { plan: refusedModel.plan });
     }
@@ -348,6 +349,13 @@ export const voiceTurn = async (req, res) => {
         if (session.ended) return refusal(res, 409, "This chat has ended. Start a new one to keep talking.", "chat_ended", { sessionId: session.id, reason: session.end_reason || null, canReopen: session.end_reason === "user_requested" });
     }
     if (chatsRefusal) return refusal(res, 429, chatsRefusal.message, "chats_cap_reached", { plan: chatsRefusal.plan });
+    // The plan's messages a day (owner, 2026-12-04: voice mode skipped them, so a person at the day's number could go
+    // on by talking). A voice turn is one message of the day: it takes one from the same count a typed message does
+    // (daily-messages.service.js), and is refused in the same words when the day's are used up. Taken last, after
+    // every other check, so a turn refused for another reason costs no message. No plan row (plans off, a staff
+    // account) or a plan with no number: nothing is counted; a count that can't be read never blocks.
+    const dayRefusal = plan ? dailyMessageRefusal(await takeDailyMessage(user._id, plan), plan) : null;
+    if (dayRefusal) return refusal(res, dayRefusal.status, dayRefusal.message, dayRefusal.code, { plan: dayRefusal.plan });
 
     // The voice: on when the app wants it, ElevenLabs is set up and the user still has a voice reply today
     const voiceOn = wantsVoice && !!gate?.allowed;
@@ -632,7 +640,7 @@ export const voiceTurn = async (req, res) => {
         const readingEnds = marks.audio !== undefined ? Math.max(now, startedAt + marks.audio + spokenSeconds * 1000) : now;
         const turnSeconds = (await gapSeconds) + (readingEnds - startedAt) / 1000;
         setVoiceClock(userId, readingEnds);
-        if (turnSeconds > 0) countVoiceInput(user, inputGate, turnSeconds);
+        voiceInput.count(turnSeconds);
         if (spoke || turn.spoken.failed) {
             AiUsageLog.create({
                 organization_id: orgId || null, userId: user._id, provider: "elevenlabs", model: TTS_MODEL, feature: "chat_ai", success: spoke, ...(spoke ? {} : { error: voiceError || "no sentence could be voiced" }), latencyMs: Date.now() - voiceStartedAt,
@@ -674,5 +682,18 @@ export const voiceTurn = async (req, res) => {
             try { res.write("data: [DONE]\n\n"); } catch { /* the phone has gone */ }
             res.end();
         }
+    }
+};
+
+// POST /api/ai/voice/turn
+// The turn's voice input is charged here, once, however the turn ended: answered, stopped, failed, or refused after
+// its sound was heard (owner, 2026-12-04: past the day's minutes one short turn was charged two minutes, one for
+// its words and one for the rest of the turn; voice-input-limit.service.js voiceTurnInput).
+export const voiceTurn = async (req, res) => {
+    const voiceInput = voiceTurnInput(req.user);
+    try {
+        await answerVoiceTurn(req, res, voiceInput);
+    } finally {
+        voiceInput.settle();
     }
 };

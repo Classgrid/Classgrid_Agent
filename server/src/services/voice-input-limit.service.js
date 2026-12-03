@@ -1,7 +1,8 @@
 // The plan's voice input minutes per day (plans on, India time), for every place that turns a user's voice into
 // text: voice notes in chats (routes/voice.routes.js) and the phone's voice mode (controllers/ai-voice.controller.js).
 // A count that cannot be read never blocks. Past the day's minutes, each started minute is paid from top-up credits
-// (extra-usage.service.js): the check says so with { extra: true } and countVoiceInput charges once the audio was heard.
+// (extra-usage.service.js): the check says so with { extra: true } and countVoiceInput charges once the audio was heard
+// (a voice-mode turn, whose seconds come in two parts, charges through voiceTurnInput: once for the whole turn).
 import { planOf } from "./plan-limits.service.js";
 import { usedToday, addToday, nextDayText } from "./plan-usage.service.js";
 import { canPayExtra, chargeExtra, extraOfferText } from "./extra-usage.service.js";
@@ -23,10 +24,48 @@ export async function voiceInputAllowed(user) {
     return { allowed: false, error: `You've used the ${cap} minutes of voice input a day of your ${plan.name} plan. It refills on ${nextDayText()}. Upgrade your plan, or type instead.${extraOfferText("voiceinput", extra.price, plan.key)}` };
 }
 
+/** The minutes one use of voice input costs past the day's minutes: every started minute, at least one */
+export const extraVoiceMinutes = (seconds) => Math.max(1, Math.ceil((Number(seconds) || 0) / 60));
+
 /** Counts the seconds that were heard on the day's minutes (and charges the extra minutes when the day's are used) */
 export function countVoiceInput(user, gate, seconds) {
     addToday(String(user._id), "voiceinput", seconds).catch(() => {});
-    if (gate?.extra) chargeExtra(user, "voiceinput", Math.max(1, Math.ceil((Number(seconds) || 0) / 60)), gate.price).catch(() => {});
+    if (gate?.extra) chargeExtra(user, "voiceinput", extraVoiceMinutes(seconds), gate.price).catch(() => {});
+}
+
+/**
+ * The voice input of one voice-mode turn (ai-voice.controller.js), charged once (owner, 2026-12-04). A turn sent as
+ * sound counts its seconds in two parts: the words when they are heard, and the rest of the turn (the quiet time
+ * before it, the answer and its reading) when it is over. Each part went through countVoiceInput, which charges at
+ * least one minute every time it runs: past the day's minutes one short turn paid the price of two minutes.
+ * Now every part is counted on the day's minutes the moment it is known, as before, so the day's count stays right
+ * also for a turn that is refused after it was heard; and the extra minutes are charged one time, when the turn is
+ * over, for its whole length (every started minute of the turn, at least one for the turn).
+ *   check(gate)     the day's check of this turn (voiceInputAllowed); a turn sent as text has none and pays nothing
+ *   count(seconds)  a part of the turn: on the day's minutes now, and on the turn's length
+ *   settle()        the turn is over, however it ended: charges once (a second call does nothing). Returns the minutes
+ *                   charged, 0 when the turn pays nothing
+ * Nothing here is waited for, and a count or a charge that fails never stops the turn.
+ */
+export function voiceTurnInput(user) {
+    let gate = null, total = 0, settled = false;
+    return {
+        check(g) { gate = g || null; },
+        count(seconds) {
+            const s = Number(seconds) || 0;
+            if (!user?._id || !(s > 0)) return;
+            total += s;
+            addToday(String(user._id), "voiceinput", s).catch(() => {});
+        },
+        settle() {
+            if (settled) return 0;
+            settled = true;
+            if (!user?._id || !gate?.extra || !(total > 0)) return 0;
+            const minutes = extraVoiceMinutes(total);
+            chargeExtra(user, "voiceinput", minutes, gate.price).catch(() => {});
+            return minutes;
+        },
+    };
 }
 
 /**

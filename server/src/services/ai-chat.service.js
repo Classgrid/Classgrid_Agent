@@ -58,15 +58,60 @@ export async function createSession(userEmail, title, isIncognito = false) {
     return data;
 }
 
-/** How many chats the user started since `sinceMs` (the plan's chats per window / per week; incognito chats count too) */
+/**
+ * How many chats the user started since `sinceMs` (the plan's chats per window / per week; incognito chats count too).
+ * A chat that was started still counts after it is deleted (owner, 2026-12-04: deleting a chat gave its place back,
+ * so the plan's number of new chats never held): the chats that exist, plus the marks left by the deleted ones
+ * (models/UsageMark.js, written by deleteSession and noteChatLeft below). The check before a new chat and the Usage
+ * page's meter both ask this one function, so they always show the same number.
+ */
 export async function chatsStartedSince(userEmail, sinceMs) {
-    const { count, error } = await primarySupabaseClient
-        .from('ai_chat_sessions')
-        .select('id', { count: 'exact', head: true })
-        .eq('user_email', userEmail)
-        .gte('created_at', new Date(sinceMs).toISOString());
-    if (error) { console.error("chatsStartedSince:", error.message); return 0; } // (a count that fails never blocks a chat)
-    return count || 0;
+    const [existing, deleted] = await Promise.all([
+        primarySupabaseClient
+            .from('ai_chat_sessions')
+            .select('id', { count: 'exact', head: true })
+            .eq('user_email', userEmail)
+            .gte('created_at', new Date(sinceMs).toISOString())
+            .then(({ count, error }) => {
+                if (error) { console.error("chatsStartedSince:", error.message); return 0; } // (a count that fails never blocks a chat)
+                return count || 0;
+            }),
+        import('../models/UsageMark.js')
+            .then((m) => m.usageMarksSince("chat", userEmail, sinceMs))
+            .then((marks) => marks.count)
+            // (the same rule for the marks: when they cannot be read, the chats that exist are the count)
+            .catch((e) => { console.error("chatsStartedSince (deleted chats):", e?.message || e); return 0; }),
+    ]);
+    return existing + deleted;
+}
+
+/**
+ * Writes the mark of a chat that leaves its starter's count: a chat being deleted (deleteSession below), or a shared
+ * chat its owner took off their list, which goes on under the next person (ai-chat-grid.service.js leaveSharedChat,
+ * called by the chat controller). The person who started it still started it. `session`: the chat's row while it is
+ * still that person's. Resolves the keys of the marks written now, for forgetChatLeft. Never throws
+ * (models/UsageMark.js recordUsageMarks logs a mark that cannot be written).
+ */
+export async function noteChatLeft(session) {
+    if (!session?.id || !session.user_email || !session.created_at) return [];
+    try {
+        const { recordUsageMarks } = await import('../models/UsageMark.js');
+        return await recordUsageMarks([{ kind: "chat", who: session.user_email, at: session.created_at, key: session.id }]);
+    } catch (e) {
+        console.error("noteChatLeft:", e?.message || e);
+        return [];
+    }
+}
+
+/** The chat was not deleted after all: the marks noteChatLeft wrote for it are taken back. Never throws. */
+async function forgetChatLeft(keys) {
+    if (!keys?.length) return;
+    try {
+        const { forgetUsageMarks } = await import('../models/UsageMark.js');
+        await forgetUsageMarks("chat", keys);
+    } catch (e) {
+        console.error("forgetChatLeft:", e?.message || e);
+    }
 }
 
 /**
@@ -612,17 +657,31 @@ export async function getSessionMessages(sessionId) {
 export async function deleteSession(sessionId) {
     if (!sessionId) return null;
 
+    // Whose chat it is and when it was started, read before it goes: a deleted chat still counts as a chat the person
+    // started (owner, 2026-12-04; chatsStartedSince above). A row that cannot be read never stops the delete.
+    const started = await getSessionById(sessionId).catch(() => null);
+
     // Messages cascade delete if foreign key is set up, but let's delete messages first just in case
     await primarySupabaseClient.from('ai_chat_messages').delete().eq('session_id', sessionId);
     await forgetSessionMessages(sessionId);
-    
-    const { error } = await primarySupabaseClient
-        .from('ai_chat_sessions')
-        .delete()
-        .eq('id', sessionId);
+
+    // The mark is written just before the chat's row goes, never after: a chat started in the moment between the two
+    // would be counted without this one. When the row then cannot be deleted, the mark is taken back, so the chat is
+    // not counted twice.
+    const marked = await noteChatLeft(started);
+    let error;
+    try {
+        ({ error } = await primarySupabaseClient
+            .from('ai_chat_sessions')
+            .delete()
+            .eq('id', sessionId));
+    } catch (e) {
+        error = e;
+    }
     forgetSession(sessionId);
 
     if (error) {
+        await forgetChatLeft(marked);
         console.error("Error deleting AI chat session:", error);
         throw error;
     }

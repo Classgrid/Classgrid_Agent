@@ -74,7 +74,9 @@ export async function planOverviewFor(userId) {
         const claudeCap = plan ? num(plan.claude_credits_per_week, 0) : null;
         const fableCap = plan && claudeCap !== null && claudeCap > 0 ? Math.round(claudeCap * (num(plan.fable_share_percent, 0) / 100)) : (plan ? 0 : null);
 
-        // Chats started
+        // Chats started: the number the check before a new chat uses (plan-limits.service.js newChatAllowed). Both ask
+        // chatsStartedSince over the same window (the plan's window_reset_value/unit, which is window.periodMs when
+        // there is a plan), so a deleted chat still shows here as it still counts there (owner, 2026-12-04)
         const chatsWindowCap = plan ? num(plan.chats_per_window, 0) : null;
         const chatsWeekCap = plan ? num(plan.chats_per_week, 0) : null;
         const [chatsWindow, chatsWeek] = await Promise.all([

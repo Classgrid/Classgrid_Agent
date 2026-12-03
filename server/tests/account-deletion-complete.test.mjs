@@ -78,6 +78,11 @@ for (const name of ["ActivityLog", "AgentTask", "AiLibraryFile", "AiMemoryNote",
     mock.module(`../src/models/${name}.js`, { defaultExport: model(name) });
 }
 mock.module("../src/models/RemoteChat.js", { defaultExport: model("RemoteChat"), namedExports: { RemoteDevice: model("RemoteDevice") } });
+// (the marks of deleted chats and files that still count on a plan's limits: models/UsageMark.js)
+mock.module("../src/models/UsageMark.js", {
+    defaultExport: model("UsageMark"),
+    namedExports: { MARK_KINDS: ["chat", "upload"], MARK_KEPT_DAYS: 35, markStillCounts: () => true, recordUsageMarks: async () => [], forgetUsageMarks: async () => {}, usageMarksSince: async () => ({ count: 0, oldest: null }) },
+});
 mock.module("../src/models/OAuth.js", { namedExports: { OAuthToken: model("OAuthToken"), OAuthAuthCode: model("OAuthAuthCode") } });
 
 // The records kept on purpose: anything that reads or changes one of them is written down
@@ -794,4 +799,17 @@ test("applications for student prices go with the account, and the proof documen
     r2Folders.length = 0;
     for (const notAnId of ["", "undefined", "../", `${A}/`]) await deleteStoredFiles(notAnId, []).catch(() => {});
     assert.ok(!r2Folders.some((p) => p.startsWith("private/student-proofs/")));
+});
+
+test("the marks of this person's deleted chats and files go with the account, everybody else's stay", async () => {
+    await fill();
+    rowsOf("UsageMark").push(
+        { who: A_EMAIL, kind: "chat", key: "chat-a1", at: new Date() }, // (a chat is kept by the email)
+        { who: A, kind: "upload", key: "file-a1", at: new Date() }, // (an upload by the account's id)
+        { who: B_EMAIL, kind: "chat", key: "chat-b1", at: new Date() },
+        { who: B, kind: "upload", key: "file-b1", at: new Date() },
+    );
+    const { report } = await deleteAccountData(person());
+    assert.equal(report.usageMarks, 2);
+    assert.deepEqual(rowsOf("UsageMark").map((r) => r.key), ["chat-b1", "file-b1"]);
 });

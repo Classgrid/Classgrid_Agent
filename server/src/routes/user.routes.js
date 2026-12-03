@@ -370,7 +370,9 @@ router.post("/verify-whatsapp-otp", isAuthenticated, async (req, res) => {
       $unset: { "metadata.whatsappSkipped": "" },
     });
 
-    await redis.del(key);
+    // (the code itself is already used up by checkWhatsappCode above. A leftover `redis.del(key)` stood here with no
+    // `key` in this function: it threw after the number was saved, so a right code got "Server error" back although
+    // the number was verified; found 2026-12-04)
     await redis.del(`user:profile:${req.user._id}`);
     await redis.del(`user:profile:v2:${req.user._id}`);
 
@@ -727,12 +729,36 @@ router.put("/update", isAuthenticated, attachInstitutionProfile({ required: fals
 // =======================
 // GET R2 UPLOAD URL
 // =======================
+// This link is for the small cropped pictures of an account: the profile picture and banner, the platform logo and a
+// project's logo (the website's crop tool makes a PNG or a JPEG; the phone app sends a JPEG). It gave a link for any
+// file of any type with no check, so it was a way to store files outside the plan's upload limits (owner,
+// 2026-12-04). Now only those two picture types get a link, and a picture over 5 MB (the limit every screen that
+// uses it already has) is refused. The size is the one the request states (fileSize, in bytes): a request that
+// states none is still given a link, because the apps in use today do not send it.
+export const PICTURE_LINK_TYPES = ["image/jpeg", "image/png"];
+export const PICTURE_LINK_MAX_BYTES = 5 * 1024 * 1024;
+/** What is wrong with a request for a picture upload link: null when it is fine, else { status, message } */
+export function pictureLinkProblem({ fileName, fileType, fileSize } = {}) {
+  if (!fileName || !fileType || typeof fileName !== "string" || typeof fileType !== "string") {
+    return { status: 400, message: "Filename and file type are required" };
+  }
+  // (the type as the list writes it, nothing else: the link is made for exactly the type that is sent)
+  if (!PICTURE_LINK_TYPES.includes(fileType)) {
+    return { status: 400, message: "Only a JPEG or PNG picture can be uploaded here." };
+  }
+  if (fileSize !== undefined && fileSize !== null && fileSize !== "") {
+    const size = Number(fileSize);
+    if (!Number.isFinite(size) || size <= 0) return { status: 400, message: "The picture's size is not right." };
+    if (size > PICTURE_LINK_MAX_BYTES) return { status: 413, message: "The picture is bigger than 5 MB. Pick a smaller one." };
+  }
+  return null;
+}
+
 router.post("/upload-url", isAuthenticated, async (req, res) => {
   try {
+    const problem = pictureLinkProblem(req.body || {});
+    if (problem) return res.status(problem.status).json({ message: problem.message });
     const { fileName, fileType } = req.body;
-    if (!fileName || !fileType) {
-      return res.status(400).json({ message: "Filename and file type are required" });
-    }
 
     // Ensure the filename is unique to prevent overwriting
     const uniqueFileName = `${req.user._id}/${Date.now()}-${fileName.replace(/[^a-zA-Z0-9.-]/g, "_")}`;

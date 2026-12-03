@@ -125,6 +125,21 @@ router.post('/presigned-url', isAuthenticated, async (req, res) => {
             return res.status(400).json({ message: 'fileName and mimeType are required' });
         }
 
+        // The plan's upload limits (owner, 2026-12-04). This route gave any signed-in account a link for a file of any
+        // size, with no plan check; none of today's apps call it, so it was a way around "Largest file you can upload"
+        // and "Files you can upload every 5 hours". It now asks the same check the chat's upload asks: the file's size
+        // must be stated, and a file the plan does not allow gets no link. (A file uploaded here is not put in the
+        // Library, so the Library's storage is not asked.)
+        const fileSize = Number(req.body.fileSize);
+        if (!Number.isFinite(fileSize) || fileSize <= 0) {
+            return res.status(400).json({ message: 'fileSize (the file\'s size in bytes) is required' });
+        }
+        const { checkUploadAllowed } = await import('../services/plan-limits.service.js');
+        const uploadCheck = await checkUploadAllowed(req.user, fileSize, { inLibrary: false }).catch(() => ({ ok: true }));
+        if (!uploadCheck.ok) {
+            return res.status(uploadCheck.status).json({ message: uploadCheck.error, error: uploadCheck.error, code: uploadCheck.code, plan: uploadCheck.plan });
+        }
+
         // Get upload URL (valid for 1 hour)
         const urls = await getPresignedUploadUrl(fileName, mimeType);
 

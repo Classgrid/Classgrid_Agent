@@ -77,6 +77,9 @@ async function mediaToCdn(media, number = null, owner = null) {
     if (!info?.url) throw new Error("file not found on WhatsApp");
     if (!META_FILE_HOST.test(new URL(info.url).hostname)) throw new Error("file is not on a WhatsApp host");
     if (Number(info.file_size) > MAX_FILE_BYTES) throw new Error(`file is too big (${Math.round(info.file_size / 1048576)} MB, max 25 MB)`);
+    // The plan's upload limits, before anything is downloaded or saved (below: uploadRefusal)
+    const refused = await uploadRefusal(owner, Number(info.file_size) || 0);
+    if (refused) throw new Error(refused);
     const file = await fetch(info.url, { headers: auth, signal: AbortSignal.timeout(30000) });
     if (!file.ok) throw new Error(`download failed (${file.status})`);
     const buffer = Buffer.from(await file.arrayBuffer());
@@ -92,7 +95,32 @@ async function mediaToCdn(media, number = null, owner = null) {
     const put = await fetch(uploadUrl, { method: "PUT", body: buffer, headers: { "Content-Type": mime }, signal: AbortSignal.timeout(60000) });
     if (!put.ok) throw new Error(`upload failed (${put.status})`);
     redis.set(MEDIA_KEY(media.id), publicUrl, "EX", TTL_S).catch(() => {});
+    // (saved: it now counts in the account's "files you can upload"; named by WhatsApp's own file id, so a file saved
+    // again after its link ran out is not counted a second time)
+    if (owner) import("./plan-limits.service.js").then((m) => m.countUploads(owner, [`whatsapp:${media.id}`])).catch(() => {});
     return publicUrl;
+}
+
+// A file sent on WhatsApp is an upload like one attached in the app (owner, 2026-12-04: these were saved with no check
+// of the plan, so they were a way around "largest file you can upload" and "files you can upload every 5 hours").
+// The account's plan is asked before the file is saved: its size and the files uploaded in the plan's window
+// (plan-limits.service.js checkUploadAllowed; the file is not put in the Library, so the Library's storage is not
+// asked). Returns the refusal's sentence, or null when the file may be saved. The caller throws it, so it reaches the
+// Agent the way every other problem with a file does ("a file could not be loaded: ..."), and the Agent tells the
+// person. With no account (`owner` not given by the caller) there is no plan to ask: the file is saved as before.
+// A check that fails never blocks the file.
+async function uploadRefusal(owner, sizeBytes) {
+    if (!owner) return null;
+    try {
+        const [{ default: User }, { checkUploadAllowed }] = await Promise.all([import("../models/User.js"), import("./plan-limits.service.js")]);
+        const user = await User.findById(owner).select("email role plan").lean();
+        if (!user) return null;
+        const check = await checkUploadAllowed(user, sizeBytes, { inLibrary: false });
+        return check.ok ? null : check.error;
+    } catch (e) {
+        console.error("[whatsapp inbox] the plan's upload limits could not be asked:", e?.message || e);
+        return null;
+    }
 }
 
 async function withFiles(items, number = null, owner = null) {

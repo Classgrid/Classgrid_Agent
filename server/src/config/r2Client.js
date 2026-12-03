@@ -71,7 +71,7 @@
  * ─────────────────────────────────────────────────────────
  */
 
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
+import { S3Client, PutObjectCommand, GetObjectCommand, HeadObjectCommand, DeleteObjectCommand, ListObjectsV2Command, DeleteObjectsCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { v4 as uuidv4 } from 'uuid';
 import path from 'path';
@@ -189,6 +189,38 @@ export async function deleteFromR2(fileIdentifier, bucket = R2_BUCKET_NAME) {
 
     await r2Client.send(command);
     return true;
+}
+
+/**
+ * The object key of one of our own public R2 links (R2_PUBLIC_URL/<key>), or null for any other link.
+ */
+export function r2KeyOfUrl(url) {
+    const base = `${R2_PUBLIC_URL.replace(/\/+$/, '')}/`;
+    if (typeof url !== 'string' || !url.startsWith(base)) return null;
+    try {
+        return decodeURIComponent(new URL(url).pathname.replace(/^\/+/, '')) || null;
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * How big an object in R2 really is, in bytes (owner, 2026-12-04: a file put there through a presigned link was only
+ * ever known by the size the app stated). A HEAD request: nothing is downloaded. Throws when storage does not answer
+ * or has no such object, so the caller can tell "not known" from a real size.
+ * @param {string} fileIdentifier - The public URL or the object Key
+ * @param {string} bucket - Another bucket of the same R2 account, when the file was not put in the usual one
+ * @returns {Promise<number>} The object's size in bytes
+ */
+export async function r2ObjectSize(fileIdentifier, bucket = R2_BUCKET_NAME) {
+    let key = String(fileIdentifier || '');
+    if (key.startsWith('http')) key = new URL(key).pathname.replace(/^\/+/, '');
+    if (!key) throw new Error('r2ObjectSize needs an object key');
+    // (storage gets 5 seconds: whoever asks, a chat message among them, is never kept waiting longer for a size)
+    const head = await r2Client.send(new HeadObjectCommand({ Bucket: bucket || R2_BUCKET_NAME, Key: key }), { abortSignal: AbortSignal.timeout(5000) });
+    const size = Number(head?.ContentLength);
+    if (!Number.isFinite(size) || size < 0) throw new Error('storage gave no size for this object');
+    return size;
 }
 
 /**
