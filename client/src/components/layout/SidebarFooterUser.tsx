@@ -54,7 +54,8 @@
  * ─────────────────────────────────────────────────────────
  */
 
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { SidebarFooter } from "@/components/marketing_ui/sidebar";
 import { SidebarUserMenu } from "./SidebarUserMenu";
 import { SidebarNotifications } from "./SidebarNotifications";
@@ -77,8 +78,26 @@ type SidebarFooterUserProps = {
 
 import { useSidebar } from "@/components/marketing_ui/sidebar";
 
+// The website's icon strip on the far left (AgentSidebar.tsx, #cg-icon-strip) has a foot (#cg-strip-foot). From 768px
+// up the account's picture and the bell are drawn there, without the name; the picture opens the same account menu
+// (owner, 2026-12-03). No strip (the desktop app, a phone, a page without the chat list): the sidebar's own row.
+function useStripFoot(): HTMLElement | null {
+  const [foot, setFoot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const wide = window.matchMedia("(min-width: 768px)");
+    const find = () => setFoot(wide.matches ? document.getElementById("cg-strip-foot") : null);
+    find();
+    const watch = new MutationObserver(find);
+    watch.observe(document.body, { childList: true });
+    wide.addEventListener("change", find);
+    return () => { watch.disconnect(); wide.removeEventListener("change", find); };
+  }, []);
+  return foot;
+}
+
 export function SidebarFooterUser({ role, user }: SidebarFooterUserProps) {
   const { state } = useSidebar();
+  const stripFoot = useStripFoot();
   const isCollapsed = state === "collapsed";
   const avatarSrc = user.avatar || user.profilePicture || user.photoURL;
   const showNotifications = user.pushNotifications?.sidebarPanelEnabled !== false;
@@ -95,6 +114,16 @@ export function SidebarFooterUser({ role, user }: SidebarFooterUserProps) {
       )}
     </div>
   );
+
+  if (stripFoot) {
+    return createPortal(
+      <>
+        {showNotifications && <SidebarNotifications settingsPath={settingsPath} />}
+        <SidebarUserMenu user={user} customTrigger={avatarNode} />
+      </>,
+      stripFoot,
+    );
+  }
 
   return (
     <SidebarFooter className="p-3 border-t border-sidebar-border mt-auto">

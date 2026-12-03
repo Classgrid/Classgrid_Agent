@@ -103,7 +103,9 @@ export function mentionAtEnd(before: string, items: MentionItem[]): { start: num
 
 // ── How a mention looks: the logo, then the name in the link blue, on a light blue background ──
 const TOKEN_CLASS =
-  "cg-mention inline rounded-md px-1 py-px mx-px font-medium text-blue-600 dark:text-blue-400 bg-blue-500/10 dark:bg-blue-400/15 whitespace-nowrap [box-decoration-break:clone]";
+  // (no blue: the app's name and logo sit in the message in the text's own colour, a little bolder, in light and
+  // in dark; the blue chip behind it is gone; owner, 2026-12-03)
+  "cg-mention inline mx-px font-medium whitespace-nowrap";
 const LOGO_CLASS = "inline-block size-[1em] align-[-0.15em] mr-1 object-contain select-none pointer-events-none";
 // (the "@" is kept in the text, unseen, so a copied selection still reads "@Gmail")
 const AT_CLASS = "inline-block w-0 overflow-hidden opacity-0 align-baseline";

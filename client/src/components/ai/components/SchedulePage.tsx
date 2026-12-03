@@ -150,7 +150,7 @@ export const SchedulePage: React.FC = () => {
   const location = useLocation();
 
   const pathParts = location.pathname.split('/');
-  // (the desktop app has no Agent mode: there this page lives in Studio, /c/studio/...)
+  // (this page lives in Studio, /c/studio/schedule: there is no Agent mode, on the website either; owner, 2026-12-03)
   const agentIndex = pathParts.indexOf('agent') !== -1 ? pathParts.indexOf('agent') : pathParts.indexOf('studio');
   const baseAgentPath = agentIndex !== -1
     ? pathParts.slice(0, agentIndex + 1).join('/')

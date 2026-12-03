@@ -29,6 +29,9 @@ const sent = [];
 mock.module("../src/services/cf-neuron-cap.service.js", {
     namedExports: {
         isCfNeuronCapError: (e) => !!e && e.code === "cf_neuron_cap",
+        // (cap-fallback.service.js, read below for usageParts, takes these two from the same file)
+        capSettings: async () => ({ enabled: false, cap: 9500 }),
+        spokenForToday: async () => 0,
         cfAiFetch: async (url, init) => {
             const next = script.shift();
             if (next === "fail") throw new Error("HTTP 500: upstream error");
@@ -265,4 +268,140 @@ test("a stand-in works at its model's own default effort unless the caller asked
         await streamChat({ provider, messages, tools, maxTokens: 1000, thinking, capStandIn: standIn() });
         assert.equal(claudeCalls[0].effort, effort, `thinking ${thinking}`);
     }
+});
+
+// ── Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+// Cloudflare") ──
+// streamChat's geminiStandIn is asked BEFORE capStandIn. Checked here:
+//   - refused at the first round: the same loop goes on with the Gemini model, Claude is not asked, and the result
+//     says a Gemini stand-in answered, with nothing counted for the Cloudflare model
+//   - refused in the middle, after a tool ran: Gemini gets the conversation as it is (the call and its result), its
+//     rounds are counted on the stand-in's own meter, and the two parts of the usage are told apart
+//   - a Cloudflare model that fails twice: Gemini goes on, not Claude and not the next backup
+//   - Gemini fails twice after taking over: Claude finishes, and the usage is three parts (Cloudflare, Gemini, Claude)
+//   - Gemini can't be used (geminiStandIn answers null): Claude finishes as before
+//   - an answer that started on a Gemini model and fails twice is finished by Claude too, under Gemini's own name
+//   - a failure while Gemini stands in, with no Claude after it: the error carries both parts
+// (the same stand-in for Cloudflare answers for Google's address here: the requests are told apart by their model)
+const { usageParts } = await import("../src/services/cap-fallback.service.js");
+const finalRound = [
+    { choices: [{ delta: { content: "Here is x." } }], usage: { prompt_tokens: 300, completion_tokens: 20, total_tokens: 320 } },
+    { choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 300, completion_tokens: 20, total_tokens: 320 } },
+];
+const gemini = (extra = {}) => async () => ({ model: "gemini-3.8-flash", ...extra });
+
+test("Gemini first, refused at the first round: the same loop goes on with Gemini and Claude is not asked", async () => {
+    start(["refuse", finalRound]);
+    const r = await streamChat({ provider, messages, tools, maxTokens: 1000, geminiStandIn: gemini(), capStandIn: standIn() });
+    assert.equal(claudeCalls.length, 0, "Claude is not asked while Gemini answers");
+    assert.equal(sent.length, 1, "the refused Cloudflare round was not sent; one round went to Gemini");
+    assert.equal(sent[0].model, "google/gemini-3.8-flash");
+    assert.deepEqual(sent[0].messages.map((m) => m.role), ["system", "user"], "the conversation goes on as it is");
+    assert.equal(r.answer, "Here is x.");
+    assert.equal(r.standIn.model, "gemini-3.8-flash");
+    assert.equal(r.standIn.provider, "gemini");
+    assert.equal(r.standIn.before.model, "@cf/zai-org/glm-5.3");
+    assert.equal(r.standIn.before.usage.total_tokens, 0, "nothing is counted for the Cloudflare model");
+    assert.equal(r.usage.total_tokens, 320);
+    assert.equal(r.servedModel, "gemini-3.8-flash");
+    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["gemini-3.8-flash", 320]]);
+});
+
+test("Gemini first, refused in the middle: Gemini goes on with the call and its result, on its own meter", async () => {
+    start([toolRound, "refuse", finalRound]);
+    let ran = 0;
+    const cfRounds = [];
+    const geminiRounds = [];
+    const saved = [];
+    const r = await streamChat({
+        provider, messages, tools, maxTokens: 1000, maxToolDepth: 10,
+        toolHandlers: { lookup: async (a) => { ran++; return `found ${a.q}`; } },
+        onRoundUsage: (u) => cfRounds.push(u.total_tokens),
+        onConversation: (c, u, extra) => saved.push(extra || null),
+        geminiStandIn: gemini({ onRoundUsage: (u) => geminiRounds.push(u.total_tokens), tokensLeft: () => 5000 }),
+        capStandIn: standIn(),
+    });
+    assert.equal(claudeCalls.length, 0);
+    assert.equal(ran, 1, "the tool ran once, on the Cloudflare model's round");
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1].model, "google/gemini-3.8-flash");
+    assert.deepEqual(sent[1].messages.map((m) => m.role), ["system", "user", "assistant", "tool"], "the call and its result go to Gemini as they are");
+    // (the call was the Cloudflare model's, so it has no thought signature: Google refuses the conversation without one)
+    assert.equal(sent[1].messages[2].tool_calls[0].extra_content.google.thought_signature, "context_engineering_is_the_way_to_go");
+    assert.deepEqual(cfRounds, [110], "the Cloudflare round was counted at the caller's own rate");
+    assert.deepEqual(geminiRounds, [320], "Gemini's round was counted at the stand-in's rate");
+    assert.ok(saved.every((x) => !x?.standIn), "the saved conversation stays this loop's own (not marked as a Claude stand-in's)");
+    assert.equal(r.answer, "Here is x.");
+    assert.equal(r.standIn.before.usage.total_tokens, 110);
+    assert.equal(r.usage.total_tokens, 320);
+    assert.equal(r.toolsRun, 1);
+    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["@cf/zai-org/glm-5.3", 110], ["gemini-3.8-flash", 320]]);
+});
+
+test("Gemini first, a Cloudflare model that fails twice: Gemini goes on, not Claude and not the next backup", async () => {
+    start(["fail", "fail", finalRound]);
+    const mistral = { name: "mistral", url: "https://api.mistral.ai/v1/chat/completions", apiKey: "m", model: "open-mistral-nemo" };
+    const r = await streamChat({ provider, fallbackProviders: [mistral], messages, tools, maxTokens: 1000, geminiStandIn: gemini(), capStandIn: standIn() });
+    assert.equal(claudeCalls.length, 0);
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].model, "google/gemini-3.8-flash");
+    assert.equal(r.answer, "Here is x.");
+    assert.equal(r.standIn.provider, "gemini");
+});
+
+test("Gemini first, then Claude: Gemini fails twice after taking over, Claude finishes, and the usage is three parts", async () => {
+    start([toolRound, "refuse", toolRound, "fail", "fail"]);
+    const r = await streamChat({
+        provider, messages, tools, maxTokens: 1000, maxToolDepth: 10,
+        toolHandlers: { lookup: async () => "found" },
+        geminiStandIn: gemini(), capStandIn: standIn(),
+    });
+    assert.equal(sent.length, 2, "one round on Cloudflare, one on Gemini");
+    assert.equal(sent[1].model, "google/gemini-3.8-flash");
+    assert.equal(claudeCalls.length, 1, "Claude finishes after Gemini failed twice");
+    assert.equal(r.answer, "Done by the stand-in.");
+    assert.equal(r.standIn.model, "claude-haiku-5-5");
+    assert.equal(r.standIn.before.model, "gemini-3.8-flash");
+    assert.equal(r.standIn.before.usage.total_tokens, 110, "Gemini's own round");
+    assert.equal(r.standIn.before.before.model, "@cf/zai-org/glm-5.3");
+    assert.equal(r.standIn.before.before.usage.total_tokens, 110, "the Cloudflare model's round");
+    assert.equal(r.usage.total_tokens, 950, "the answer's usage is Claude's alone");
+    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["@cf/zai-org/glm-5.3", 110], ["gemini-3.8-flash", 110], ["claude-haiku-5-5", 950]]);
+});
+
+test("Gemini can't be used: Claude finishes as before", async () => {
+    start(["refuse"]);
+    const r = await streamChat({ provider, messages, tools, maxTokens: 1000, geminiStandIn: async () => null, capStandIn: standIn() });
+    assert.equal(sent.length, 0);
+    assert.equal(claudeCalls.length, 1);
+    assert.equal(r.standIn.model, "claude-haiku-5-5");
+    assert.deepEqual(r.standIn.before, { model: "@cf/zai-org/glm-5.3", usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0 } });
+});
+
+test("an answer that started on a Gemini model and fails twice is finished by Claude, under Gemini's own name", async () => {
+    start(["fail", "fail"]);
+    const own = { name: "gemini", url: "https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi/chat/completions", apiKey: "", model: "google/gemini-4-hydrogen", headers: { "x-goog-api-key": "k" } };
+    const r = await streamChat({ provider: own, messages, tools, maxTokens: 1000, geminiStandIn: gemini(), capStandIn: standIn() });
+    assert.equal(sent.length, 0);
+    assert.equal(claudeCalls.length, 1);
+    assert.equal(r.standIn.model, "claude-haiku-5-5");
+    assert.equal(r.standIn.before.model, "gemini-4-hydrogen", "counted under the name the price list has");
+    assert.equal(r.standIn.before.before, undefined);
+});
+
+test("a failure while Gemini stands in, with no Claude after it: the error carries both parts", async () => {
+    start([toolRound, "refuse", toolRound, "fail", "fail", "fail", "fail", "fail", "fail"]);
+    await assert.rejects(
+        streamChat({ provider, messages, tools, maxTokens: 1000, maxToolDepth: 10, toolHandlers: { lookup: async () => "found" }, geminiStandIn: gemini() }),
+        (e) => {
+            assert.match(e.message, /HTTP 500/);
+            assert.equal(e.standIn.model, "gemini-3.8-flash");
+            assert.equal(e.standIn.provider, "gemini");
+            assert.equal(e.standIn.before.usage.total_tokens, 110);
+            assert.equal(e.usage.total_tokens, 110, "Gemini's own round");
+            assert.equal(e.servedModel, "gemini-3.8-flash");
+            return true;
+        },
+    );
+    assert.equal(claudeCalls.length, 0);
 });

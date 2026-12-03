@@ -1,7 +1,7 @@
 // read_app_guide (owner, 2026-11-28): Classgrid AI reads Classgrid's own how-to guide before telling a user how to do
 // something in the apps. The guide is the classgrid-guide skill (server/src/skills/classgrid-guide): the website and
 // desktop pages in references/, and the Android phone app pages in references/phone-app/ (one page per screen or
-// task, written from the phone app's code). Until now an Agent Mode chat had no way to read it (only a project could,
+// task, written from the phone app's code). Until now a chat with no project had no way to read it (only a project could,
 // through .classgrid/classgrid_guide), so a phone user asking "how do I delete my account" got steps for the website
 // or a guess. Read only; the pages ship with the server.
 import fs from "fs/promises";

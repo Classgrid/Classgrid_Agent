@@ -6,6 +6,7 @@ import { Bot, Cloud, Folder, Laptop, Users } from "lucide-react";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { fetchWithRescue } from "@/lib/rescue";
 import { onDesktop, savedProject, thisComputerCopy, type LocalCopy } from "../utils/projectCopies";
+import { CONVERSATIONS_LABEL, loadStudioChats } from "@/lib/conversations";
 
 type Chat = { id: string; title: string; created_at: string; updated_at?: string; project_id?: string; project_name?: string; project_logo?: string | null };
 type Project = { id: string; location?: "cloud" | "local"; localPath?: string | null; localCopies?: LocalCopy[] };
@@ -33,8 +34,9 @@ export function StudioAgentsView() {
 
   useEffect(() => {
     let off = false;
-    const loadChats = () => fetchWithRescue(`${API}/api/ai/sessions?project=all&studio=1`, { credentials: "include" })
-      .then((r) => r.json()).then((d) => { if (!off && Array.isArray(d?.sessions)) setChats(d.sessions); }).catch(() => { if (!off) setChats((c) => c ?? []); });
+    // (Studio's chats and every conversation, the same list as the sidebar: lib/conversations.ts)
+    const loadChats = () => loadStudioChats<Chat>()
+      .then((list) => { if (!off) setChats(list); }).catch(() => { if (!off) setChats((c) => c ?? []); });
     reloadChats.current = loadChats;
     const loadWorking = () => fetchWithRescue(`${API}/api/ai/working`, { credentials: "include" })
       .then((r) => r.json()).then((d) => { if (!off && Array.isArray(d?.working)) setWorking(d.working); }).catch(() => {});
@@ -76,21 +78,22 @@ export function StudioAgentsView() {
     for (const c of chats || []) {
       if (hidden(c)) continue;
       const key = c.project_id || "none";
-      if (!groups.has(key)) groups.set(key, { id: c.project_id || null, name: c.project_name || "No project", logo: c.project_logo, chats: [] });
+      if (!groups.has(key)) groups.set(key, { id: c.project_id || null, name: c.project_id ? c.project_name || "Project" : CONVERSATIONS_LABEL, logo: c.project_logo, chats: [] });
       groups.get(key)!.chats.push(c);
     }
     const when = (c: Chat) => new Date(c.updated_at || c.created_at).getTime();
+    // (Conversations first, above every project; owner, 2026-12-03)
     return [...groups.values()]
       .map((g) => ({ ...g, chats: g.chats.sort((a, b) => when(b) - when(a)).slice(0, RECENT_PER_PROJECT) }))
-      .sort((a, b) => when(b.chats[0]!) - when(a.chats[0]!));
+      .sort((a, b) => Number(!!a.id) - Number(!!b.id) || when(b.chats[0]!) - when(a.chats[0]!));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, places]);
-  // Desktop app: This PC and Cloud are two lists, never one (This PC first). Chats with no project come after them
+  // Desktop app: This PC and Cloud are two lists, never one (This PC first). The conversations come before them
   const sections = onDesktop()
     ? [
+        { key: "none", label: "", list: projects.filter((p) => !p.id) },
         { key: "pc", label: "This PC", list: projects.filter((p) => p.id && onThisPc(p.id)) },
         { key: "cloud", label: "Cloud", list: projects.filter((p) => p.id && !onThisPc(p.id)) },
-        { key: "none", label: "", list: projects.filter((p) => !p.id) },
       ].filter((s) => s.list.length)
     : [{ key: "all", label: "", list: projects }];
 

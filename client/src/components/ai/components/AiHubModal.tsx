@@ -14,7 +14,7 @@
 import React, { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { 
-  X, Plug, Zap, TerminalSquare, Settings, Coins,  
+  X, Zap, TerminalSquare, Settings, Coins,
 
   ChevronRight,
   ChevronLeft,
@@ -38,6 +38,7 @@ import { Button } from "@/components/marketing_ui/button";
 import { WhatsappConfigModal } from "./WhatsappConfigModal";
 import { SanityConfigModal } from "./SanityConfigModal";
 
+import { PluginsIcon } from "./ComposerIcons";
 import { AiImagesGallery } from "./AiImagesGallery";
 import { AiSkillsPanel } from "./skills/AiSkillsPanel";
 import { AiConnectedAppsPanel } from "./connected-apps/AiConnectedAppsPanel";
@@ -58,7 +59,8 @@ interface AiHubModalProps {
 }
 
 export const AI_HUB_TABS = [
-  { id: "plugins", label: "Plugins", icon: Plug },
+  // (Classgrid's own Plugins icon, the same one as on the strip under Studio's message box; owner, 2026-12-03)
+  { id: "plugins", label: "Plugins", icon: PluginsIcon },
   { id: "images", label: "Images", icon: ImageIcon },
   { id: "skills", label: "Skills", icon: Zap },
   // Outside apps (Claude, Cursor, ChatGPT) allowed through the Classgrid OAuth consent page

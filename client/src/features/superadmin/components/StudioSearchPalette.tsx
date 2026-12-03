@@ -11,6 +11,7 @@ import { openStudioProject } from "./StudioProjectPicker";
 import { OPEN_PROJECT_FILE_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 import { listLocalFiles, localFolderOf } from "../utils/localProject";
 import { onDesktop, savedProject, thisComputerCopy, type LocalCopy } from "../utils/projectCopies";
+import { CONVERSATIONS_LABEL, loadStudioChats } from "@/lib/conversations";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -26,8 +27,8 @@ const KINDS: { kind: Kind; label: string; placeholder: string }[] = [
 type Chat = { id: string; title: string; created_at: string; pinned?: boolean; project_id?: string; project_name?: string; chat_place?: "pc" | "cloud" };
 type Project = { id: string; name: string; repo: string | null; logo?: string | null; location?: "cloud" | "local"; localPath?: string | null; localCopies?: LocalCopy[] };
 // A row: a file, chat or project; or, in Conversations, a project or group heading (head) that opens and closes with ^;
-// or (desktop app) a "This PC" / "Cloud" label over its projects, or the line over "No project" (label: never
-// picked, the arrow keys skip it)
+// or (desktop app) a "This PC" / "Cloud" label over its projects, or the line between the chats with no project
+// (Conversations, the first heading) and the projects (label: never picked, the arrow keys skip it)
 type Row = { key: string; title: string; hint?: string; age?: string; icon: React.ReactNode; run: () => void; head?: boolean; open?: boolean; depth?: number; pin?: boolean; label?: "pc" | "cloud" | "none" };
 
 // Desktop app: a project with a folder on this computer (a folder project, or a cloud project downloaded here)
@@ -103,8 +104,8 @@ export function StudioSearchPalette({ open, onClose, files: givenFiles, recent =
   useEffect(() => {
     if (!open) return;
     if (kind === "conversations") {
-      fetchWithRescue(`${backendUrl}/api/ai/sessions?project=all&studio=1`, { credentials: "include" })
-        .then((r) => r.json()).then((d) => setChats(Array.isArray(d.sessions) ? d.sessions : [])).catch(() => setChats((c) => c || []));
+      // (Studio's chats and every conversation: lib/conversations.ts)
+      loadStudioChats<Chat>().then((list) => setChats(list)).catch(() => setChats((c) => c || []));
       fetchWithRescue(`${backendUrl}/api/ide/groups?project=all`, { credentials: "include" })
         .then((r) => r.json()).then((d) => setGroups(Array.isArray(d.groups) ? d.groups : [])).catch(() => setGroups((g) => g || []));
     }
@@ -154,7 +155,7 @@ export function StudioSearchPalette({ open, onClose, files: givenFiles, recent =
         const key = id ? (onDesktop() ? `${place}:${id}` : id) : "none";
         if (!folders.has(key)) {
           const p = id ? names.get(id) : null;
-          folders.set(key, { key, id, place, name: id ? p?.name || name || "Project" : "No project", logo: p?.logo || null, pinned: [], groups: [], chats: [], newest: 0 });
+          folders.set(key, { key, id, place, name: id ? p?.name || name || "Project" : CONVERSATIONS_LABEL, logo: p?.logo || null, pinned: [], groups: [], chats: [], newest: 0 });
         }
         return folders.get(key)!;
       };
@@ -173,7 +174,9 @@ export function StudioSearchPalette({ open, onClose, files: givenFiles, recent =
         const pinned = f.pinned.filter(match);
         const loose = f.chats.filter(match);
         const grouped = f.groups
-          .map((g) => ({ g, list: g.chats.filter((c) => onDesktop() || byId.has(c.id)).map((c) => byId.get(c.id) || c).filter((c) => !c.pinned && match(c)) }))
+          // (a group lists only the chats of its own project, or of no project for a group of Conversations: a chat
+          // keeps its group when it is given a project, and must not show under Conversations then. Classgrid Code: as before)
+          .map((g) => ({ g, list: g.chats.filter((c) => onDesktop() || byId.has(c.id)).map((c) => byId.get(c.id) || c).filter((c) => import.meta.env.VITE_EDITOR === "1" || (byId.has(c.id) && ((c as Chat).project_id || null) === (g.projectId || null))).filter((c) => !c.pinned && match(c)) }))
           .filter((x) => !t || x.list.length);
         const count = pinned.length + loose.length + grouped.reduce((n, x) => n + x.list.length, 0);
         if (!count && (t || !f.groups.length)) return;
@@ -197,11 +200,14 @@ export function StudioSearchPalette({ open, onClose, files: givenFiles, recent =
       };
       const sorted = [...folders.values()].sort((a, b) => b.newest - a.newest);
       const rowsOf = (list: F[]) => { const out: Row[] = []; list.forEach((f) => folderRows(f, out)); return out; };
-      if (!onDesktop()) return rowsOf(sorted);
-      // Desktop app: This PC and Cloud are two lists, never one. Chats with no project come after them
+      // Conversations first, above every project (owner, 2026-12-03); Classgrid Code keeps its order (after the projects)
+      const first = import.meta.env.VITE_EDITOR !== "1";
+      const none = rowsOf(sorted.filter((f) => !f.id));
+      if (!onDesktop()) return first ? [...none, ...rowsOf(sorted.filter((f) => f.id))] : rowsOf(sorted);
+      // Desktop app: This PC and Cloud are two lists, never one
       const pc = rowsOf(sorted.filter((f) => f.id && f.place === "pc"));
       const cloud = rowsOf(sorted.filter((f) => f.id && f.place === "cloud"));
-      const none = rowsOf(sorted.filter((f) => !f.id));
+      if (first) return [...none, ...(pc.length ? [labelRow("pc"), ...pc] : []), ...(cloud.length ? [labelRow("cloud"), ...cloud] : [])];
       return [
         ...(pc.length ? [labelRow("pc"), ...pc] : []),
         ...(cloud.length ? [labelRow("cloud"), ...cloud] : []),

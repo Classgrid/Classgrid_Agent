@@ -69,7 +69,7 @@ const short = (text) => (text.length > 3000 ? `${text.slice(0, 3000).trimEnd()}â
 // The link in a WhatsApp message about a task opens the task's record under Calls in the app (read-only, owner's
 // rule 2026-11-09), never a chat. A task with no record (started in a chat) still links to its chat.
 async function taskLink(task, label = "Full result") {
-    const url = (await record.linkForTask(task?._id)) || (task?.session_id ? `${CHAT_URL}/agent/${task.session_id}` : "");
+    const url = (await record.linkForTask(task?._id)) || (task?.session_id ? `${CHAT_URL}/c/studio/${task.session_id}` : "");
     return url ? `\n\n${label}: ${url}` : "";
 }
 // Not running anywhere (never started, or its server stopped)
@@ -100,7 +100,31 @@ async function smallModel(user, system, text) {
     };
     // (never on a Claude model the super admin switched off: the Claude feature flag and the Model manager)
     const switches = await capFallback.claudeSwitches();
-    const stand = await capFallback.claudeWhenCapped("small", switches).catch(() => null);
+    // Gemini first (owner, 2026-12-03: "chain Gemini - Claude - Cloudflare"): a Gemini model checks before Claude
+    // Haiku is asked, on a used-up day and when the Cloudflare model refuses or fails; charged to the user at its own
+    // rate like the others. Null when Gemini can't be used or failed: Claude Haiku checks then, as before.
+    const geminiChecks = async (model) => {
+        if (!model) return null;
+        try {
+            const r = await capFallback.geminiAnswers(model, [{ role: "system", content: system }, { role: "user", content: text }], { maxTokens: 2000, timeoutMs: 45000, temperature: 0 });
+            if (r.usage?.total_tokens > 0) {
+                deductTokens(user._id, user.organization_id || null, chargeableTokens(r.usage, model), tokens.source, { label: { model, what: "Chat" } }).catch(() => {});
+                AiUsageLog.create({
+                    organization_id: user.organization_id || null, userId: user._id, provider: "google", model, feature: "other",
+                    promptTokens: r.usage.prompt_tokens || 0, completionTokens: r.usage.completion_tokens || 0, totalTokens: r.usage.total_tokens, success: true,
+                }).catch((e) => console.error("[agent task] usage log failed:", e.message));
+            }
+            return { answer: r.answer, thinking: "" };
+        } catch (e) {
+            console.warn(`[agent task] ${model} could not check (${e.message}); the next model checks`);
+            return null;
+        }
+    };
+    const geminiWhenCapped = await capFallback.geminiWhenCapped("small", switches).catch(() => null);
+    const byGemini = await geminiChecks(geminiWhenCapped);
+    if (byGemini) return byGemini;
+    // (Gemini was asked on a used-up day and could not check: Claude Haiku, not a request the cap refuses)
+    const stand = geminiWhenCapped ? capFallback.claudeFor("small", switches) : await capFallback.claudeWhenCapped("small", switches).catch(() => null);
     if (stand) return claudeChecks(stand);
     let res;
     try {
@@ -114,13 +138,17 @@ async function smallModel(user, system, text) {
             signal: AbortSignal.timeout(45000),
         }); // (room under the daily Neuron cap is held first and the usage counted after, cf-neuron-cap.service.js)
     } catch (e) {
-        // The cap had no room for this request, or Cloudflare failed (an error, a timeout): Claude Haiku checks
-        // (owner, 2026-11-28: whenever Cloudflare fails, Haiku)
+        // The cap had no room for this request, or Cloudflare failed (an error, a timeout): Gemini checks, then
+        // Claude Haiku (owner, 2026-11-28: whenever Cloudflare fails, Haiku; 2026-12-03: Gemini first)
+        const byGeminiAfter = await geminiChecks(capFallback.geminiFor("small", switches));
+        if (byGeminiAfter) return byGeminiAfter;
         const after = capFallback.claudeFor("small", switches);
         if (!after) throw e;
         return claudeChecks(after);
     }
     if (!res.ok) {
+        const byGeminiAfter = await geminiChecks(capFallback.geminiFor("small", switches));
+        if (byGeminiAfter) return byGeminiAfter;
         const after = capFallback.claudeFor("small", switches);
         if (after) {
             console.warn(`[agent task] Cloudflare ${res.status}: ${after} checks instead`);
@@ -270,7 +298,7 @@ async function endTaskLog(taskId, summary = "") {
 }
 
 // The end_task tool: the big model ends this chat's task; its record is deleted 1 hour later
-// Owner's rule (2026-10-24): background work always runs in Project Mode, never in Agent mode. A new task gets its
+// Owner's rule (2026-10-24): background work always runs in a project, never in a chat with no project. A new task gets its
 // own project, named after the user's first words.
 // (2026-11-21, owner: "fix all") That project is a cloud project, so it counts toward the plan's number of projects
 // (projects_max), like one made in the app: before, every new WhatsApp or email task made one more with no count.

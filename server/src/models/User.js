@@ -949,7 +949,8 @@ const userSchema = new mongoose.Schema(
       last_notified_at: { type: Date, default: null },
     },
     archived_chat_ids: { type: [String], default: [] },
-    // Studio chats sent with no project open: listed in Studio, not in Agent mode
+    // Studio chats sent with no project open (conversations started in Studio): listed in Studio and, since Agent
+    // mode was merged into Studio (2026-12-03), in the ?mode=agent list too (ai-chat.controller.js getChatSessions)
     studio_chat_ids: { type: [String], default: [] },
     // Mastero project chats from the desktop app that the user took online themselves (copied the chat's link in the
     // Project tab, or opened it on the website): listed on the website too from then on, never before (owner, 2026-11-07)
@@ -963,7 +964,7 @@ const userSchema = new mongoose.Schema(
     // started; the two never show each other's chats (owner, 2026-11-04)
     desktop_chat_ids: { type: [String], default: [] },
     web_chat_ids: { type: [String], default: [] },
-    // Chats of work from WhatsApp (calls and messages): listed only in Studio (under their project), not in Agent or Project Mode
+    // Chats of work from WhatsApp (calls and messages): listed only in Studio (under their project), not in the ?mode=agent list (the conversations) or Project Mode
     call_chat_ids: { type: [String], default: [] },
     ai_preferences: {
       tone: { type: String, default: 'balanced' },

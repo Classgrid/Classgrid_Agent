@@ -65,6 +65,10 @@ chat on the phone's Home screen.
   and **Mark All as Read**.
 
 ## Good to know
+- The chats in this list are your conversations: the chats that belong to no project. On chat.classgrid.in and in the
+  desktop app conversations are under **Conversations** at the top of Studio's sidebar. A conversation started on
+  chat.classgrid.in shows in this list too, and the phone's chats show there; a chat started in the desktop app
+  stays in the desktop app's list. The phone app has no Studio screens.
 - Chats inside a project are not in this list or its search. Open the side menu, tap **Projects**, open the project
   and use its **Chats** tab.
 - In **Recents**, pull down to refresh.

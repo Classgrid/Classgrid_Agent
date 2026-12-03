@@ -346,7 +346,7 @@ export const START_TASK_TOOL = {
         properties: {
             task: { type: "string", description: "The complete task with every detail the caller gave, written for the Agent." },
             project_name: { type: "string", description: "Optional: the name of one of the caller's projects this task belongs to. The Agent's chat is then saved inside that project." },
-            coding_work: { type: "boolean", description: "true when this task is coding or website work, so it runs in Project Mode; false for everything else (documents, slides, emails, research and other normal work), so it runs in a normal Agent chat." },
+            coding_work: { type: "boolean", description: "true when this task is coding or website work, so it runs in Project Mode; false for everything else (documents, slides, emails, research and other normal work), so it runs in a normal chat with no project (a conversation)." },
         },
         required: ["task", "coding_work"],
     },
@@ -439,7 +439,7 @@ function systemPrompt(user, call = null) {
         // (the real time of this call, from the caller's plan: it said 15 minutes on every plan, and a Free call ends at 5)
         call ? callTimeWords(callTime(call)).line : "The call can last at most 15 minutes.",
         "After the call the Classgrid Agent does the work in the caller's account and sends them the result on WhatsApp.",
-        "The work's chat is saved in Studio Mode in the caller's Classgrid app (not in Agent mode or Project Mode): when they ask where to see it, tell them to open Studio Mode.",
+        "The work's chat is saved in Studio in the caller's Classgrid app (in Studio itself, not on its Project page): when they ask where to see it, tell them to open Studio.",
         "The caller can also send extra details or files (photos, PDFs, documents) in this WhatsApp chat; the Agent reads their latest WhatsApp messages before it sends the final result.",
         "You have your own email address: agent@classgrid.in. When the caller wants to email you (for example keys, files or details), tell them to send it to agent@classgrid.in; the Agent reads every email there.",
         // The caller's plan limits for tasks from calls (owner, 2026-11-17), so the AI keeps each task to what fits
@@ -490,6 +490,11 @@ export async function fallbackVoiceAnswer({ system, tools, messages, noTools = f
         }),
         signal: stopAfter(45000, signal),
     });
+    return readVoiceAnswer(res, { model, sent, signal, onSentence, onText });
+}
+
+// The answer of an OpenAI-shaped stream (Cloudflare's, or Gemini's on Google Cloud), in the shape a voice turn takes
+async function readVoiceAnswer(res, { model, sent, signal, onSentence, onText, thinkingApart = false }) {
     if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(`${model} ${res.status}: ${JSON.stringify(err.errors || err.error || err).slice(0, 300)}`);
@@ -506,11 +511,42 @@ export async function fallbackVoiceAnswer({ system, tools, messages, noTools = f
     const content = fromOpenAiAnswer(choice.message);
     const text = content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
     const usage = { prompt_tokens: u.prompt_tokens || 0, completion_tokens: u.completion_tokens || 0 };
+    // (Gemini counts its thinking apart from what it wrote and bills both as output: llm-stream.js does the same)
+    if (thinkingApart && (u.total_tokens || 0) > usage.prompt_tokens + usage.completion_tokens) usage.completion_tokens = u.total_tokens - usage.prompt_tokens;
     if (aborted) {
         usage.prompt_tokens ||= Math.ceil(JSON.stringify(sent).length / 4);
         usage.completion_tokens = Math.max(usage.completion_tokens, Math.ceil(text.length / 4));
     }
     return { model, content, text, tools: content.filter((b) => b.type === "tool_use"), cutOff: choice.finish_reason === "length", usage, aborted };
+}
+
+/**
+ * A spoken answer from a Gemini model on Google Cloud (services/gemini.service.js), in the same shape as
+ * fallbackVoiceAnswer's. Gemini is asked before Claude wherever a Cloudflare model cannot answer (owner, 2026-12-03:
+ * "chain Gemini - Claude - Cloudflare", cap-fallback.service.js), and it answers a turn whose picked model is a
+ * Gemini model. `model` is Classgrid's id ("gemini-3.8-flash").
+ */
+export async function geminiVoiceAnswer({ system, tools, messages, noTools = false, onSentence = null, onText = null, signal = null, model }) {
+    const { geminiStreamProvider } = await import("./gemini.service.js");
+    const provider = geminiStreamProvider(model);
+    const sent = toOpenAiMessages(system, messages, { gemini: true });
+    const res = await fetch(provider.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...provider.headers },
+        body: JSON.stringify({
+            model: provider.model,
+            // (its thinking is written inside this too; its least thinking, so the first words come at once)
+            max_tokens: 2048,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...noThinkingFor(provider.model),
+            messages: sent,
+            tools: tools.map(toOpenAiTool),
+            tool_choice: noTools ? "none" : "auto",
+        }),
+        signal: stopAfter(45000, signal),
+    });
+    return readVoiceAnswer(res, { model, sent, signal, onSentence, onText, thinkingApart: true });
 }
 
 async function fallbackTurn(call, { noTools = false, onSentence = null } = {}) {
@@ -875,7 +911,7 @@ async function afterCall(call, why) {
     // project if any of them names one (a call once split into two jobs: double "Got it", and the user's replies
     // went to the job without the project)
     // Owner's rule (2026-10-26): only coding or website work runs in Project Mode; everything else (a PPTX, an email,
-    // research) runs in a normal Agent chat with no project. Coding work with no project named on the call: one is
+    // research) runs in a normal chat with no project (a conversation). Coding work with no project named on the call: one is
     // made now, named after the task, so the work starts inside it
     let project = call.tasks.find((t) => t.project)?.project || null;
     if (!project && call.tasks.some((t) => t.coding)) {
@@ -971,7 +1007,7 @@ async function runCallJob(job, { resumed = false, lockToken = null } = {}) {
         }
         if (job.attempts > MAX_TRIES) {
             // The link opens the call's record in the app (read-only), never a chat
-            const link = (await record.linkForCall(job.callId)) || (job.sessionId ? `${CHAT_URL}/agent/${job.sessionId}` : "");
+            const link = (await record.linkForCall(job.callId)) || (job.sessionId ? `${CHAT_URL}/c/studio/${job.sessionId}` : "");
             const text = `Sorry, Classgrid AI could not finish your task after ${MAX_TRIES} tries.${link ? `\n\nWhat it did so far: ${link}` : ""}`;
             await record.markFailedForCall(job.callId, `Could not finish after ${MAX_TRIES} tries.`);
             record.noteSentForCall(job.callId, text);
@@ -1154,7 +1190,7 @@ async function askClassgridLive(call, request, projectName) {
             // A saved task for the same project carries on in this chat and sends the result (no second message)
             if (call.ended && call.tasks.some((t) => (t.project ? String(t.project._id) : "none") === r.key)) return;
             // The link opens the call's record in the app (read-only), never a chat
-            const link = (await record.linkForCall(call.id)) || (r.sessionId ? `${CHAT_URL}/agent/${r.sessionId}` : "");
+            const link = (await record.linkForCall(call.id)) || (r.sessionId ? `${CHAT_URL}/c/studio/${r.sessionId}` : "");
             const text = `${r.answer || `Classgrid AI could not finish this${r.error ? `: ${r.error}` : "."}`}${link ? `\n\n${link}` : ""}`;
             record.noteSentForCall(call.id, text);
             sendWhatsappText(call.from, text);

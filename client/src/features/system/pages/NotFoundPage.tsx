@@ -64,7 +64,7 @@ export function NotFoundPage() {
   const subdomain = hostname.split(".")[0];
   
   if (subdomain === "chat") {
-    return <Navigate to="/agent" replace />;
+    return <Navigate to="/c/studio" replace />; // (Studio is the one mode; owner, 2026-12-03)
   }
   return (
     <div className="min-h-screen bg-background flex items-center justify-center p-4 relative overflow-hidden">

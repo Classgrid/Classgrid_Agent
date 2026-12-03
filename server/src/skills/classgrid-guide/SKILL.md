@@ -1,23 +1,25 @@
 ---
 name: classgrid-guide
-description: Guide and sitemap for Classgrid AI (chat.classgrid.in, the Windows desktop app and the Android phone app): Agent Mode, Project Mode, Studio Mode, the desktop app, settings and permissions, and everything the agent connects to (WhatsApp, email, schedules, plugins, GitHub, Vercel). Use it when the user asks how to use, set up or change anything in Classgrid AI, what Classgrid can do, how it compares with other AI tools, about plans, limits, usage or top-ups, or where to download the apps.
+description: Guide and sitemap for Classgrid AI (chat.classgrid.in, the Windows desktop app and the Android phone app): Studio (its one mode, with Conversations and Projects), Project Mode (the code editor in Studio), the desktop app, settings and permissions, and everything the agent connects to (WhatsApp, email, schedules, plugins, GitHub, Vercel). Use it when the user asks how to use, set up or change anything in Classgrid AI, what Classgrid can do, how it compares with other AI tools, about plans, limits, usage or top-ups, or where to download the apps.
 ---
 
 # Classgrid AI Guide & Sitemap
 
-Classgrid AI is an AI agent that does real work for you, at chat.classgrid.in. Before answering a question about
-how Classgrid works, read the page below that matches what the user is asking about:
+Classgrid AI is an AI agent that does real work for you, at chat.classgrid.in. It has one mode, **Studio**: Agent
+mode is merged into it, and there is no mode to switch. A chat that belongs to no project is a **Conversation**;
+conversations are listed at the top of Studio's sidebar, above the **Projects**, and are never mixed with a
+project's chats. Before answering a question about how Classgrid works, read the page below that matches what the
+user is asking about:
 
 ## 1. Surfaces (offline pages)
 
--   **Agent Mode**: [references/agent-mode.md](references/agent-mode.md)
-    -   The main chat: sidebar, chat box, model picker, files, images, web research, answer cards, Grids.
+-   **Studio**: [references/studio-mode.md](references/studio-mode.md)
+    -   The one mode: the sidebar with Conversations and Projects, the chat box, model picker, files, images, web
+        research, answer cards, Incognito, sharing (Share and Share Grid), Grids, and the pane with Browser, Files,
+        Terminal, Review, Project and Screenshots tabs, where you watch the agent work.
 -   **Project Mode**: [references/project-mode.md](references/project-mode.md)
     -   The AI code editor: a VS Code editor in the browser with the Classgrid AI panel beside it. It is part of
         Studio, not a mode of its own: **Project** in Studio's left sidebar.
--   **Studio Mode**: [references/studio-mode.md](references/studio-mode.md)
-    -   The agent workspace: chat on the left and a pane with Browser, Files, Terminal, Review, Project and
-        Screenshots tabs, where you watch the agent work.
 -   **Settings, models and permissions**: [references/settings.md](references/settings.md)
     -   Models, plans (Free, Pro, Max), limits and top-ups, Usage and Billing, skills and custom instructions, memory,
         privacy, incognito, and the permission modes.
@@ -36,7 +38,7 @@ how Classgrid works, read the page below that matches what the user is asking ab
         chats, models, voice, plans and usage, projects, Library, Docs, schedules, calls, plugins, Remote PC,
         troubleshooting). For any question from a phone user, read the list there and then the matching page.
 -   **"/" commands**: [references/slash-commands.md](references/slash-commands.md)
-    -   The "/" commands in the Project Mode and Studio chat box (/artifact and /docs in Agent Mode too) (/artifact, /docs, /classgrid-guide, /studio-guide, /project-guide, /plan, /goal, /schedule, /browser,
+    -   The "/" commands in the Studio chat box, in conversations and project chats, and on its Project page (/artifact, /docs, /classgrid-guide, /studio-guide, /project-guide, /plan, /goal, /schedule, /browser,
         /generative_ui, /grill-me, /plugin, /teamwork, /boost, /learn, /compact): what each does and how to use it.
 
 --------------------------------------------------------------------------------
@@ -47,9 +49,8 @@ These pages are quick references. When the user asks about something newer, some
 wants step-by-step help, open the matching live page and answer from it:
 
 -   **Docs home**: `https://classgrid.in/docs`
--   **Agent Mode**: `https://classgrid.in/docs/agent-mode`
+-   **Studio**: `https://classgrid.in/docs/studio-mode`
 -   **Project Mode**: `https://classgrid.in/docs/project-mode`
--   **Studio Mode**: `https://classgrid.in/docs/studio-mode`
 -   **Studio permissions**: `https://classgrid.in/docs/studio-permissions`
 -   **Models**: `https://classgrid.in/docs/choose-a-model`
 -   **Plans and prices**: `https://classgrid.in/pricing` (for numbers, see section 3)

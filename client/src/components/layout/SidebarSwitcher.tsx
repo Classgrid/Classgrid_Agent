@@ -87,20 +87,21 @@ export function SidebarSwitcher({ user }: { user: { role?: string; name?: string
   const lastCollapsed = useRef(collapsed);
   const sidebarToggled = lastCollapsed.current !== collapsed;
   useEffect(() => { lastCollapsed.current = collapsed; }, [collapsed]);
-  // Modes: Agent (the chat) and Project. Super admins stay under /superadmin, everyone else under /c.
+  // One mode, Studio: Agent mode is merged into it, in the desktop app (2026-11-06) and on the website (owner,
+  // 2026-12-03), so the menu has no Agent entry and every page counts as Studio. Super admins stay under /superadmin,
+  // everyone else under /c.
   const { pathname } = useLocation();
   const isSuperAdminArea = pathname.startsWith("/superadmin");
-  const agentPath = isSuperAdminArea ? "/superadmin/agent" : "/c/agent";
   const studioPath = isSuperAdminArea ? "/superadmin/studio" : "/c/studio";
-  // (the desktop app has no Agent mode: only Project and Studio, and any other page counts as Studio)
+  // (the desktop app's own look: only the name, no logo sliding in on hover)
   const DESKTOP = import.meta.env.VITE_DESKTOP === "1";
   // (Project is part of Studio: its page, /c/studio/project, shows Studio as the mode; owner, 2026-11-16)
-  const currentMode = pathname.split("/").some((x) => x === "studio" || x === "project") || DESKTOP ? "studio" : "agent";
-  // Project Mode and Studio share the project and its chats: switching between them keeps the open chat
+  const currentMode: string = "studio";
+  // Studio and its Project page share the project and its chats: going to Studio keeps the open chat
   const openChat = (() => {
-    if (currentMode === "agent") return "";
     const parts = pathname.split("/");
-    const chat = parts[parts.indexOf(currentMode) + 1] || "";
+    if (!parts.includes("studio")) return "";
+    const chat = parts[parts.indexOf("studio") + 1] || "";
     return /^[0-9a-f-]{36}$/i.test(chat) ? `/${chat}` : "";
   })();
   const queryClient = useQueryClient();
@@ -200,7 +201,6 @@ export function SidebarSwitcher({ user }: { user: { role?: string; name?: string
             </DropdownMenuLabel>
             {/* (Project is not in this menu: it is in Studio's left sidebar, under Calls; owner, 2026-11-16) */}
             {[
-              ...(DESKTOP ? [] : [{ key: "agent", label: "Agent", to: agentPath }]),
               { key: "studio", label: "Studio", to: studioPath + openChat },
             ].map((mode) => (
               <DropdownMenuItem

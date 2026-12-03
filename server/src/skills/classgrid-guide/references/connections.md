@@ -24,7 +24,7 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - Open WhatsApp, find **+91 81492 77038** and tap the voice call button. A normal phone call does not reach the AI, and there is no call button inside chat.classgrid.in.
 - The AI answers: "Hi {first name}, this is Classgrid AI. What can I do for you?" Speak in English. You can interrupt it.
 - Quick questions are answered live, using the full agent and your connected apps (Gmail, Calendar, Drive, Notion, GitHub, Vercel and more). If an answer takes longer than about 90 seconds, it is sent to your WhatsApp instead.
-- Bigger jobs are saved as a task and done after you hang up. Coding or website work runs in Project Mode; other work (reports, emails, research) runs in a normal Agent chat.
+- Bigger jobs are saved as a task and done after you hang up. Coding or website work runs in Project Mode; other work (reports, emails, research) runs in a normal chat with no project (a conversation).
 - After the call: "Got it. Classgrid AI is working on it now. I'll send you the result here when it's done." The result and a chat link come on WhatsApp.
 - No task saved: you get a short recap titled **Your call with Classgrid AI**. If the call drops, any request already made is kept and worked on.
 - Limits: your plan sets the longest call, the calls answered each day and the call minutes (see Settings → **Usage**), and your plan's limit must not be used up. The AI is told when time is almost up. The AI never calls you.
@@ -37,7 +37,7 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - Attach any files the agent needs (up to 25 MB each). The agent reads them like files uploaded in chat.
 - An email task gets its own Project Mode project, named after the email's subject. Find its chat there.
 - If a task is already open for you, a new email (or WhatsApp message) adds to that task instead of starting over.
-- The agent can also send emails for you from any Agent mode chat: "Make this a PDF and email it to name@example.com." These come from agent@classgrid.in and can carry files. To send from your own address, connect **Gmail** or **Microsoft Outlook** and ask it to use that.
+- The agent can also send emails for you from any conversation (a chat with no project): "Make this a PDF and email it to name@example.com." These come from agent@classgrid.in and can carry files. To send from your own address, connect **Gmail** or **Microsoft Outlook** and ask it to use that.
 
 ## 5. Schedules and reminders
 
@@ -89,11 +89,11 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 
 ## 10. Publish a website on Classgrid
 
-- In an Agent mode chat, ask the agent to build a site, then "Publish it as my-name". It goes live at **my-name.sites.classgrid.in**.
+- In a conversation (a chat with no project), ask the agent to build a site, then "Publish it as my-name". It goes live at **my-name.sites.classgrid.in**.
 - Site names: 3 to 40 lowercase letters, numbers and dashes. The first person to publish a name owns it.
 - To change the site, keep chatting in the same chat and ask it to publish again to the same name.
 - Published sites are public. Don't put passwords, ID numbers or home addresses on them.
-- Not available in Project Mode chats or in tasks from a WhatsApp call or email. Use Vercel there.
+- Not available in a project's chats or in tasks from a WhatsApp call or email. Use Vercel there.
 
 ## 11. FAQ
 
@@ -101,4 +101,4 @@ Everything Classgrid AI connects to, and every way to reach it from outside the 
 - **Why didn't the AI pick up my call?** The number must be verified on exactly one account, the call must be a WhatsApp voice call, and your plan's limit and calls for the day must not be used up.
 - **Will my daily reminder have new information each day?** No. The same text, written when you made it, is sent each time.
 - **Do I need to keep the browser open for a long task?** No. It runs on Classgrid's side and messages you when done.
-- **Can I publish to sites.classgrid.in from Project Mode?** No. Use the Vercel plugin, or publish from an Agent mode chat.
+- **Can I publish to sites.classgrid.in from Project Mode?** No. Use the Vercel plugin, or publish from a conversation (a chat with no project).

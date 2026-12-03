@@ -4,6 +4,7 @@
 // conversation between the two shapes. Nothing here talks to a database or a service, so it loads anywhere
 // (tests/voice-turn.test.mjs).
 import crypto from "crypto";
+import { GEMINI_TAKEN_OVER_SIGNATURE } from "./gemini.service.js";
 
 // ─── The fallback model's shape (OpenAI-style messages and tools) ────────────────────────────
 // The conversation is kept in Claude's shape (text, tool_use and tool_result blocks) whichever model answered, so
@@ -11,14 +12,17 @@ import crypto from "crypto";
 
 export const toOpenAiTool = (t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.input_schema } });
 
-export function toOpenAiMessages(system, messages) {
+// `gemini`: the messages are for a Gemini model. The conversation is kept in Claude's shape, which has no place for
+// Google's thought signature, so every tool call goes with the signature Google gives for a conversation taken over
+// from another model (services/gemini.service.js: without one Google refuses the whole request).
+export function toOpenAiMessages(system, messages, { gemini = false } = {}) {
     const out = [{ role: "system", content: system }];
     for (const m of messages) {
         if (typeof m.content === "string") { out.push({ role: m.role, content: m.content }); continue; }
         const blocks = Array.isArray(m.content) ? m.content : [];
         if (m.role === "assistant") {
             const text = blocks.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
-            const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input || {}) } }));
+            const calls = blocks.filter((b) => b.type === "tool_use").map((b) => ({ id: b.id, type: "function", function: { name: b.name, arguments: JSON.stringify(b.input || {}) }, ...(gemini ? { extra_content: { google: { thought_signature: GEMINI_TAKEN_OVER_SIGNATURE } } } : {}) }));
             out.push({ role: "assistant", content: text || (calls.length ? null : ""), ...(calls.length ? { tool_calls: calls } : {}) });
             continue;
         }

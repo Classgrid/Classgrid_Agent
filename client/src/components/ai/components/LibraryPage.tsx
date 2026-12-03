@@ -13,7 +13,7 @@
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Search, File as FileIcon, X, MessageSquare, Download, Trash2, Star, StarOff } from 'lucide-react';
+import { Search, File as FileIcon, X, MessageSquare, Download, Trash2, Star, StarOff, ZoomIn, ZoomOut } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { DangerConfirmDialog } from '@/components/marketing_ui/danger-confirm-dialog';
 import { Skeleton } from '@/components/marketing_ui/skeleton';
@@ -136,6 +136,34 @@ export function LibraryPage() {
   const importInputRef = useRef<HTMLInputElement>(null);
   const openImportPicker = () => importInputRef.current?.click();
   const viewerRef = useRef<HTMLDivElement>(null);
+  // The picture viewer's zoom (owner, 2026-12-03: "no option to zoom image"): the mouse wheel, the - and + buttons and
+  // a double click change it, from half size to five times; zoomed in, the picture is dragged to move it. A new
+  // picture starts at its own size again.
+  const [viewZoom, setViewZoom] = useState(1);
+  const [viewPan, setViewPan] = useState({ x: 0, y: 0 });
+  const [viewDragging, setViewDragging] = useState(false);
+  const zoomTo = useCallback((next: number) => {
+    const z = Math.min(5, Math.max(0.5, Math.round(next * 100) / 100));
+    setViewZoom(z);
+    if (z <= 1) setViewPan({ x: 0, y: 0 });
+  }, []);
+  useEffect(() => { setViewZoom(1); setViewPan({ x: 0, y: 0 }); }, [openId]);
+  const startViewDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0 || viewZoom <= 1) return;
+    e.preventDefault();
+    const from = { x: e.clientX - viewPan.x, y: e.clientY - viewPan.y };
+    setViewDragging(true);
+    const move = (ev: PointerEvent) => setViewPan({ x: ev.clientX - from.x, y: ev.clientY - from.y });
+    const up = () => {
+      setViewDragging(false);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  };
   // Multi-select (Photos style): the selected ids, the last clicked tile (Shift+click range), the batch delete dialog
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const selAnchor = useRef<string | null>(null);
@@ -146,7 +174,7 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const pathParts = location.pathname.split('/');
-  // (the desktop app has no Agent mode: there this page lives in Studio, /c/studio/...)
+  // (this page lives in Studio, /c/studio/library: there is no Agent mode, on the website either; owner, 2026-12-03)
   const agentIndex = pathParts.indexOf('agent') !== -1 ? pathParts.indexOf('agent') : pathParts.indexOf('studio');
   const baseAgentPath = agentIndex !== -1 ? pathParts.slice(0, agentIndex + 1).join('/') : location.pathname;
   // /library/trash: the Trash (the top bar's breadcrumb shows "Library / Trash")
@@ -986,7 +1014,21 @@ export function LibraryPage() {
             }}
           />
           <div className="flex min-h-0 flex-1">
-          <div className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center">
+          <div
+            className="relative flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden"
+            onWheel={(e) => zoomTo(viewZoom + (e.deltaY > 0 ? -0.15 : 0.15))}
+          >
+            {/* (the zoom and the place it was dragged to are on this frame; the picture's own fade is inside it) */}
+            <div
+              className="flex h-full w-full items-center justify-center"
+              style={{
+                transform: `translate(${viewPan.x}px, ${viewPan.y}px) scale(${viewZoom})`,
+                transition: viewDragging ? 'none' : 'transform 0.12s ease-out',
+                cursor: viewZoom > 1 ? (viewDragging ? 'grabbing' : 'grab') : 'zoom-in',
+              }}
+              onPointerDown={startViewDrag}
+              onDoubleClick={() => zoomTo(viewZoom > 1 ? 1 : 2)}
+            >
             <AnimatePresence mode="wait" initial={false}>
               <motion.img
                 key={openFile._id}
@@ -1000,13 +1042,19 @@ export function LibraryPage() {
                 draggable={false}
               />
             </AnimatePresence>
+            </div>
             {openIdx > 0 && (
-              <button type="button" aria-label="Previous" onClick={() => goRel(-1)} className="absolute left-10 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronLeft className="h-6 w-6" /></button>
+              <button type="button" aria-label="Previous" onClick={() => goRel(-1)} className="absolute left-10 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronLeft className="h-6 w-6" /></button>
             )}
             {openIdx >= 0 && openIdx < viewerImages.length - 1 && (
-              <button type="button" aria-label="Next" onClick={() => goRel(1)} className="absolute right-10 top-1/2 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronRight className="h-6 w-6" /></button>
+              <button type="button" aria-label="Next" onClick={() => goRel(1)} className="absolute right-10 top-1/2 z-10 flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-border bg-popover/90 text-popover-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent cursor-pointer"><ChevronRight className="h-6 w-6" /></button>
             )}
-            <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-md backdrop-blur-md [&_button]:hover:bg-accent">
+            <div className="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-border bg-popover/90 p-1 text-popover-foreground shadow-md backdrop-blur-md [&_button]:hover:bg-accent">
+              {/* Zoom: smaller, the size now (a click puts it back to 100%), bigger */}
+              <button type="button" onClick={() => zoomTo(viewZoom - 0.25)} disabled={viewZoom <= 0.5} title="Zoom out" aria-label="Zoom out" className="flex h-9 w-9 items-center justify-center rounded-lg disabled:opacity-40 cursor-pointer"><ZoomOut className="h-4 w-4" /></button>
+              <button type="button" onClick={() => zoomTo(1)} title="Back to 100%" aria-label="Zoom: back to 100%" className="flex h-9 min-w-[3.25rem] items-center justify-center rounded-lg px-1 text-sm font-medium tabular-nums cursor-pointer">{Math.round(viewZoom * 100)}%</button>
+              <button type="button" onClick={() => zoomTo(viewZoom + 0.25)} disabled={viewZoom >= 5} title="Zoom in" aria-label="Zoom in" className="flex h-9 w-9 items-center justify-center rounded-lg disabled:opacity-40 cursor-pointer"><ZoomIn className="h-4 w-4" /></button>
+              <span aria-hidden className="mx-1 h-5 w-px bg-border" />
               <button type="button" onClick={() => handleAskAI(openFile.cdn_url, openFile.original_name)} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-white/10 cursor-pointer"><MessageSquare className="h-4 w-4" />Ask Agent</button>
               <button type="button" onClick={() => downloadLibraryFile(openFile, endpointPrefix)} className="flex h-9 items-center gap-2 rounded-lg px-3 text-sm font-medium hover:bg-white/10 cursor-pointer"><Download className="h-4 w-4" />Download</button>
             </div>

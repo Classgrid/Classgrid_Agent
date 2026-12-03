@@ -71,7 +71,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import JSON5 from 'json5';
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 
-import { ArrowUp, BarChart3, Bot, Check, ClipboardList, Copy, CreditCard, ChevronRight, ArrowDown, File, FileImage, FileText, FileSpreadsheet, FileIcon, Globe2, HelpCircle, LayoutDashboard, MessageCircleMore, Paperclip, School, Search, Sparkles, Square, Mic, ThumbsDown, ThumbsUp, Trash2, Volume2, Loader2, UserRound, X, Plus, Pencil, Share, MoreHorizontal, Pin, Info, Lightbulb, MessageSquareWarning, AlertTriangle, OctagonAlert, Server, Mail, Calendar, HardDrive, Users, Video, Music, CornerDownRight, Layers, ListTodo, type LucideIcon } from "lucide-react";
+import { ArrowUp, Monitor, BarChart3, Bot, Check, ClipboardList, Copy, CreditCard, ChevronRight, ArrowDown, File, FileImage, FileText, FileSpreadsheet, FileIcon, Globe2, HelpCircle, LayoutDashboard, MessageCircleMore, Paperclip, School, Search, Sparkles, Square, Mic, ThumbsDown, ThumbsUp, Trash2, Volume2, Loader2, UserRound, X, Plus, Pencil, Share, MoreHorizontal, Pin, Info, Lightbulb, MessageSquareWarning, AlertTriangle, OctagonAlert, Server, Mail, Calendar, HardDrive, Users, Video, Music, CornerDownRight, Layers, ListTodo, type LucideIcon } from "lucide-react";
 
 const CustomSlidersIcon = ({ className }: { className?: string }) => (
   <svg
@@ -125,7 +125,12 @@ import {
 
 import { cn } from "../utils";
 
-// The desktop app has no Agent mode: Studio there gets Agent's Incognito button
+// There is no Agent mode: it is merged into Studio, in the desktop app (2026-11-06) and on the website (owner,
+// 2026-12-03), so Studio has what was only Agent's: Incognito (its button on a new chat, no project while it is on)
+// and, for a chat with no project, sharing. Each is made of Studio's own parts and colours, not copied with Agent
+// mode's look (owner, 2026-12-03). Not Classgrid Code's Agent panel, which stays as it is
+const NO_AGENT_MODE = import.meta.env.VITE_EDITOR !== "1";
+// What only the desktop app's Studio has (the user's own terminal on this computer, its new-chat glow)
 const DESKTOP_STUDIO = import.meta.env.VITE_DESKTOP === "1" && import.meta.env.VITE_EDITOR !== "1";
 import { CodeBlockShiki } from "./CodeBlockShiki";
 
@@ -159,7 +164,10 @@ import { WidgetBlock } from "./WidgetBlock";
 
 import { ScrollSpyTOC, MobileTOCButton, QuestionDots, messageTime } from "./TOC";
 
-import { StudioChatMenu, OpenInProjectButton, StudioOverviewButton } from "./StudioChatMenu";
+// (Classgrid's own Files icon, for the strip under Studio's message box; Plugins keeps the AI Hub's icon)
+import { FilesIcon } from "./ComposerIcons";
+import { isPictureFile, viewImage } from "./ChatImageViewer";
+import { StudioChatMenu, OpenInProjectButton, StudioOverviewButton, StudioShareButtons, ShareGridIcon } from "./StudioChatMenu";
 
 import { EditorChatHeader, editorIconButton } from "./EditorChatHeader";
 
@@ -1747,18 +1755,6 @@ function UserMessageText({ text }: { text: string }) {
   );
 }
 
-// Header icon before Share: two circles, each with a line
-function ShareGridIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={className} aria-hidden="true">
-      <circle cx="6" cy="7" r="3" />
-      <path d="M12 7h8" />
-      <circle cx="6" cy="17" r="3" />
-      <path d="M12 17h8" />
-    </svg>
-  );
-}
-
 // The plan card ("variant": "plan") in an answer: its plan file (the card's own "planFile", newer answers) and title
 function planCardOf(content: string): { planFile: string | null; planTitle?: string } | null {
   const match = String(content || "").match(/```approval\s*\n([\s\S]*?)```/);
@@ -3016,9 +3012,10 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     if (savedId) setSessionId(savedId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  // Desktop app, Studio: while Incognito is on, Studio's floating sidebar button is hidden (global.css), as in Agent mode
+  // Studio (desktop app and website): while Incognito is on, Studio's floating sidebar button and its "project / chat"
+  // bar, which sit above the Incognito frame, are hidden (global.css), as Agent mode's sidebar button was
   useEffect(() => {
-    if (!DESKTOP_STUDIO || pageContext?.path !== "/c/studio") return;
+    if (!NO_AGENT_MODE || pageContext?.path !== "/c/studio") return;
     document.body.classList.toggle("cg-incognito-on", isIncognito);
     return () => document.body.classList.remove("cg-incognito-on");
   }, [isIncognito, pageContext?.path]);
@@ -3110,10 +3107,25 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       .map((a) => ({ url: a.url, name: a.name, mimeType: a.mimeType, at: m.createdAt })));
     publishChatUploads(sessionId || null, files);
   }, [isStudio, messages, localImagesFound, sessionId]);
-  // Desktop app: Studio's Incognito looks exactly like Agent mode's (its greeting, header row and question list)
-  const studioLook = isStudio && !(DESKTOP_STUDIO && isIncognito);
-  // Studio's Incognito in the desktop app (the Agent look, but with Studio's question marks)
-  const studioIncognito = isStudio && DESKTOP_STUDIO && isIncognito;
+  // Studio's look, in Incognito too: Studio's Incognito (desktop app and website) is made of Studio's own colours,
+  // card and greeting (owner, 2026-12-03: what comes from Agent mode takes Studio's look). Until then it looked
+  // exactly like Agent mode's, with that mode's own colours
+  const studioLook = isStudio;
+  // Studio's Incognito: its frame over the whole window (Studio's grey, the chat a card on it, as Studio itself is)
+  const studioIncognito = isStudio && NO_AGENT_MODE && isIncognito;
+  // Studio: the open project. Opening a chat in Studio opens its project too (or none), and a chat sent with a project
+  // open belongs to it, so this is also the open chat's project. With none, the chat is a conversation: it has Agent
+  // mode's sharing (Share Grid and Share) at the top right until it is given a project (owner, 2026-12-03)
+  const [studioProjectOpen, setStudioProjectOpen] = useState<string | null>(() => {
+    try { return sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open"); } catch { return null; }
+  });
+  useEffect(() => {
+    if (!isStudio) return;
+    const onProject = (e: Event) => setStudioProjectOpen((e as CustomEvent<{ projectId: string | null }>).detail?.projectId ?? null);
+    window.addEventListener("studio:project-changed", onProject);
+    return () => window.removeEventListener("studio:project-changed", onProject);
+  }, [isStudio]);
+  const studioConversation = isStudio && NO_AGENT_MODE && !studioProjectOpen;
   const codeNotes = useCodeNotes();
   useEffect(() => { if (isStudio) setCodeNotesChat(sessionId); }, [isStudio, sessionId]);
   // Studio and Project Mode: the agent's permission mode (the shield) and the action it is waiting to be allowed
@@ -3209,7 +3221,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const [editingMode, setEditingMode] = useState<'input' | number | null>(null);
   const [previewFile, setPreviewFile] = useState<FilePreviewSource | null>(null);
   // In Studio a file opens in the right pane, in our own viewer (owner, 2026-11-30); elsewhere in the full-screen viewer
-  const showFile = (f: FilePreviewSource) => { if (!openFileInStudio(f)) setPreviewFile(withServerCopy(f)); };
+  const showFile = (f: FilePreviewSource) => {
+    if (openFileInStudio(f)) return;
+    // (outside Studio, a picture still opens in the image viewer when one is on screen: the editor's panel)
+    if (isPictureFile(f.name, f.mimeType || (typeof f.src === "string" ? undefined : (f.src as File).type))
+      && viewImage({ src: typeof f.src === "string" ? f.src : URL.createObjectURL(f.src as Blob), name: f.name })) return;
+    setPreviewFile(withServerCopy(f));
+  };
   // A file card in an answer asks for our viewer (outside Studio it opens here, full screen)
   useEffect(() => {
     const onPreview = (e: Event) => { const f = (e as CustomEvent<FilePreviewSource>).detail; if (f?.src) setPreviewFile(f); };
@@ -3700,7 +3718,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           savedDetails = sData;
           // Website: a folder project's chat (This PC) opens as a plain chat; that project is never opened here
           const chatProject: string | null = chatProjectOf(sData);
-          // A project's chat opened from Agent mode (Library, an old link...): open it on Studio's Project page
+          // A project's chat opened at an Agent address (only a page that still has /agent in its address; every Agent
+          // address opens Studio since 2026-12-03, app/router.tsx): open it on Studio's Project page
           // (/c/studio/project, Project is part of Studio since 2026-11-16), in its project
           const parts = window.location.pathname.split("/");
           const agentAt = parts.indexOf("agent");
@@ -4107,7 +4126,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       if (gridOpenChatRef.current !== forChat) return; // the user opened another chat meanwhile
       if (res.status === 403 || res.status === 404) {
         toast.error("You're no longer in this shared chat.");
-        window.location.assign(window.location.pathname.startsWith("/superadmin") ? "/superadmin/agent" : "/agent");
+        window.location.assign(window.location.pathname.startsWith("/superadmin") ? "/superadmin/studio" : "/c/studio");
         return;
       }
       if (!res.ok) return;
@@ -5235,8 +5254,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           if (variant === "full-page") {
             const pathParts = window.location.pathname.split('/');
             const agentIndex = pathParts.indexOf('agent') !== -1 ? pathParts.indexOf('agent') : pathParts.indexOf('studio');
-            // If we are in superadmin context but 'agent' is not in path, default to /superadmin/agent
-            const fallbackPath = window.location.pathname.includes('/superadmin') ? '/superadmin/agent' : '/agent';
+            // If we are in superadmin context but 'studio' is not in path, default to /superadmin/studio (Studio is the
+            // one mode: Agent mode is merged into it; owner, 2026-12-03)
+            const fallbackPath = window.location.pathname.includes('/superadmin') ? '/superadmin/studio' : '/c/studio';
             const baseAgentPath = agentIndex !== -1 ? pathParts.slice(0, agentIndex + 1).join('/') : fallbackPath;
             
             window.history.pushState({}, "", `${baseAgentPath}?session=${data.sessionId}`);
@@ -5447,7 +5467,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           projectId: (() => {
             try {
               const parts = window.location.pathname.split("/");
-              if (DESKTOP_STUDIO && isIncognito && parts.includes("studio")) return undefined; // like Agent mode's Incognito: no project
+              if (NO_AGENT_MODE && isIncognito && parts.includes("studio")) return undefined; // Studio's Incognito (desktop app and website), like Agent mode's: no project
               if (parts.includes("project")) return (sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open")) || undefined;
               if (parts.includes("studio")) return (sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open")) || undefined; // Studio Mode: the same open project as Project Mode
               return undefined;
@@ -6147,6 +6167,30 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // ─── Panel content (shared between desktop sidebar and mobile bottom-sheet) ───
   const pendingQueueUI = null;
 
+  // The sharing buttons of a full-page chat outside Studio: Share Grid (the side sheet with the people in this chat)
+  // and Share (a public link, copied). One definition for both headers that show them. Studio has its own, made like
+  // its other buttons (StudioShareButtons), with the same Share handler
+  const chatShareButtons = (
+    <>
+      <button
+        type="button"
+        aria-label="Share Grid"
+        onClick={() => { setShowFilesPanel(false); setShowGridPanel((o) => !o); }}
+        className="flex items-center justify-center h-8 w-8 rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+      >
+        <ShareGridIcon className="h-4 w-4" />
+      </button>
+      {/* Direct Share Button */}
+      <button
+        onClick={handleDirectShare}
+        className="flex items-center gap-1.5 h-8 px-2.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[13px] font-medium transition-colors cursor-pointer"
+      >
+        <Share className="h-4 w-4" />
+        Share
+      </button>
+    </>
+  );
+
   // (Classgrid Code: its own top line, with the project / chat name, the chats sidebar, search and new chat)
   const panelHeader = import.meta.env.VITE_EDITOR === "1" && variant === "overlay" ? (
     <EditorChatHeader
@@ -6199,22 +6243,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         {/* NEW TOP RIGHT HEADER ACTIONS */}
         {variant === "full-page" && messages.length > 0 && sessionId && !isIncognito && (
           <div className="flex items-center gap-1 mr-2 text-muted-foreground">
-            <button
-              type="button"
-              aria-label="Share Grid"
-              onClick={() => { setShowFilesPanel(false); setShowGridPanel((o) => !o); }}
-              className="flex items-center justify-center h-8 w-8 rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <ShareGridIcon className="h-4 w-4" />
-            </button>
-            {/* Direct Share Button */}
-            <button
-              onClick={handleDirectShare}
-              className="flex items-center gap-1.5 h-8 px-2.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[13px] font-medium transition-colors cursor-pointer"
-            >
-              <Share className="h-4 w-4" />
-              Share
-            </button>
+            {chatShareButtons}
 
             {/* Three Dot Menu */}
             {sessionId ? (
@@ -7025,6 +7054,23 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     </div>
   );
 
+  // Studio's message box, in the desktop app and on the website (owner, 2026-12-03: the shape of his prototype): a
+  // 28px round box, the text on top, one row of round 36px buttons under it ("+" on the left; the shield, the model,
+  // the mic and send on the right) and, on a new chat, a strip tucked under the box. Not Classgrid Code's panel and
+  // not the other chats' boxes: they keep theirs. Its colours: global.css (.cg-composer)
+  const studioBox = studioLook || !NO_AGENT_MODE; // (Studio, and Classgrid Code's Agent panel since 2026-12-03)
+  const composerBtn = "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--cgc-btn)] transition-colors cursor-pointer hover:bg-[var(--cgc-btn-hover)] hover:text-[var(--cgc-btn-on)]";
+  // (a flat box in both themes: its colour and one fine edge. No soft ring around it, no shadow and no stronger
+  // outline while typing: the owner had them taken out of light and dark alike, 2026-12-03)
+  const composerBoxLook = "cg-composer-box group relative z-10 w-full rounded-[28px] border border-black/[0.1] dark:border-white/[0.12] !bg-white dark:!bg-[#0f0f0f] transition-colors duration-300";
+  const composerSendBtn = "h-9 w-9 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all";
+  // (the text: 16px on 26px lines, two lines tall on a new chat and one in an open chat, growing to 200px)
+  const composerInputLook = (lines: 1 | 2) => cn(
+    "cg-composer-input block w-full resize-none bg-transparent text-base leading-[26px] focus:outline-none overflow-y-auto chat-scrollbar transition-all duration-300",
+    (isRecording || isTranscribing) ? "cg-composer-recording text-transparent empty:before:text-transparent" : "text-foreground",
+    isExpandedBox ? "min-h-[calc(60vh-4rem)] max-h-[calc(60vh-4rem)]" : lines === 2 ? "min-h-[52px] max-h-[200px]" : "min-h-[24px] max-h-[200px]"
+  );
+
   const panelInput = readOnly ? null : (
     <div className={cn(
       variant === "full-page" ? "px-1 sm:px-4 py-4 sm:pt-0 relative" : "px-4 py-4 relative",
@@ -7159,7 +7205,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               )}
               {/* Read aloud's player (pause, back and forward, speed, close), just above the chat box while an answer is read */}
               <ReadingBar className={cn(variant === "overlay" ? "w-full" : "sm:w-[80%]", "w-full mx-auto mb-2")} />
-              <form onSubmit={handleSubmit} className={cn("@container space-y-2", endedView && "hidden")}>
+              <form onSubmit={handleSubmit} className={cn("@container space-y-2", studioBox && "cg-composer", endedView && "hidden")}>
                 {/* Mastero: the AI asks for the project's name, photo or Finish; its card sits just above the chat box.
                     Locked while the AI is still answering (its words still being typed out too, so nothing mixes) */}
                 {masteroAsk && (
@@ -7174,11 +7220,12 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   </div>
                 )}
                 <div className={cn(
-                  variant === "overlay" ? "w-full" : "sm:w-[80%]",
+                  studioBox ? "max-w-[768px]" : variant === "overlay" ? "w-full" : "sm:w-[80%]",
                   // (a strong box like Antigravity and Grok: rounder, a clear edge with a faint outer ring and a soft shadow, and the
                   // same strong outline as before while typing; owner, 2026-12-01)
-                  "group relative w-full mx-auto shadow-[0_6px_24px_-8px_rgba(0,0,0,0.18)] dark:shadow-[0_8px_28px_-8px_rgba(0,0,0,0.7)] rounded-[24px] border border-black/[0.16] dark:border-white/[0.2] ring-[5px] ring-black/[0.03] dark:ring-white/[0.035] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
-                  isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]"
+                  studioBox ? cn(composerBoxLook, "mx-auto") : "group relative w-full mx-auto shadow-[0_6px_24px_-8px_rgba(0,0,0,0.18)] dark:shadow-[0_8px_28px_-8px_rgba(0,0,0,0.7)] rounded-[24px] border border-black/[0.16] dark:border-white/[0.2] ring-[5px] ring-black/[0.03] dark:ring-white/[0.035] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
+                  isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]",
+                  isIncognito && studioBox && "cg-composer-incognito"
                 )}>
                   {/* Hidden file input */}
                   <input
@@ -7556,7 +7603,14 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       }
                     }}
                     placeholder={attachedFiles.length > 0 ? "Add a message or send files..." : "Ask a question..."}
-                    className={cn(
+                    className={studioBox ? cn(
+                      // (Studio's box: 16px text on 26px lines, 18px in from the sides and 15px from the top, one line
+                      // tall and growing to 200px; the buttons have their own row under it)
+                      "cg-composer-input block w-full resize-none bg-transparent px-[18px] text-base leading-[26px] focus:outline-none overflow-y-auto chat-scrollbar transition-all duration-300",
+                      (isRecording || isTranscribing) ? "cg-composer-recording text-transparent placeholder:text-transparent empty:before:text-transparent" : "text-foreground",
+                      isExpandedBox ? "min-h-[calc(60vh-4rem)] max-h-[calc(60vh-4rem)]" : "min-h-[26px] max-h-[200px]",
+                      attachedFiles.length > 0 ? "pt-3" : "pt-[15px]"
+                    ) : cn(
                       // mb-12 (not pb-12): the scrolling text area ends above the buttons, so long text never slides under them
                       "w-full resize-none bg-transparent mb-12 pb-1 pl-4 pr-4 text-[16px] sm:text-sm focus:outline-none overflow-y-auto chat-scrollbar leading-relaxed transition-all duration-300",
                       // The narrow side panel has the buttons below the text, so it keeps normal side spacing
@@ -7568,7 +7622,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   />
 
                   {isRecording && (
-                    <div className="absolute left-14 right-4 top-4 flex items-center pointer-events-none z-10">
+                    <div className={cn("absolute flex items-center pointer-events-none z-10", studioBox ? "inset-x-[18px] top-[15px] h-[26px]" : "left-14 right-4 top-4")}>
                       <div className="w-2 h-2 bg-foreground rounded-full animate-pulse mr-3 shrink-0" />
                       <span className="text-sm font-mono mr-3 text-foreground shrink-0">
                         {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
@@ -7577,45 +7631,53 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                     </div>
                   )}
 
+                  {/* The buttons. Studio's box: one row under the text ("+" on the left; the shield, the model, the
+                      mic and send on the right), each a round 36px button. The other boxes: laid over the box's foot */}
+                  <div className={studioBox ? "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-2 pt-1.5" : "contents"}>
                   {/* Bottom Left action bar: paperclip and AI Hub */}
-                  <div className="absolute bottom-3 left-4 flex items-center gap-1">
-                    {!isGenerating && (
+                  <div className={studioBox ? "flex items-center gap-1" : "absolute bottom-3 left-4 flex items-center gap-1"}>
+                    {(!isGenerating || studioBox) && (
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
                         disabled={attachedFiles.length >= maxFiles}
-                        className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"
-                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Attach file (max 35MB)"}
+                        className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
+                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Add photos and files (max 35MB)"}
                       >
-                        <Paperclip className={cn("h-4 w-4 -rotate-45", isAnyFileUploading && "opacity-50")} />
+                        {studioBox ? <Plus className={cn("h-5 w-5", isAnyFileUploading && "opacity-50")} strokeWidth={1.75} /> : <Paperclip className={cn("h-4 w-4 -rotate-45", isAnyFileUploading && "opacity-50")} />}
                       </button>
                     )}
-                    {/* (Classgrid Code: the AI Hub is in its Settings tab, the gear in the title bar) */}
+                    {/* (Studio's box: the shield sits beside "+", as on a new chat) */}
+                    {studioBox && showsPermissionMode && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} studio />}
+                    {/* (Classgrid Code: the AI Hub is in its Settings tab, the gear in the title bar. Studio's box in an
+                        open chat: the AI Hub's button sits beside "+", since the strip with "Plugins" shows only on
+                        a new chat; owner, 2026-12-03) */}
                     {import.meta.env.VITE_EDITOR !== "1" && (
                       <button
                         type="button"
                         onClick={() => setIsAiHubOpen(true)}
-                        className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-all cursor-pointer"
+                        className={studioBox ? composerBtn : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-all cursor-pointer"}
                         title="AI Hub"
+                        aria-label="AI Hub"
                       >
-                        <CustomSlidersIcon className="h-4 w-4" />
+                        <CustomSlidersIcon className={studioBox ? "h-[18px] w-[18px]" : "h-4 w-4"} />
                       </button>
                     )}
                   </div>
 
                   {/* Bottom Right action bar: send OR stop */}
-                  <div className="absolute bottom-3 right-3 flex items-center gap-0.5">
+                  <div className={studioBox ? "ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1" : "absolute bottom-3 right-3 flex items-center gap-0.5"}>
                     <AgentMapButton sessionId={sessionId} busy={isGenerating} renderAnswer={helperAnswer} />
-                    {showsPermissionMode && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} />}
-                    <ModelPicker value={selectedModel} onChange={setSelectedModel} disabled={isGenerating} />
+                    {showsPermissionMode && !studioBox && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} />}
+                    <ModelPicker value={selectedModel} onChange={setSelectedModel} disabled={isGenerating} studio={studioBox} />
                     <button
                       type="button"
                       onClick={isRecording ? stopRecording : startRecording}
                       disabled={isTranscribing}
-                      className={`h-8 w-8 shrink-0 rounded-full flex items-center justify-center transition-all ${isTranscribing ? "opacity-50 cursor-not-allowed text-foreground bg-muted" : "cursor-pointer " + (isRecording ? "text-foreground bg-muted hover:bg-muted/80" : "text-muted-foreground hover:text-foreground hover:bg-muted/80")}`}
+                      className={`${studioBox ? "h-9 w-9" : "h-8 w-8"} shrink-0 rounded-full flex items-center justify-center transition-all ${isTranscribing ? "opacity-50 cursor-not-allowed text-foreground bg-muted" : "cursor-pointer " + (isRecording ? "text-foreground bg-muted hover:bg-muted/80" : studioBox ? "text-[var(--cgc-btn)] hover:text-[var(--cgc-btn-on)] hover:bg-[var(--cgc-btn-hover)]" : "text-muted-foreground hover:text-foreground hover:bg-muted/80")}`}
                       title={isTranscribing ? "Transcribing..." : isRecording ? "Stop dictation" : "Dictate"}
                     >
-                      {isTranscribing ? <Spinner className="h-4 w-4" /> : isRecording ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-4 w-4" />}
+                      {isTranscribing ? <Spinner className="h-4 w-4" /> : isRecording ? <Square className="h-4 w-4 fill-current" /> : <Mic className={studioBox ? "h-[18px] w-[18px]" : "h-4 w-4"} strokeWidth={studioBox ? 1.75 : 2} />}
                     </button>
                     {isGenerating ? (
                       // (the same size as the send button: when it turns back into it nothing moves, so a quick second
@@ -7626,7 +7688,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         size="icon"
                         onPointerDown={(e) => { e.preventDefault(); handleStop(); }}
                         onClick={(e) => e.preventDefault()}
-                        className="h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 shadow-sm transition-transform active:scale-95 cursor-pointer"
+                        className={studioBox ? "cg-composer-send h-9 w-9 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 transition-transform active:scale-95 cursor-pointer" : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 shadow-sm transition-transform active:scale-95 cursor-pointer"}
                         title="Stop generating"
                         aria-label="Stop generating"
                       >
@@ -7638,12 +7700,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         variant="ghost"
                         size="icon"
                         disabled={!canSubmit}
-                        className="h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"
+                        className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"}
                       >
-                        <ArrowUp className="h-4 w-4" />
+                        <ArrowUp className={studioBox ? "h-5 w-5" : "h-4 w-4"} strokeWidth={2} />
                         <span className="sr-only">Send question</span>
                       </Button>
                     )}
+                  </div>
                   </div>
                 </div>
               </form>
@@ -7673,27 +7736,36 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       {variant === "full-page" ? (
         // Incognito: a dark frame with the "Incognito" bar on top and the chat in a rounded panel (like claude.ai)
         // It covers the whole screen, sidebar included (z-45: above the sidebar, below menus and dialogs at z-50)
-        <div className={isIncognito ? "cg-incognito fixed inset-0 z-[45] w-full h-[100dvh] bg-[#ffffff] dark:bg-[#0f0f0f] flex flex-col overflow-hidden" : "contents"}>
+        // (Studio: the frame is Studio's grey, bg-sidebar, and the chat inside is Studio's own card, the same edge and
+        // gap as StudioModePage's; it has no cg-incognito class, so Studio's colours reach everything in it)
+        <div className={studioIncognito ? "cg-incognito-studio fixed inset-0 z-[45] w-full h-[100dvh] bg-sidebar flex flex-col overflow-hidden" : isIncognito ? "cg-incognito fixed inset-0 z-[45] w-full h-[100dvh] bg-[#ffffff] dark:bg-[#0f0f0f] flex flex-col overflow-hidden" : "contents"}>
         <IncognitoTransition
           run={incognitoRun}
           onCovered={() => (incognitoRun?.kind === "enter" ? enterIncognitoNow() : leaveIncognitoNow())}
           onDone={() => setIncognitoRun(null)}
+          studio={isStudio && NO_AGENT_MODE}
         />
-        {isIncognito && <IncognitoBar onClose={exitIncognito} />}
-        <div className={isIncognito
+        {isIncognito && <IncognitoBar onClose={exitIncognito} studio={studioIncognito} />}
+        <div className={studioIncognito
+          ? "relative flex-1 min-h-0 mx-2 mb-2 rounded-xl border border-black/[0.07] dark:border-white/[0.06] bg-background flex flex-row overflow-hidden"
+          : isIncognito
           ? "relative flex-1 min-h-0 mx-1.5 mb-1.5 sm:mx-2 sm:mb-2 rounded-2xl border border-slate-200 dark:border-[#262626] !bg-[#fafafa] dark:!bg-[#000000] flex flex-row overflow-hidden"
           : "w-full h-[100dvh] !bg-[#fafafa] dark:!bg-[#000000] flex flex-row overflow-hidden"}>
           <div className="flex-1 min-w-0 min-h-0 relative flex flex-col h-full overflow-hidden">
             {/* Sidebar toggle and Top Right Header Actions */}
-            {/* Desktop app (it has no Agent mode): Studio gets Agent's Incognito button on a new chat, next to the
-                pane button at the top right */}
-            {DESKTOP_STUDIO && pageContext?.path === "/c/studio" && emptyState && !isIncognito && !isLoadingChat && !isToolPage(sessionId) && (
+            {/* Studio (desktop app and website: there is no Agent mode) has Agent's Incognito button on a new chat,
+                next to the pane button at the top right */}
+            {NO_AGENT_MODE && pageContext?.path === "/c/studio" && emptyState && !isIncognito && !isLoadingChat && !isToolPage(sessionId) && (
               <div className={cn("absolute top-3 z-20 flex items-center", studioMenu ? "right-12" : "right-3")}>
                 <IncognitoButton onClick={startIncognito} />
               </div>
             )}
             {studioMenu && messages.length > 0 && sessionId && !isIncognito && !isToolPage(sessionId) && (
               <div className="absolute top-3 right-12 z-20 flex items-center gap-1 animate-in fade-in-0 duration-200">
+                {/* A conversation (no project) has Agent mode's sharing, Share Grid and Share, before its menu (the menu
+                    has Pin), as Studio's own buttons; Share Grid is a tab of Studio's right pane. Once the chat has a
+                    project it is a project chat, as before (owner, 2026-12-03) */}
+                {studioConversation && <StudioShareButtons sessionId={sessionId} onShare={handleDirectShare} />}
                 <StudioChatMenu
                   sessionId={sessionId}
                   isPinned={isPinned}
@@ -7772,22 +7844,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 <div className="flex items-center gap-1 text-muted-foreground">
                   {/* Questions list (the side list is hidden on smaller screens and phones) */}
                   <MobileTOCButton tocItems={tocItems} activeSection={activeSection} />
-                  <button
-                    type="button"
-                    aria-label="Share Grid"
-                    onClick={() => { setShowFilesPanel(false); setShowGridPanel((o) => !o); }}
-                    className="flex items-center justify-center h-8 w-8 rounded-md hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
-                  >
-                    <ShareGridIcon className="h-4 w-4" />
-                  </button>
-                  {/* Direct Share Button */}
-                  <button
-                    onClick={handleDirectShare}
-                    className="flex items-center gap-1.5 h-8 px-2.5 rounded-md hover:bg-black/5 dark:hover:bg-white/10 text-[13px] font-medium transition-colors cursor-pointer"
-                  >
-                    <Share className="h-4 w-4" />
-                    Share
-                  </button>
+                  {chatShareButtons}
 
                   {/* Three Dot Menu */}
                   {sessionId ? (
@@ -7859,7 +7916,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               /* â”€â”€ PostHog-style: everything in one centered block â”€â”€ */
               <div className="flex-1 min-h-0 flex flex-col items-center justify-center px-4 md:px-8 pb-3 sm:pb-0">
                 {/* Desktop app, Studio's new chat: a soft purple glow from the top */}
-                {DESKTOP_STUDIO && studioLook && !isToolPage(sessionId) && (
+                {DESKTOP_STUDIO && studioLook && !isIncognito && !isToolPage(sessionId) && (
                   // Light from the top centre, dimming gradually outwards to nothing above the logo, with a fine grain that
                   // only shows inside the light, so it never shows steps (light mode: a soft lavender that shows on white)
                   <div aria-hidden className="pointer-events-none absolute inset-0">
@@ -7911,7 +7968,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         style={{ maskImage: "linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 45%, transparent 90%)", WebkitMaskImage: "linear-gradient(to bottom, black 0%, rgba(0,0,0,0.6) 45%, transparent 90%)" }}
                       />
                       <h2 style={{ fontFamily: '"Google Sans", "DM Sans", system-ui, sans-serif' }} className="font-normal text-[1.5rem] sm:text-[1.75rem] leading-tight tracking-[-0.01em] text-center text-foreground">
-                        Hi {(user?.name || "").trim().split(/\s+/)[0] || "there"}, what can we get done today?
+                        {/* (Incognito: the same greeting block, with its own line) */}
+                        {isIncognito ? "You’re incognito" : <>Hi {(user?.name || "").trim().split(/\s+/)[0] || "there"}, what can we get done today?</>}
                       </h2>
                     </div>
                   )}
@@ -7920,7 +7978,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   {!isIncognito && !isToolPage(sessionId) && <PlanPill />}
 
                   {/* Inline input form â€” not using panelInput */}
-                  <div className="w-full max-w-[640px] mt-auto sm:mt-0 @max-[18rem]:hidden">
+                  <div className={cn("w-full mt-auto sm:mt-0 @max-[18rem]:hidden", studioBox ? "cg-composer @container relative max-w-[768px]" : "max-w-[640px]")}>
                     {/* (not in Incognito: like Agent mode's, an Incognito chat belongs to no project) */}
                     {isTerminated ? (
                       <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-center text-sm font-medium text-red-500">
@@ -8018,15 +8076,16 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         {/* Studio: the project / folder row is a rounded tab that sits on top of the input box, one shape with
                             it (the box's rounded top corners show against the tab, like the code editor's chat). Not in
                             Incognito: like Agent mode's, an Incognito chat belongs to no project */}
-                        {inputHeader && !isIncognito && !endedView && (
+                        {inputHeader && !studioBox && !isIncognito && !endedView && (
                           <div className="relative z-0 -mb-[24px] mx-[5px] flex items-center rounded-t-[22px] border border-b-0 border-black/[0.16] dark:border-white/[0.2] bg-black/[0.045] dark:bg-white/[0.06] px-4 pt-2 pb-[32px] text-[13.5px]">
                             {inputHeader}
                           </div>
                         )}
                         <form onSubmit={handleSubmit} className={cn("@container space-y-2", endedView && "hidden")}>
                           <div className={cn(
-                            "group relative w-full shadow-[0_6px_24px_-8px_rgba(0,0,0,0.18)] dark:shadow-[0_8px_28px_-8px_rgba(0,0,0,0.7)] rounded-[24px] border border-black/[0.16] dark:border-white/[0.2] ring-[5px] ring-black/[0.03] dark:ring-white/[0.035] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
-                            isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]"
+                            studioBox ? composerBoxLook : "group relative w-full shadow-[0_6px_24px_-8px_rgba(0,0,0,0.18)] dark:shadow-[0_8px_28px_-8px_rgba(0,0,0,0.7)] rounded-[24px] border border-black/[0.16] dark:border-white/[0.2] ring-[5px] ring-black/[0.03] dark:ring-white/[0.035] !bg-white dark:!bg-[#0f0f0f] focus-within:border-black/80 dark:focus-within:border-white/50 focus-within:ring-1 focus-within:ring-black/80 dark:focus-within:ring-white/50 transition-all duration-300",
+                            isIncognito && "border-dashed border-slate-300 dark:border-[#3a3a3a]",
+                            isIncognito && studioBox && "cg-composer-incognito"
                           )}>
                             <input
                               ref={fileInputRef}
@@ -8267,6 +8326,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                             </AnimatePresence>
                             <SlashCommandMenu open={slashMenuOpen} items={slashItems} selectedIndex={slashMenuIndex} onHover={setSlashMenuIndex} onPick={pickSlashCommand} below />
 
+                            {/* (Studio: the text sits in its own padded part, above the row of buttons) */}
+                            <div className={studioBox ? "relative px-[18px] pt-[15px]" : "contents"}>
                             <RichChatInput
                               id="ask-ai-input"
                               name="askAiQuestion"
@@ -8339,7 +8400,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 }
                               }}
                               placeholder="Ask anything, analyse a file, or schedule a task…"
-                              className={cn(
+                              className={studioBox ? composerInputLook(2) : cn(
                                 "w-full resize-none bg-transparent mb-12 pb-1 pl-4 pr-4 pt-4 rounded-2xl text-[16px] sm:text-sm focus:outline-none overflow-y-auto chat-scrollbar leading-relaxed transition-all duration-300",
                                 showFilesPanel ? "sm:pr-32" : "sm:pr-60",
                                 "@max-[56rem]:!pl-4 @max-[56rem]:!pr-4", // a narrow chat column (Studio Mode) drops the wide side spaces
@@ -8349,7 +8410,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                             />
 
                             {isRecording && (
-                              <div className="absolute left-14 right-4 top-4 flex items-center pointer-events-none z-10">
+                              <div className={cn("absolute flex items-center pointer-events-none z-10", studioBox ? "inset-x-[18px] top-[15px] h-[26px]" : "left-14 right-4 top-4")}>
                                 <div className="w-2 h-2 bg-foreground rounded-full animate-pulse mr-3 shrink-0" />
                                 <span className="text-sm font-mono mr-3 text-foreground shrink-0">
                                   {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
@@ -8357,57 +8418,89 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 <LiveWaveform stream={micStream} level={editorLevel} />
                               </div>
                             )}
+                            </div>
 
-                            {/* Bottom left: paperclip */}
-                            <div className="absolute bottom-3 left-4 flex items-center gap-1">
+                            {/* The buttons. Studio's box: one row under the text ("+" and the AI Hub on the left; the
+                                shield, the model, the mic and send on the right), each a round 36px button. The other
+                                boxes: laid over the box's foot, as before */}
+                            <div className={studioBox ? "flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-2 pb-2 pt-1.5" : "contents"}>
+                            <div className={studioBox ? "flex items-center gap-1" : "absolute bottom-3 left-4 flex items-center gap-1"}>
                               <button
                                 type="button"
                                 onClick={() => fileInputRef.current?.click()}
                                 disabled={attachedFiles.length >= maxFiles}
-                                className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"
-                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Attach file (max 35MB)"}
+                                className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
+                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : "Add photos and files (max 35MB)"}
                               >
-                                <Paperclip className="h-4 w-4 -rotate-45" />
+                                {studioBox ? <Plus className="h-5 w-5" strokeWidth={1.75} /> : <Paperclip className="h-4 w-4 -rotate-45" />}
                               </button>
+                              {/* (Studio's box: the shield, how much the agent may do without asking, sits beside "+") */}
+                              {studioBox && showsPermissionMode && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} studio />}
                               {/* (Classgrid Code: the AI Hub is in its Settings tab, the gear in the title bar) */}
-                              {import.meta.env.VITE_EDITOR !== "1" && (
+                              {/* (Studio's box: the AI Hub is the strip's "Plugins" under the box, so the row keeps only "+") */}
+                              {import.meta.env.VITE_EDITOR !== "1" && !studioBox && (
                                 <button
                                   type="button"
                                   onClick={() => setIsAiHubOpen(true)}
-                                  className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-all cursor-pointer"
+                                  className={studioBox ? composerBtn : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-all cursor-pointer"}
                                   title="AI Hub"
                                 >
-                                  <CustomSlidersIcon className="h-4 w-4" />
+                                  <CustomSlidersIcon className={studioBox ? "h-[18px] w-[18px]" : "h-4 w-4"} />
                                 </button>
                               )}
                             </div>
 
                             {/* Bottom right: send */}
-                            <div className="absolute bottom-3 right-3 flex items-center gap-0.5">
+                            <div className={studioBox ? "ml-auto flex max-w-full flex-wrap items-center justify-end gap-x-1.5 gap-y-1" : "absolute bottom-3 right-3 flex items-center gap-0.5"}>
                               <AgentMapButton sessionId={sessionId} busy={isGenerating} renderAnswer={helperAnswer} />
-                              {showsPermissionMode && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} />}
-                              <ModelPicker value={selectedModel} onChange={setSelectedModel} />
+                              {showsPermissionMode && !studioBox && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} />}
+                              <ModelPicker value={selectedModel} onChange={setSelectedModel} studio={studioBox} />
                               <button
                                 type="button"
                                 onClick={isRecording ? stopRecording : startRecording}
                                 disabled={isTranscribing}
-                                className={`h-8 w-8 shrink-0 rounded-full flex items-center justify-center transition-all ${isTranscribing ? "opacity-50 cursor-not-allowed text-foreground bg-muted" : "cursor-pointer " + (isRecording ? "text-foreground bg-muted hover:bg-muted/80" : "text-muted-foreground hover:text-foreground hover:bg-muted/80")}`}
+                                className={`${studioBox ? "h-9 w-9" : "h-8 w-8"} shrink-0 rounded-full flex items-center justify-center transition-all ${isTranscribing ? "opacity-50 cursor-not-allowed text-foreground bg-muted" : "cursor-pointer " + (isRecording ? "text-foreground bg-muted hover:bg-muted/80" : studioBox ? "text-[var(--cgc-btn)] hover:text-[var(--cgc-btn-on)] hover:bg-[var(--cgc-btn-hover)]" : "text-muted-foreground hover:text-foreground hover:bg-muted/80")}`}
                                 title={isTranscribing ? "Transcribing..." : isRecording ? "Stop dictation" : "Dictate"}
                               >
-                                {isTranscribing ? <Spinner className="h-4 w-4" /> : isRecording ? <Square className="h-4 w-4 fill-current" /> : <Mic className="h-4 w-4" />}
+                                {isTranscribing ? <Spinner className="h-4 w-4" /> : isRecording ? <Square className="h-4 w-4 fill-current" /> : <Mic className={studioBox ? "h-[18px] w-[18px]" : "h-4 w-4"} strokeWidth={studioBox ? 1.75 : 2} />}
                               </button>
                               <Button
                                 type="submit"
                                 variant="ghost"
                                 size="icon"
                                 disabled={!canSubmit}
-                                className="h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"
+                                className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"}
                               >
-                                <ArrowUp className="h-4 w-4" />
+                                <ArrowUp className={studioBox ? "h-5 w-5" : "h-4 w-4"} strokeWidth={2} />
                                 <span className="sr-only">Send question</span>
                               </Button>
                             </div>
+                            </div>
                           </div>
+                          {/* Studio, a new chat: the strip tucked under the box (the project, Files, Plugins and, on the
+                              website, the desktop app). Not in Incognito: an Incognito chat belongs to no project */}
+                          {studioBox && !isIncognito && (
+                            <div className="cg-composer-strip relative z-0 !-mt-3 mx-[13px] flex min-h-[64px] flex-wrap items-end justify-between gap-x-4 gap-y-2 rounded-b-2xl px-4 pb-3 pt-6 text-sm">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 @max-[34rem]:gap-x-4">
+                                {inputHeader}
+                                <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("studio:open-tab", { detail: { kind: "files", sessionId } }))} className="cg-composer-strip-btn flex shrink-0 items-center gap-2 cursor-pointer">
+                                  <FilesIcon className="h-4 w-4" strokeWidth={1.75} />Files
+                                </button>
+                                {import.meta.env.VITE_EDITOR !== "1" && (
+                                  <button type="button" onClick={() => { setAiHubInitialTab("plugins"); setIsAiHubOpen(true); }} className="cg-composer-strip-btn flex shrink-0 items-center gap-2 cursor-pointer">
+                                    <CustomSlidersIcon className="h-4 w-4" />Plugins
+                                  </button>
+                                )}
+                              </div>
+                              <div className="flex shrink-0 items-center gap-4">
+                                {import.meta.env.VITE_DESKTOP !== "1" && (
+                                  <a href="https://classgrid.in/download" target="_blank" rel="noreferrer" className="cg-composer-strip-btn hidden shrink-0 items-center gap-2 sm:flex @max-[42rem]:!hidden">
+                                    <Monitor className="h-4 w-4" strokeWidth={1.75} />Open desktop app
+                                  </a>
+                                )}
+                              </div>
+                            </div>
+                          )}
                         </form>
                       </>
                     )}
@@ -8423,11 +8516,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             ) : (
               /* â”€â”€ Active conversation: messages scroll, input pinned at bottom â”€â”€ */
               <>
-                {/* (Studio: the messages and their scrollbar start below the chat's top bar, never behind it. Incognito
-                    in the desktop app has no such bar, so no room is left for one) */}
+                {/* (Studio: the messages and their scrollbar start below the chat's top bar, never behind it. Studio's
+                    Incognito has no such bar, so no room is left for one) */}
                 <div
                   ref={chatScrollRef}
-                  className={cn("flex-1 min-h-0 overflow-y-scroll overscroll-contain scroll-smooth chat-scrollbar [scrollbar-gutter:stable]", studioLook && variant === "full-page" && "mt-12")}
+                  className={cn("flex-1 min-h-0 overflow-y-scroll overscroll-contain scroll-smooth chat-scrollbar [scrollbar-gutter:stable]", studioLook && !isIncognito && variant === "full-page" && "mt-12")}
                 >
                   {panelChat}
                 </div>
@@ -8460,15 +8553,16 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 planStepStatus={planStepStatus}
               />
             )}
-            {showGridPanel && !showFilesPanel && gridSessionId && (
+            {/* (outside Studio: in Studio Share Grid is a tab of the right pane, StudioShareGridView) */}
+            {showGridPanel && !showFilesPanel && gridSessionId && pageContext?.path !== "/c/studio" && (
               <ShareGridPanel key="share-grid" sessionId={gridSessionId} myEmail={gridMyEmail} onClose={() => setShowGridPanel(false)} />
             )}
           </AnimatePresence>
           {/* Right-side TOC showing user questions */}
-          {/* (Desktop app, Studio's Incognito: Studio's question marks on the left edge, not Agent mode's list button
-              on the right; owner, 2026-11-21) */}
-          {tocItems.length > 0 && !showFilesPanel && !showGridPanel && !studioLook && !studioIncognito && <ScrollSpyTOC tocItems={tocItems} activeSection={activeSection} />}
-          {(studioLook || studioIncognito) && !isToolPage(sessionId) && <QuestionDots tocItems={tocItems} activeSection={activeSection} />}
+          {/* (Studio, in Incognito too: Studio's question marks on the left edge, not Agent mode's list on the right;
+              owner, 2026-11-21) */}
+          {tocItems.length > 0 && !showFilesPanel && !showGridPanel && !studioLook && <ScrollSpyTOC tocItems={tocItems} activeSection={activeSection} />}
+          {studioLook && !isToolPage(sessionId) && <QuestionDots tocItems={tocItems} activeSection={activeSection} />}
         </div>
         </div>
       ) : null}

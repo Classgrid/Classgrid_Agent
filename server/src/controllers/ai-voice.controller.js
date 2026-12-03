@@ -83,7 +83,8 @@ import { voiceIdFor, speakerGenderNote } from "../services/voice-choices.js";
 import { isWebsite } from "../utils/client-app.js";
 import { spokenText, voiceReplyGate, countVoiceReply, chargeSpeech } from "./ai-speak.controller.js";
 import { generateSessionTitle, touchChat, TITLE_REFRESH_EVERY, CF_PICKER_MODELS, MODEL_DISPLAY_NAMES } from "./ai-chat.controller.js";
-import { fallbackVoiceAnswer, claudeVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
+import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
+import { isGeminiModel } from "../services/gemini.service.js";
 import { CLAUDE_CHAT_MODELS } from "../services/llm-stream-anthropic.js";
 import { disabledModels, fableAccess, isFableModel } from "../services/model-access.service.js";
 import { voiceModelRefusal } from "../services/voice-model.service.js";
@@ -116,7 +117,7 @@ const STOPPED_NOTE = "_(Stopped.)_";
 const FAILED_NOTE = "_(This answer stopped because of an error. Say \"continue\" and it picks up from here.)_";
 
 // The Agent's work for a voice turn runs as the phone app's own request does (src/api/chatStream.ts in the app):
-// Agent mode by the phone's rules, in the phone's chat list
+// appMode "agent" (the value the phone app sends) by the phone's rules, in the phone's chat list
 const PHONE_BODY = { phone: true, appMode: "agent", clientApp: "web", subdomain: "chat.classgrid.in", selectedModel: "auto" };
 
 // The call's ask_classgrid, said for the phone: the same name and the same work (the full Agent, as this user),
@@ -443,9 +444,18 @@ export const voiceTurn = async (req, res) => {
     // Claude Haiku answered even with Haiku turned off)
     const capSwitches = CLAUDE_CHAT_MODELS.has(answerModel) ? null
         : await import("../services/cap-fallback.service.js").then((m) => m.claudeSwitches()).catch(() => ({ claudeOff: false, disabled: offModels || [] }));
-    if (!CLAUDE_CHAT_MODELS.has(answerModel)) {
-        const stand = await import("../services/cap-fallback.service.js").then((m) => m.claudeWhenCapped("simple", capSwitches)).catch(() => null);
-        if (stand) { answerModel = stand; claudeByCap = true; }
+    // Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+    // Cloudflare"): on a used-up day a Gemini model answers the turn in place of the Cloudflare model, and Claude Haiku
+    // only when Gemini can't be used (claudeWhenCapped answers null while Gemini can). A turn whose picked model is
+    // a Gemini model is not moved.
+    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel)) {
+        const capFallback = await import("../services/cap-fallback.service.js");
+        const gemini = await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
+        if (gemini) answerModel = gemini;
+        else {
+            const stand = await capFallback.claudeWhenCapped("simple", capSwitches).catch(() => null);
+            if (stand) { answerModel = stand; claudeByCap = true; }
+        }
     }
     let modelFailed = false; // the model could not answer (the turn ends with model_failed)
     const askModel = async ({ messages: conversation, noTools, onSentence, onText }) => {
@@ -454,11 +464,26 @@ export const voiceTurn = async (req, res) => {
             try {
                 return CLAUDE_CHAT_MODELS.has(answerModel)
                     ? await claudeVoiceAnswer({ ...ask, model: answerModel })
-                    : await fallbackVoiceAnswer({ ...ask, model: answerModel });
+                    : isGeminiModel(answerModel)
+                        ? await geminiVoiceAnswer({ ...ask, model: answerModel })
+                        : await fallbackVoiceAnswer({ ...ask, model: answerModel });
             } catch (e) {
                 // Cloudflare's cap had no room for this request (or was reached in the middle of the turn), or the
                 // Cloudflare model failed (an error, a timeout): Claude Haiku answers it and the rest of the turn
                 // (owner, 2026-11-28: "whenever Cloudflare fails send it to Haiku"; before, only the cap moved it)
+                // Since 2026-12-03 a Gemini model is asked first, for this request and the rest of the turn; when it
+                // can't be used or fails too (now, or in a later request of the turn), Claude Haiku answers as before.
+                if (!abort.signal.aborted && !CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel)) {
+                    const gemini = await import("../services/cap-fallback.service.js").then((m) => m.geminiFor("simple", capSwitches || {})).catch(() => null);
+                    if (gemini) {
+                        answerModel = gemini;
+                        try {
+                            return await geminiVoiceAnswer({ ...ask, model: answerModel });
+                        } catch (geminiErr) {
+                            console.warn(`[voice turn] ${gemini} could not answer (${String(geminiErr?.message || geminiErr).slice(0, 160)}); Claude Haiku is asked`);
+                        }
+                    }
+                }
                 const stand = !abort.signal.aborted && !CLAUDE_CHAT_MODELS.has(answerModel)
                     ? await import("../services/cap-fallback.service.js").then((m) => m.claudeFor("simple", capSwitches || {})).catch(() => null)
                     : null;
@@ -497,7 +522,7 @@ export const voiceTurn = async (req, res) => {
             }).catch((e) => console.error("[voice turn] token charge failed:", e.message));
         }
         AiUsageLog.create({
-            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : "cloudflare", model, feature: "chat_ai",
+            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : isGeminiModel(model) ? "google" : "cloudflare", model, feature: "chat_ai",
             promptTokens: usage?.prompt_tokens || 0, completionTokens: usage?.completion_tokens || 0, totalTokens: (usage?.prompt_tokens || 0) + (usage?.completion_tokens || 0), success: true,
             metadata: { poolTokens: credits, voiceTurn: true, ...(usage?.cache_read_input_tokens !== undefined ? { cacheReadTokens: usage.cache_read_input_tokens, cacheWriteTokens: usage.cache_creation_input_tokens } : {}) },
         }).catch((err) => console.error("AiUsageLog Error:", err));

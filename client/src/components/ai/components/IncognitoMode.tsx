@@ -44,10 +44,11 @@ export function IncognitoButton({ onClick }: { onClick: (e: React.MouseEvent<HTM
   );
 }
 
-/** The dark bar above an incognito chat (slides in after the opening animation) */
-export function IncognitoBar({ onClose }: { onClose: (e: React.MouseEvent<HTMLButtonElement>) => void }) {
+/** The dark bar above an incognito chat (slides in after the opening animation).
+ *  studio: in Studio it is Studio's own top bar (its height, text colour and icon button), not Agent mode's colours */
+export function IncognitoBar({ onClose, studio = false }: { onClose: (e: React.MouseEvent<HTMLButtonElement>) => void; studio?: boolean }) {
   return (
-    <div className="shrink-0 flex items-center justify-between h-12 px-4 sm:px-5 text-[#141413] dark:text-white">
+    <div className={studio ? "shrink-0 flex items-center justify-between h-12 px-4 text-foreground" : "shrink-0 flex items-center justify-between h-12 px-4 sm:px-5 text-[#141413] dark:text-white"}>
       <div className="flex items-center gap-2.5">
         <motion.span
           initial={{ opacity: 0, scale: 0.4, rotate: -14 }}
@@ -75,9 +76,11 @@ export function IncognitoBar({ onClose }: { onClose: (e: React.MouseEvent<HTMLBu
         animate={{ opacity: 1, rotate: 0, scale: 1 }}
         transition={{ duration: 0.45, ease: EASE_OUT, delay: 0.38 }}
         whileTap={{ scale: 0.88 }}
-        className="flex h-8 w-8 items-center justify-center rounded-md text-[#141413]/70 hover:text-[#141413] hover:bg-black/5 dark:text-white/80 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"
+        className={studio
+          ? "flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+          : "flex h-8 w-8 items-center justify-center rounded-md text-[#141413]/70 hover:text-[#141413] hover:bg-black/5 dark:text-white/80 dark:hover:text-white dark:hover:bg-white/10 transition-colors cursor-pointer"}
       >
-        <X className="h-5 w-5" />
+        <X className={studio ? "h-4 w-4" : "h-5 w-5"} />
       </motion.button>
     </div>
   );

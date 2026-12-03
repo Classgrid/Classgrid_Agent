@@ -1,12 +1,13 @@
 // Studio Mode: the agent works in a real browser while you watch. The chat is on the left, and the right pane has
 // tabs (Browser, Files, Terminal) like an agent manager. The live browser itself is joined to the Browser tab next.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, Terminal, Upload, X } from "lucide-react";
+import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, Terminal, Upload, Users, X } from "lucide-react";
 import { AskAiPanel } from "@/components/ai/components/AskAiPanel";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useResumeGridInvite } from "@/components/ai/components/share-grid/GridJoinPage";
+import { StudioShareGridView } from "@/components/ai/components/share-grid/ShareGridPanel";
 import { StudioProjectPicker, openLocalFolder, openStudioProject } from "../components/StudioProjectPicker";
 import { StudioFilesView } from "../components/StudioFilesView";
 import { StudioTerminalView, useAgentTerminal } from "../components/StudioTerminalView";
@@ -33,8 +34,11 @@ import { SharePageView } from "@/features/share-pages/SharePageView";
 import { OPEN_DOC_EVENT } from "@/features/live-docs/docContext";
 import StudioFileViewTab from "@/features/superadmin/components/StudioFileViewTab";
 import { OPEN_FILE_VIEW_EVENT, type StudioFileView } from "@/features/superadmin/components/studioFileView";
+import { ChatImageViewer } from "@/components/ai/components/ChatImageViewer";
 
-type TabKind = "browser" | "review" | "files" | "terminal" | "project" | "shots" | "uploads" | "file" | "agents" | "doc" | "page" | "view";
+// share: Share Grid, the people in the open conversation (a chat with no project). Agent mode's side sheet is a tab of
+// this pane in Studio, opened by the Share Grid button at the chat's top right (owner, 2026-12-03)
+type TabKind = "browser" | "review" | "files" | "terminal" | "project" | "shots" | "uploads" | "file" | "agents" | "doc" | "page" | "view" | "share";
 // path: a "file" tab's file on this computer (desktop app). docId, title: a "doc" tab's live doc (owner, 2026-11-16:
 // a doc opens beside the chat, where the AI is asked to change it). view: a "view" tab's file opened from the chat (a
 // PDF, Word, Excel, PowerPoint, picture or video in our own viewer, owner, 2026-11-30), kept across a refresh
@@ -54,6 +58,7 @@ const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   // (a published page, chat.classgrid.in/p/<id>, beside the chat: its id is in docId)
   page: { label: "Page", Icon: AppWindow },
   view: { label: "File", Icon: FileText },
+  share: { label: "Share Grid", Icon: Users },
 };
 
 // One easing for every slide in Studio: fast start, soft stop
@@ -65,10 +70,15 @@ const MIN_SIDEBAR = 256; // the normal sidebar width (16rem): it can only be dra
 const MAX_SIDEBAR = 500;
 const MIN_PANE = 320;
 const MIN_CHAT = 320;
+// Website and desktop app (not Classgrid Code's panel): the chat list, the chat and the right pane share the window by
+// the rules written at "sidebarAutoClosed" below
+const AUTO_SIDES = import.meta.env.VITE_EDITOR !== "1";
+// The widest the pane is SHOWN: the chat beside it keeps MIN_CHAT (--studio-room is the row's width, kept on the row)
+const PANE_ROOM = `max(${MIN_PANE}px, calc(var(--studio-room, 100vw) - ${MIN_CHAT}px))`;
 
 // The pane's tabs and the selected one, kept across a refresh
 const TABS_KEY = "cg_studio_tabs";
-const TAB_KINDS = new Set<TabKind>(["browser", "review", "files", "terminal", "project", "shots", "uploads", "file", "agents", "doc", "page", "view"]);
+const TAB_KINDS = new Set<TabKind>(["browser", "review", "files", "terminal", "project", "shots", "uploads", "file", "agents", "doc", "page", "view", "share"]);
 // (a file tab whose file was only on the screen, not at a link, can't come back after a refresh)
 const keptView = (t: Tab) => t.kind !== "view" || (typeof t.view?.src === "string" && /^https?:\/\//i.test(t.view.src) && typeof t.view.name === "string");
 function readTabs(): { tabs: Tab[]; active: string | null } {
@@ -105,7 +115,11 @@ export function StudioModePage() {
     return () => document.documentElement.classList.remove("studio-pane-max");
   }, [maximized, pane.open]);
   // A narrow pane shows its tabs as icons only (the name shows on hover)
-  const compactTabs = !maximized && pane.width < 520;
+  // The room the chat and the pane share (the row's width), once it has settled; the pane's shown width from it
+  // (pane.width is the width the user chose: it is shown narrower only while there is too little room for it)
+  const [room, setRoom] = useState(0);
+  const shownPaneW = AUTO_SIDES && room ? Math.min(pane.width, Math.max(MIN_PANE, room - MIN_CHAT)) : pane.width;
+  const compactTabs = !maximized && shownPaneW < 520;
   const [resizing, setResizing] = useState(false);
   const [tabs, setTabs] = useState<Tab[]>(() => readTabs().tabs);
   const [active, setActive] = useState<string | null>(() => readTabs().active);
@@ -429,6 +443,9 @@ export function StudioModePage() {
   };
   const { state: sidebarState, isMobile, toggleSidebar, setOpen: setSidebarOpen } = useSidebar();
   const [sidebarW, setSidebarW] = useState<number>(() => {
+    // (website: the left sidebar is not resizable, it is always its normal width; only the right pane is dragged.
+    // A sidebar dragged wide left too little room for the chat beside the pane; owner, 2026-12-03)
+    if (import.meta.env.VITE_EDITOR !== "1") return MIN_SIDEBAR; // (the desktop app too, 2026-12-03)
     try { const n = Number(localStorage.getItem(SIDEBAR_KEY)); if (n >= MIN_SIDEBAR) return Math.min(n, MAX_SIDEBAR); } catch { /* storage blocked */ }
     return 256;
   });
@@ -457,6 +474,68 @@ export function StudioModePage() {
     col.addEventListener("scroll", onScroll, true); // the chat's own scrolling list is inside: catch its scroll too
     return () => { col.removeEventListener("scroll", onScroll, true); if (timer) clearTimeout(timer); document.documentElement.classList.remove("studio-scrolling"); };
   }, []);
+
+  // Website and desktop app: the chat list on the left, the chat and the right pane share the window (owner, 2026-12-03).
+  // - The pane keeps the width the user dragged it to. Nothing but the user's own drag changes that width. (Code used
+  //   to make it narrower whenever the chat got tight: after every drag it was pushed back, and when the chat list
+  //   was opened it went down to its smallest width, because the chat was measured while the list was still sliding
+  //   in and the same missing width was taken off again and again; owner, 2026-12-03: "my right sidebar gets pushed".)
+  // - With too little room for it (the chat list was opened, the window got smaller) the pane is only SHOWN narrower,
+  //   so that the chat keeps MIN_CHAT: its max-width is PANE_ROOM, worked out from the row's width, which is kept on
+  //   the row as --studio-room. As soon as there is room again it is back at the user's width.
+  // - Dragged wider than fits beside the chat list, the chat list closes by itself and the pane goes on following the
+  //   mouse; dragged back, the list returns (startResize). The list also closes when the window is too small for all
+  //   three at their smallest. A list closed this way comes back when there is room again (the pane closed or made
+  //   narrower, the window wider); one the user closed stays closed, and one the user opened is not closed for a
+  //   wide pane.
+  const sidebarAutoClosed = useRef(false);
+  const sidebarStateRef = useRef(sidebarState);
+  sidebarStateRef.current = sidebarState;
+  // (a chat list that is open again, by the user or by this, is no longer "closed by this")
+  useEffect(() => { if (sidebarState === "expanded") sidebarAutoClosed.current = false; }, [sidebarState]);
+  // The row's width: on the row at once (the pane's shown width follows it in the same frame, with no render), and
+  // in `room` once it has stopped changing
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let first = true;
+    const note = () => {
+      const width = Math.round(row.getBoundingClientRect().width);
+      if (!width) return;
+      row.style.setProperty("--studio-room", `${width}px`);
+      if (timer) clearTimeout(timer);
+      if (first) { first = false; setRoom(width); return; }
+      timer = setTimeout(() => setRoom(width), 160);
+    };
+    note();
+    const watch = new ResizeObserver(note);
+    watch.observe(row);
+    return () => { watch.disconnect(); if (timer) clearTimeout(timer); };
+  }, []);
+  // (the window's width, once a resize has stopped)
+  const [winW, setWinW] = useState(() => window.innerWidth);
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const onResize = () => { if (timer) clearTimeout(timer); timer = setTimeout(() => setWinW(window.innerWidth), 120); };
+    window.addEventListener("resize", onResize);
+    return () => { window.removeEventListener("resize", onResize); if (timer) clearTimeout(timer); };
+  }, []);
+  // The chat list gives way, or comes back. Runs when the pane opens, closes or gets another width and when the window
+  // is resized; NOT when the chat list itself is opened or closed, so it never undoes what the user just did.
+  useEffect(() => {
+    if (!AUTO_SIDES || isMobile || resizing) return; // (while the pane is dragged, startResize decides)
+    const roomNow = rowRef.current?.getBoundingClientRect().width || 0;
+    if (!roomNow) return;
+    const CHAT_SMALLEST = 340;
+    if (sidebarStateRef.current === "expanded") {
+      // (no room for the three even with the pane at its smallest)
+      if (paneOpen && !maximized && roomNow - MIN_PANE < CHAT_SMALLEST) { sidebarAutoClosed.current = true; setSidebarOpen(false); }
+    } else if (sidebarAutoClosed.current && (!paneOpen || roomNow - sidebarW - pane.width >= MIN_CHAT + 16)) {
+      sidebarAutoClosed.current = false;
+      setSidebarOpen(true);
+    }
+  }, [paneOpen, maximized, pane.width, resizing, winW, isMobile, sidebarW, setSidebarOpen]);
 
   // The grey left sidebar of Studio Mode (styles/global.css), only while this page is open
   useEffect(() => {
@@ -491,8 +570,10 @@ export function StudioModePage() {
 
   // A file opened on the right side (from the chat): the left sidebar folds away completely, so the chat and its box
   // keep their room (owner, 2026-11-30). The sidebar button brings it back.
+  // Not on the website any more (owner, 2026-12-03: "don't hide the chat sidebar for no reason"): there the pane makes
+  // itself narrower when the chat needs room, and the sidebar closes only when nothing else helps (the rule above).
   useEffect(() => {
-    if (isMobile) return;
+    if (isMobile || import.meta.env.VITE_EDITOR !== "1") return; // (off on the website and in the desktop app)
     const onFile = () => { setSidebarOpen(false); setSidebarHidden(true); };
     window.addEventListener(OPEN_FILE_VIEW_EVENT, onFile);
     return () => window.removeEventListener(OPEN_FILE_VIEW_EVENT, onFile);
@@ -559,6 +640,15 @@ export function StudioModePage() {
     });
   };
 
+  // Share Grid is a conversation's tab: once a project is open (the chat was given one, or a project's chat was
+  // opened), it closes, as a project chat has none
+  useEffect(() => {
+    if (!studioProject) return;
+    const share = tabs.find((t) => t.kind === "share");
+    if (share) closeTab(share.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [studioProject, tabs]);
+
   // Drag the line between the chat and the pane (same handle as Project Mode): the two sides can come close
   const startResize = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -567,8 +657,23 @@ export function StudioModePage() {
     if (!row) return;
     setResizing(true);
     const rect = row.getBoundingClientRect();
+    // The room for the chat and the pane with the chat list shown, and with it closed (website and desktop app: the
+    // closed list takes no room, the icon strip is outside the row)
+    const auto = AUTO_SIDES && !isMobile;
+    const roomClosed = rect.width + (sidebarStateRef.current === "expanded" ? sidebarW : 0);
+    const roomOpen = roomClosed - sidebarW;
     const move = (ev: PointerEvent) => {
-      const width = Math.min(Math.max(rect.right - ev.clientX, MIN_PANE), rect.width - MIN_CHAT);
+      const want = rect.right - ev.clientX;
+      let room = rect.width;
+      if (auto) {
+        const open = sidebarStateRef.current === "expanded";
+        room = open ? roomOpen : roomClosed;
+        // Dragged wider than fits beside the chat list: the list closes, the pane goes on following the mouse.
+        // Dragged back to where both fit: the list this closed returns. (24px each way, so it does not flicker.)
+        if (open && want > roomOpen - MIN_CHAT + 24) { sidebarAutoClosed.current = true; setSidebarOpen(false); room = roomClosed; }
+        else if (!open && sidebarAutoClosed.current && want <= roomOpen - MIN_CHAT - 24) { sidebarAutoClosed.current = false; setSidebarOpen(true); room = roomOpen; }
+      }
+      const width = Math.min(Math.max(want, MIN_PANE), Math.max(MIN_PANE, room - MIN_CHAT));
       setPane((p) => ({ ...p, width: Math.round(width) }));
     };
     const up = () => {
@@ -584,6 +689,8 @@ export function StudioModePage() {
     window.addEventListener("blur", up);
   };
 
+  // (website: the sidebar's edge is dragged to close or open the chat list, not to resize it: AgentSidebar.tsx,
+  // with the icon strip, so it works on every page)
   // Drag the line between the left sidebar and the chat: the sidebar gets wider, the chat never gets too narrow
   const startSidebarResize = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -696,7 +803,7 @@ export function StudioModePage() {
         {/* The card: it starts under the top bar (the bar sits on the grey, like Antigravity; owner, 2026-12-01). Its rounded
             corners and soft edge are drawn over the chat; the wide ring paints the grey outside the corners */}
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-12 bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]" />
-        {!isMobile && !hidden && (
+        {!isMobile && !hidden && import.meta.env.VITE_EDITOR === "1" && ( // (no resize edge on the website or in the desktop app: the edge is dragged to hide the chat list, AgentSidebar.tsx)
           <div
             onPointerDown={sidebarState === "expanded" ? startSidebarResize : startStripDrag}
             onDoubleClick={() => sidebarState === "expanded" && setSidebarW(MIN_SIDEBAR)}
@@ -707,6 +814,8 @@ export function StudioModePage() {
           </div>
         )}
         {sidebarResizing && createPortal(<div className="fixed inset-0 z-[200] cursor-col-resize select-none" />, document.body)}
+        {/* (a picture opened from the chat: the image viewer over the page) */}
+        <ChatImageViewer />
         <AnimatePresence>
           {!pane.open && !toolPage && (
             // Hidden pane: only one button in the top right corner brings it back
@@ -782,6 +891,8 @@ export function StudioModePage() {
             key="pane"
             className={`relative shrink-0 !bg-sidebar ${maximized ? "flex-1" : ""}`}
             initial={reduce ? false : { width: 0, opacity: 0 }}
+            // (shown no wider than leaves the chat its smallest width; pane.width itself is never changed for that)
+            style={!maximized && AUTO_SIDES ? { maxWidth: PANE_ROOM } : undefined}
             animate={{ width: maximized ? "100%" : pane.width, opacity: 1 }}
             exit={reduce ? { opacity: 0 } : { width: 0, opacity: 0 }}
             transition={resizing || reduce ? { duration: 0 } : { duration: 0.38, ease: EASE }}
@@ -799,7 +910,7 @@ export function StudioModePage() {
 
             {/* The content keeps its full width while the pane slides, so nothing squeezes */}
             <div className="absolute inset-0 overflow-hidden">
-              <div className="h-full flex flex-col" style={{ width: maximized ? "100%" : pane.width }}>
+              <div className="h-full flex flex-col" style={{ width: maximized ? "100%" : AUTO_SIDES ? `min(${pane.width}px, ${PANE_ROOM})` : pane.width }}>
                 {/* Tab bar */}
                 <div className={`shrink-0 flex items-center gap-1 h-12 pr-2 border-b border-border ${maximized ? "pl-14" : "pl-2"}`}>
                   <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none]">
@@ -858,7 +969,7 @@ export function StudioModePage() {
                         title={`Push to GitHub (${studioProjectInfo.repo})`}
                       >
                         <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-4 opacity-80 dark:invert" />
-                        {(maximized || pane.width >= 560) && <span>Push</span>}
+                        {(maximized || shownPaneW >= 560) && <span>Push</span>}
                       </button>
                     )}
                     <button
@@ -908,7 +1019,7 @@ export function StudioModePage() {
                     exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
                     transition={quick}
                   >
-                    {activeTab?.kind === "files" && <StudioFilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || pane.width >= 720} reloadKey={filesReload} reveal={reveal} />}
+                    {activeTab?.kind === "files" && <StudioFilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || shownPaneW >= 720} reloadKey={filesReload} reveal={reveal} />}
                     {activeTab?.kind === "terminal" && <StudioTerminalView entries={terminal.entries} onClear={terminal.clear} />}
                     {activeTab?.kind === "project" && <StudioProjectView projectId={studioProject} reloadKey={filesReload} />}
                     {activeTab?.kind === "shots" && <StudioShotsView />}
@@ -916,6 +1027,7 @@ export function StudioModePage() {
                     {activeTab?.kind === "file" && activeTab.path && <StudioLocalFileView path={activeTab.path} />}
                     {activeTab?.kind === "view" && activeTab.view && <StudioFileViewTab key={activeTab.id} view={activeTab.view} />}
                     {activeTab?.kind === "agents" && <StudioAgentsView />}
+                    {activeTab?.kind === "share" && <StudioShareGridView />}
                     {activeTab?.kind === "doc" && activeTab.docId && (
                       <LiveDocView
                         key={activeTab.docId}
@@ -981,7 +1093,8 @@ function Launcher({ onOpen }: { onOpen: (kind: TabKind) => void }) {
   const reduce = useReducedMotion();
   const [q, setQ] = useState("");
   const items = useMemo(
-    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "doc" && k !== "page" && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
+    // (not Share Grid either: it is a conversation's tab, opened from the chat's own Share Grid button)
+    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "doc" && k !== "page" && k !== "share" && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
     [q],
   );
   return (

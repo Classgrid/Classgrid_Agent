@@ -124,3 +124,86 @@ test("usageParts: a job a stand-in finished is counted in two parts, each at its
     const fromStart = { usage: u(30), standIn: { model: CAP_SONNET, before: { model: "@cf/x", usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } } } };
     assert.deepEqual(usageParts(fromStart, "@cf/x"), [{ usage: u(30), model: CAP_SONNET }]);
 });
+
+// ── Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+// Cloudflare") ──
+//   - with a Google Cloud key, each job has its Gemini model, asked before any Claude model; a model turned off in
+//     the Model manager is not used; with no key there is no Gemini stand-in and everything above stays as it was
+//   - while a Gemini model can take a job, the job is NOT started on Claude on a used-up day (claudeWhenCapped
+//     answers null: the chat loop moves it to Gemini at its first refused round, then to Claude)
+//   - a single request asks geminiWhenCapped first: the Gemini model on a used-up day, null under the cap
+//   - a job two stand-ins worked on (Gemini went on, then Claude finished) is counted in three parts, oldest first
+const { geminiFor, geminiWhenCapped, standInBeforeTokens, standInProvider, GEMINI_HARD, GEMINI_FLASH, GEMINI_SMALL } = await import("../src/services/cap-fallback.service.js");
+const { toOpenAiMessages } = await import("../src/services/voice-stream.js");
+const { signTakenOverCalls, GEMINI_TAKEN_OVER_SIGNATURE } = await import("../src/services/gemini.service.js");
+const withGeminiKey = (key = "g-test") => { if (key) process.env.GEMINI_CLOUD_API_KEY = key; else delete process.env.GEMINI_CLOUD_API_KEY; };
+
+test("Gemini first: each job's Gemini model, only with a Google Cloud key, never one that is turned off", () => {
+    withGeminiKey("");
+    for (const job of ["hard", "simple", "helper", "small"]) assert.equal(geminiFor(job), null);
+    withGeminiKey();
+    assert.equal(geminiFor("hard"), GEMINI_HARD);
+    assert.equal(geminiFor("simple"), GEMINI_FLASH);
+    assert.equal(geminiFor("helper"), GEMINI_FLASH);
+    assert.equal(geminiFor("small"), GEMINI_SMALL);
+    assert.equal(geminiFor("something else"), GEMINI_SMALL);
+    assert.equal(geminiFor("hard", { disabled: [GEMINI_HARD] }), null);
+    assert.equal(geminiFor("small", { disabled: [GEMINI_HARD] }), GEMINI_SMALL);
+    // (the Claude switch is about Claude only)
+    assert.equal(geminiFor("small", { claudeOff: true }), GEMINI_SMALL);
+    withGeminiKey("");
+});
+
+test("Gemini first: on a used-up day a job is not started on Claude while Gemini can take it", async () => {
+    withGeminiKey();
+    set({ neurons: 20000 });
+    assert.equal(await claudeWhenCapped("hard"), null, "the chat loop moves it to Gemini, then to Claude");
+    assert.equal(await geminiWhenCapped("hard"), GEMINI_HARD);
+    assert.equal(await geminiWhenCapped("small"), GEMINI_SMALL);
+    assert.equal(claudeFor("hard"), CAP_HAIKU, "Claude is still the one after Gemini");
+    // Gemini's model for the job turned off: Claude as before
+    set({ neurons: 20000 });
+    assert.equal(await geminiWhenCapped("hard", { disabled: [GEMINI_HARD] }), null);
+    assert.equal(await claudeWhenCapped("hard", { disabled: [GEMINI_HARD] }), CAP_HAIKU);
+    // under the cap nothing moves, to either
+    set({ neurons: 100 });
+    assert.equal(await geminiWhenCapped("hard"), null);
+    assert.equal(await claudeWhenCapped("hard"), null);
+    withGeminiKey("");
+    set({ neurons: 20000 });
+    assert.equal(await geminiWhenCapped("hard"), null, "no Google Cloud key: no Gemini stand-in");
+    assert.equal(await claudeWhenCapped("hard"), CAP_HAIKU);
+});
+
+test("usageParts: Gemini went on and Claude finished: three parts, oldest first, each at its own model", () => {
+    const u = (n) => ({ prompt_tokens: n, completion_tokens: 1, total_tokens: n + 1 });
+    const none = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const byGemini = { usage: u(30), servedModel: GEMINI_FLASH, standIn: { model: GEMINI_FLASH, provider: "gemini", before: { model: "@cf/x", usage: u(20) } } };
+    assert.deepEqual(usageParts(byGemini, "@cf/x"), [{ usage: u(20), model: "@cf/x" }, { usage: u(30), model: GEMINI_FLASH }]);
+    assert.equal(standInProvider(byGemini.standIn), "google");
+    assert.equal(standInBeforeTokens(byGemini.standIn), 21);
+    const chain = { usage: u(50), servedModel: CAP_HAIKU, standIn: { model: CAP_HAIKU, before: { model: GEMINI_FLASH, usage: u(30), before: { model: "@cf/x", usage: u(20) } } } };
+    assert.deepEqual(usageParts(chain, "@cf/x"), [{ usage: u(20), model: "@cf/x" }, { usage: u(30), model: GEMINI_FLASH }, { usage: u(50), model: CAP_HAIKU }]);
+    assert.equal(standInProvider(chain.standIn), "anthropic");
+    assert.equal(standInBeforeTokens(chain.standIn), 52);
+    // Gemini took over at the first round and failed before it used anything: only Claude's part is left
+    const early = { usage: u(50), standIn: { model: CAP_HAIKU, before: { model: GEMINI_FLASH, usage: none, before: { model: "@cf/x", usage: none } } } };
+    assert.deepEqual(usageParts(early, "@cf/x"), [{ usage: u(50), model: CAP_HAIKU }]);
+    assert.equal(standInBeforeTokens(null), 0);
+});
+
+test("a conversation Gemini takes over: every tool call that has no thought signature gets the taken-over one", () => {
+    const real = { google: { thought_signature: "real-signature" } };
+    const conversation = [
+        { role: "user", content: "find x" },
+        { role: "assistant", content: "", tool_calls: [{ id: "a", type: "function", function: { name: "lookup", arguments: "{}" } }, { id: "b", type: "function", function: { name: "lookup", arguments: "{}" }, extra_content: real }] },
+        { role: "tool", tool_call_id: "a", content: "found" },
+    ];
+    assert.equal(signTakenOverCalls(conversation), conversation);
+    assert.equal(conversation[1].tool_calls[0].extra_content.google.thought_signature, GEMINI_TAKEN_OVER_SIGNATURE);
+    assert.equal(conversation[1].tool_calls[1].extra_content.google.thought_signature, "real-signature", "Gemini's own signature is kept");
+    // A voice call's conversation (kept in Claude's shape) on its way to Gemini: each call is signed; to Cloudflare, none is
+    const call = [{ role: "user", content: "weather?" }, { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "weather", input: {} }] }, { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "sunny" }] }];
+    assert.equal(toOpenAiMessages("sys", call, { gemini: true }).find((m) => m.tool_calls).tool_calls[0].extra_content.google.thought_signature, GEMINI_TAKEN_OVER_SIGNATURE);
+    assert.equal(toOpenAiMessages("sys", call).find((m) => m.tool_calls).tool_calls[0].extra_content, undefined);
+});

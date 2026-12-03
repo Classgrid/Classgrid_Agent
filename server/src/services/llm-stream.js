@@ -386,7 +386,36 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
  * Throws StreamChatError on HTTP failures; `error.toolsRun` tells the caller whether
  * any real tool already executed (in which case retrying elsewhere could repeat side effects).
  */
-export async function streamChat({
+/**
+ * The chat loop (streamChatLoop below), with one thing added around it: when a Gemini model took the answer over from
+ * a Cloudflare model in the middle (geminiStandIn), the result, or the error, says so in the same shape a Claude
+ * stand-in's does: `standIn: { model, provider: "gemini", before: { model, usage } }` with `usage` the Gemini model's
+ * own and `before.usage` the Cloudflare model's, so every caller counts each part at its own model's rate
+ * (cap-fallback.service.js usageParts).
+ */
+export async function streamChat(args) {
+    const state = { gemini: null };
+    const minus = (all, part) => {
+        const out = { ...(all || {}) };
+        for (const k of ["prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"]) out[k] = Math.max(0, (Number(all?.[k]) || 0) - (Number(part?.[k]) || 0));
+        return out;
+    };
+    try {
+        const result = await streamChatLoop(args, state);
+        // (a Claude stand-in that finished after Gemini has the whole chain in its own standIn already)
+        if (!state.gemini || result?.standIn) return result;
+        return { ...result, usage: minus(result.usage, state.gemini.before.usage), servedModel: state.gemini.model, standIn: state.gemini };
+    } catch (err) {
+        if (state.gemini && err && !err.standIn) {
+            err.usage = minus(err.usage, state.gemini.before.usage);
+            err.servedModel = state.gemini.model;
+            err.standIn = state.gemini;
+        }
+        throw err;
+    }
+}
+
+async function streamChatLoop({
     provider,
     messages,
     tools = [],
@@ -434,6 +463,14 @@ export async function streamChat({
     // usage } }`: `usage` is the Claude model's, `before.usage` what the Cloudflare model used until then, and an
     // error from the stand-in carries the same `standIn`. Without capStandIn a refused round ends the answer as before.
     capStandIn = null,
+    // Gemini first (owner, 2026-12-03: "chain Gemini - Claude - Cloudflare"): asked BEFORE capStandIn, when the cap
+    // refuses a Cloudflare round or a Cloudflare model has failed twice. geminiStandIn() resolves with { model,
+    // onRoundUsage?, tokensLeft?, maxOutputTokens?, inputTooBig?, beforeRound? } (a Gemini model of
+    // services/gemini.service.js; the live token check at that model's rate), or with null when Gemini can't be used
+    // (cap-fallback.service.js geminiFor). The SAME loop then goes on with that model: the conversation, the tools
+    // and what was written stay as they are (Gemini speaks this loop's own shape), and every later round is Gemini's.
+    // If Gemini fails twice too, the Claude stand-in (capStandIn) finishes, as it does for a Cloudflare model.
+    geminiStandIn = null,
     // The model sees images (like Claude): images from tool results are shown to it, not just their links
     seesImages = false,
     // The desktop app driving the loop (local-loop.service.js): after a round with tool calls it decides which run,
@@ -452,7 +489,7 @@ export async function streamChat({
     // tool result goes straight to the next step: those rounds were 8-23 s of thinking each, Normal), "none" (Fast).
     // Not given: this loop thinks every round ("all"), and a Claude stand-in works at its model's own default.
     thinking: thinkingAsked
-}) {
+}, state = {}) {
     const thinking = thinkingAsked === undefined ? "all" : thinkingAsked;
     // `tools` is re-read every round: load_tools can add tools to the same array mid-answer.
     const currentTools = () => tools.filter(t => t?.function?.name !== "internal_thought_process" && !excludeTools?.has(t?.function?.name));
@@ -484,8 +521,45 @@ export async function streamChat({
     // The Claude stand-in (capStandIn) finishes this answer from where it stands: the conversation so far goes to
     // Claude's own loop in its shape, with the same tools, handlers, limits and callbacks, and what it writes joins
     // what was already written. `saved`: a stand-in's conversation from before a server restart (resumeStandIn).
+    // A Gemini model takes the answer over from here (geminiStandIn): `provider` becomes Gemini's for every round
+    // that follows, with the live token check at its rate. state.gemini keeps what the model before it had used
+    // (streamChat, above, hands the two parts to the caller). False when Gemini can't be used: the caller goes on as
+    // it did before (the next backup, or the Claude stand-in). Once per answer, and never for an answer that is
+    // already Gemini's.
+    const usedSince = (from) => {
+        const out = {};
+        for (const k of Object.keys(usage)) out[k] = Math.max(0, usage[k] - (Number(from?.[k]) || 0));
+        return out;
+    };
+    const moveToGemini = async (why) => {
+        if (!geminiStandIn || state.gemini || signal?.aborted || provider?.name === "gemini") return false;
+        let stand = null;
+        try { stand = await geminiStandIn(); } catch { stand = null; }
+        if (!stand?.model) return false;
+        const { geminiStreamProvider, signTakenOverCalls } = await import("./gemini.service.js");
+        console.warn(`[AI-STREAM] ${provider.model}: ${why} (toolsRun=${toolsRun}); ${stand.model} goes on with the answer`);
+        // (the tool calls made so far are the other model's: Google refuses the conversation unless each carries a
+        // thought signature, gemini.service.js)
+        signTakenOverCalls(conversation);
+        state.gemini = { model: stand.model, provider: "gemini", before: { model: provider.model, usage: { ...usage } } };
+        provider = geminiStreamProvider(stand.model);
+        if (stand.onRoundUsage) onRoundUsage = stand.onRoundUsage;
+        if (stand.tokensLeft) tokensLeft = stand.tokensLeft;
+        if (stand.maxOutputTokens) maxOutputTokens = stand.maxOutputTokens;
+        if (stand.inputTooBig) inputTooBig = stand.inputTooBig;
+        if (stand.beforeRound) beforeRound = stand.beforeRound;
+        return true;
+    };
+    // The model's name as Classgrid knows it ("google/gemini-4-hydrogen", what Google's address takes, is
+    // "gemini-4-hydrogen" in the price list)
+    const ownName = (p) => (p?.name === "gemini" ? String(p.model || "").replace(/^google\//, "") : p?.model);
     const finishWithClaude = async (stand, saved = null) => {
-        const before = saved?.before?.model ? saved.before : { model: provider.model, usage: { ...usage } };
+        // (what the models before Claude used: the Cloudflare model's rounds, or, after a Gemini stand-in, Gemini's
+        // rounds with the Cloudflare model's kept in their own `before`)
+        const beforeNow = state.gemini
+            ? { model: state.gemini.model, usage: usedSince(state.gemini.before.usage), before: state.gemini.before }
+            : { model: ownName(provider), usage: { ...usage } };
+        const before = saved?.before?.model ? saved.before : beforeNow;
         const standIn = { model: stand.model, before };
         try {
             const { streamClaudeChat, toClaudeConversation } = await import("./llm-stream-anthropic.js");
@@ -494,7 +568,7 @@ export async function streamChat({
             // (with its own list, the tools this answer already used are in its context from the start)
             const usedNames = conversation.flatMap((m) => (Array.isArray(m?.tool_calls) ? m.tool_calls : []).map((tc) => tc?.function?.name)).filter((n) => toolNames.has(n));
             const ownSystem = typeof stand.system === "string" && stand.system.trim() ? stand.system : null;
-            console.warn(`[AI-STREAM] ${provider.model}: ${saved ? "going on after a restart" : "the Cloudflare daily cap refused the round"} (toolsRun=${toolsRun}); ${stand.model} finishes the answer`);
+            console.warn(`[AI-STREAM] ${provider.model}: ${saved ? "going on after a restart" : provider?.name === "gemini" ? "Gemini could not go on" : "the Cloudflare daily cap refused the round"} (toolsRun=${toolsRun}); ${stand.model} finishes the answer`);
             const r = await streamClaudeChat({
                 model: stand.model,
                 // (the system messages in front are the system prompt; the conversation itself is resumeConversation)
@@ -591,6 +665,12 @@ export async function streamChat({
                     // The Cloudflare daily Neuron cap is reached (Global AI Config): no retry on that model; the next
                     // model that is not on Cloudflare takes over at once, and with none the answer stops
                     if (isCfNeuronCapError(e)) {
+                        // (Gemini first: the same loop goes on with it, from this very round)
+                        if (await moveToGemini("the Cloudflare daily cap refused the round")) {
+                            roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model));
+                            at = 0; tryNo = -1;
+                            continue;
+                        }
                         const next = roundProviders.findIndex((p, i) => i > at && !String(p?.model || "").startsWith("@cf/"));
                         if (signal?.aborted || next === -1) throw e;
                         console.warn(`[AI-STREAM] ${roundProviders[at].model}: ${e.message}; moving to ${roundProviders[next].model}`);
@@ -619,7 +699,16 @@ export async function streamChat({
                     // from where it stands, in the same reply, instead of the next backup in the list (Mistral) (owner,
                     // 2026-11-28: "whenever Cloudflare fails send it to Haiku", Auto and every other job). Only where the
                     // caller gave a stand-in (capStandIn: titles, summaries, memory notes, helpers, the main answer).
-                    if (capStandIn && tryNo >= 1 && String(roundProviders[at]?.model || "").startsWith("@cf/")) {
+                    // Since 2026-12-03 Gemini comes before Haiku: after the second failure this same loop goes on with
+                    // the Gemini stand-in (geminiStandIn); and a Gemini model that fails twice itself (as that
+                    // stand-in, or as the model the answer started on) is finished by Claude Haiku the same way.
+                    const onCloudflare = String(roundProviders[at]?.model || "").startsWith("@cf/");
+                    if (tryNo >= 1 && onCloudflare && await moveToGemini(`Cloudflare failed (${String(e?.message || e).slice(0, 160)})`)) {
+                        roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model));
+                        at = 0; tryNo = -1;
+                        continue;
+                    }
+                    if (capStandIn && tryNo >= 1 && (onCloudflare || roundProviders[at]?.name === "gemini")) {
                         e.cfFailed = true;
                         throw e;
                     }
@@ -885,7 +974,7 @@ export async function streamChat({
         if (isCfNeuronCapError(err) || err?.cfFailed) {
             const stand = await askStandIn();
             if (stand) {
-                if (err?.cfFailed) console.warn(`[AI-STREAM] Cloudflare failed (${String(err?.message || err).slice(0, 160)}); ${stand.model} finishes the answer`);
+                if (err?.cfFailed) console.warn(`[AI-STREAM] ${provider?.name === "gemini" ? "Gemini" : "Cloudflare"} failed (${String(err?.message || err).slice(0, 160)}); ${stand.model} finishes the answer`);
                 return finishWithClaude(stand);
             }
         }

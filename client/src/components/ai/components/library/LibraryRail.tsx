@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import { Image as ImageIcon, Star, HardDrive, Trash2, AlertTriangle, Images, Users } from 'lucide-react';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/marketing_ui/popover';
@@ -30,6 +31,25 @@ const ITEMS: Array<{ id: LibraryView; label: string; icon: Icon }> = [
   { id: 'shared', label: 'Shared', icon: Users },
   { id: 'trash', label: 'Recycle bin', icon: Trash2 },
 ];
+
+// The website's icon strip on the far left (AgentSidebar.tsx, #cg-icon-strip) has a place for the open section's own
+// actions (#cg-strip-slot). There, from 768px up, the Library's Gallery, Albums, Favorites... and its storage ring are
+// drawn in the strip, not in a second column beside it (owner, 2026-12-03). No strip (the desktop app, a phone): the
+// Library keeps its own column.
+function useStripSlot(): HTMLElement | null {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    const wide = window.matchMedia('(min-width: 768px)');
+    const find = () => setSlot(wide.matches ? document.getElementById('cg-strip-slot') : null);
+    find();
+    // (the strip is put into the page's body by the sidebar, maybe a moment after this page)
+    const watch = new MutationObserver(find);
+    watch.observe(document.body, { childList: true });
+    wide.addEventListener('change', find);
+    return () => { watch.disconnect(); wide.removeEventListener('change', find); };
+  }, []);
+  return slot;
+}
 
 const COLLAPSED = 56;
 const EXPANDED = 222;
@@ -99,7 +119,8 @@ export default function LibraryRail({ view, onChange, quota, formatBytes }: Prop
     if (!o && !inside.current) setHovered(false);
   };
 
-  const expanded = hovered;
+  const stripSlot = useStripSlot();
+  const expanded = hovered && !stripSlot;
 
   const label = (text: string, active = false) => (
     <motion.span
@@ -138,22 +159,7 @@ export default function LibraryRail({ view, onChange, quota, formatBytes }: Prop
     ? `Storage almost full (${pctText})`
     : unlimited ? `Storage: ${usedText} used` : `Storage: ${pctText} used (${ofText})`;
 
-  return (
-    <div className="pointer-events-none relative h-full w-16 shrink-0">
-      {/* Flush against the app sidebar (no gap). The nav's left 8px let the mouse through (pointer-events-none), so the
-          app sidebar's drag/toggle handle under that strip keeps working and never opens this panel. */}
-      <motion.nav
-        aria-label="Library"
-        initial={false}
-        animate={{ width: (expanded ? EXPANDED : COLLAPSED) + 8 }}
-        transition={{ type: 'tween', ease: [0.2, 0, 0, 1], duration: 0.2 }}
-        className={`pointer-events-none absolute inset-y-0 left-0 z-40 flex overflow-hidden border-r border-sidebar-border bg-sidebar pl-2 text-sidebar-foreground transition-shadow duration-200 ${expanded ? 'rounded-r-xl shadow-xl' : ''}`}
-      >
-      <div onMouseEnter={onEnter} onMouseLeave={onLeave} className="pointer-events-auto flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-3">
-        {ITEMS.map((i) => btn(i.id, i.label, i.icon))}
-        <div className="flex-1" />
-
-        {/* Storage used, always shown (hidden only when nothing is known yet) */}
+  const storageBlock = (
         <Popover open={quotaOpen} onOpenChange={onQuotaOpenChange}>
           <PopoverTrigger asChild>
             <button
@@ -235,6 +241,56 @@ export default function LibraryRail({ view, onChange, quota, formatBytes }: Prop
             )}
           </PopoverContent>
         </Popover>
+  );
+
+  // In the website's strip: the same views as round icon buttons like the strip's own, and the storage ring at its foot
+  if (stripSlot) {
+    return createPortal(
+      <>
+        <div className="my-1 h-px w-6 shrink-0 bg-black/10 dark:bg-white/15" />
+        {ITEMS.map((i) => {
+          const active = view === i.id;
+          return (
+            <button
+              key={i.id}
+              type="button"
+              title={i.label}
+              aria-label={i.label}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => onChange(i.id)}
+              className={`flex size-9 shrink-0 items-center justify-center rounded-[10px] transition-colors cursor-pointer ${
+                active
+                  ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                  : 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground'
+              }`}
+            >
+              <i.icon className="size-[18px]" />
+            </button>
+          );
+        })}
+        <div className="w-11 shrink-0">{storageBlock}</div>
+      </>,
+      stripSlot,
+    );
+  }
+
+  return (
+    <div className="pointer-events-none relative h-full w-16 shrink-0">
+      {/* Flush against the app sidebar (no gap). The nav's left 8px let the mouse through (pointer-events-none), so the
+          app sidebar's drag/toggle handle under that strip keeps working and never opens this panel. */}
+      <motion.nav
+        aria-label="Library"
+        initial={false}
+        animate={{ width: (expanded ? EXPANDED : COLLAPSED) + 8 }}
+        transition={{ type: 'tween', ease: [0.2, 0, 0, 1], duration: 0.2 }}
+        className={`pointer-events-none absolute inset-y-0 left-0 z-40 flex overflow-hidden border-r border-sidebar-border bg-sidebar pl-2 text-sidebar-foreground transition-shadow duration-200 ${expanded ? 'rounded-r-xl shadow-xl' : ''}`}
+      >
+      <div onMouseEnter={onEnter} onMouseLeave={onLeave} className="pointer-events-auto flex min-w-0 flex-1 flex-col gap-0.5 px-1.5 py-3">
+        {ITEMS.map((i) => btn(i.id, i.label, i.icon))}
+        <div className="flex-1" />
+
+        {/* Storage used, always shown (hidden only when nothing is known yet) */}
+        {storageBlock}
       </div>
       </motion.nav>
     </div>

@@ -125,8 +125,8 @@ export const dashboardConfigs: DashboardConfig[] = [
       {
         label: "OVERVIEW",
         items: [
-          // (the desktop app has no Agent mode: its chats are in Studio)
-          import.meta.env.VITE_DESKTOP === "1" ? { label: "Studio", to: "/superadmin/studio", icon: Play } : { label: "Agent", to: "/superadmin/dashboard", icon: Play },
+          // (there is no Agent mode: the chats are in Studio, in the desktop app and on the website; owner, 2026-12-03)
+          { label: "Studio", to: "/superadmin/studio", icon: Play },
           { label: "Playground", to: "/superadmin/playground", icon: Activity },
           { label: "Analytics", to: "/superadmin/analytics", icon: FileBarChart },
           // (the January launch: sign-up limits, the waitlist, the Free plan's messages a day, Claude spend)
@@ -745,7 +745,8 @@ export const dashboardConfigs: DashboardConfig[] = [
       {
         label: "AI Platform",
         items: [
-          import.meta.env.VITE_DESKTOP === "1" ? { label: "Studio", to: "/c/studio", icon: Play } : { label: "Agent", to: "/agent", icon: Play },
+          // (Studio, not Agent: as above)
+          { label: "Studio", to: "/c/studio", icon: Play },
           { label: "Grids", to: "/agent/chat", icon: ClassgridLogoIcon },
           { label: "Requests", to: "/requests", icon: Users },
           { label: "Audit Logs", to: "/audit", icon: Shield }
@@ -761,7 +762,7 @@ export const dashboardConfigs: DashboardConfig[] = [
 ];
 
 export const defaultTitlesByRole: Record<DashboardRole, string> = {
-  super_admin: "Agent",
+  super_admin: "Studio",
   org_admin: "Agent",
   admission_dept: "Agent",
   fees_dept: "Agent",
@@ -772,7 +773,7 @@ export const defaultTitlesByRole: Record<DashboardRole, string> = {
   hostel_dept: "Agent",
   faculty: "Agent",
   student: "Agent",
-  public_chat: "Agent"
+  public_chat: "Studio"
 };
 
 export function resolveDashboardConfig(pathname: string): DashboardConfig {

@@ -842,7 +842,7 @@ export async function rememberProjectSnapshot(sessionId) {
   }
 }
 
-// Only sent in Project Mode chats (a chat linked to a project); normal Agent chats never get these
+// Only sent in Project Mode chats (a chat linked to a project); chats with no project (conversations) never get these
 // --- Search by meaning ---------------------------------------------------------------------------------------
 // Code is cut into chunks and turned into meaning vectors (Cloudflare embeddings). The vectors live in one index
 // file per project on the sandbox (infra/ide/files/semindex.py), never in a database; only changed files are
@@ -1037,7 +1037,7 @@ async function projectRulesFile(ssh, project) {
   return null;
 }
 
-const PROJECT_MODE_RULES = `PROJECT MODE RULES (this chat is in Project Mode; they don't apply to normal Agent chats):
+const PROJECT_MODE_RULES = `PROJECT MODE RULES (this chat is in Project Mode; they don't apply to chats with no project):
 - "Push" means push the code to GitHub (push_project_to_github, or git push in the terminal). Never deploy to Vercel or anywhere else for "push": deploy only when the user says deploy, publish the site, or names Vercel.
 - The user's project is the work. Create and change files only inside the project (/data is the project, and the user sees it live in their code editor). Every script, page or file you make is saved there.
 - No extra notes, reports or markdown files unless the user asks for that file in the project; answer in the chat instead.
@@ -1047,9 +1047,9 @@ const PROJECT_MODE_RULES = `PROJECT MODE RULES (this chat is in Project Mode; th
 
 // What the AI does with a file the user asks for (a PDF, a Word or Excel file...), by where the project is (owner,
 // 2026-12-01: on the website a project chat made a PDF with a Python script in the project and gave no link; it must
-// make it the online way, as Agent mode does, and the user opens it in Classgrid's own viewer). A folder project keeps
+// make it the online way, as a chat with no project does, and the user opens it in Classgrid's own viewer). A folder project keeps
 // the desktop app's way: the file is made on the computer and its path is given.
-const CLOUD_FILES_RULE = `- A file the user asks for (a PDF, a Word, Excel or PowerPoint file, a document, a report, an invoice: something to read, keep or send, not part of the project's code): make it the online way, exactly as in Agent mode, with generate_pdf, make_office_file and the other file tools, and give the user its link. It opens in Classgrid's own viewer beside the chat and has a Download button. Never write a script (reportlab, fpdf, python-docx, openpyxl) in the project to make such a file, and never save it in the project unless the user asks for it there. A PDF or document that is already in the project opens in the same viewer when its path is clicked.`;
+const CLOUD_FILES_RULE = `- A file the user asks for (a PDF, a Word, Excel or PowerPoint file, a document, a report, an invoice: something to read, keep or send, not part of the project's code): make it the online way, exactly as in a chat with no project, with generate_pdf, make_office_file and the other file tools, and give the user its link. It opens in Classgrid's own viewer beside the chat and has a Download button. Never write a script (reportlab, fpdf, python-docx, openpyxl) in the project to make such a file, and never save it in the project unless the user asks for it there. A PDF or document that is already in the project opens in the same viewer when its path is clicked.`;
 const LOCAL_FILES_RULE = `- No download links and no uploads: don't upload files to the CDN or the Library, don't make files only to be downloaded, and never offer to save something so the user can download it. To point at a file, write its path in the project (the user can click it to open it).`;
 
 // A chat sent from Project Mode belongs to the project that is open there (only the owner's own projects)
@@ -1176,7 +1176,7 @@ ${rulesFile.text}`);
 
     const { stdout: hasCode } = await ssh.execCommand(`[ -n "$(ls -A ${q(projectHostDir(project))} 2>/dev/null)" ] && echo yes`);
     if (hasCode.trim() && await putGuideInProject(ssh, project).catch(() => false)) {
-      lines.push(`Classgrid AI's own guide is in ${GUIDE_PROJECT_DIR}/ (SKILL.md lists the pages in references/: Agent Mode, Project Mode, Studio Mode, settings, connections and the "/" commands). When the user asks how to use, set up or change something in Classgrid AI, read SKILL.md and the matching page with view_project_file and answer from them. These files are Classgrid's, not the project's: never edit them, and they are never pushed to GitHub.`);
+      lines.push(`Classgrid AI's own guide is in ${GUIDE_PROJECT_DIR}/ (SKILL.md lists the pages in references/: Studio (conversations and projects), Project Mode, settings, connections and the "/" commands). When the user asks how to use, set up or change something in Classgrid AI, read SKILL.md and the matching page with view_project_file and answer from them. These files are Classgrid's, not the project's: never edit them, and they are never pushed to GitHub.`);
     }
     if (!hasCode.trim()) lines.push("The project's code is not downloaded right now (it leaves our servers a few minutes after the user closes the editor). The user can open the project in Project Mode to download it again.");
     const { stdout } = await ssh.execCommand(`cat ${q(`/home/ubuntu/ide_users/${project.owner}/.classgrid/context.json`)} 2>/dev/null`);

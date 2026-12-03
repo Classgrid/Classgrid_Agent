@@ -160,7 +160,7 @@ export function RequireAuth() {
     if (consentReturn) return <Navigate to={consentReturn} replace />;
   }
   // Signed in with a message from the website waiting to be sent (?q=...&send=1, lib/pendingSend.ts): Studio sends it,
-  // so go there instead of the account's usual first page (/c/agent)
+  // so go there whatever page was asked for
   if (user && !path.startsWith(PENDING_SEND_PATH) && peekPendingSend()) {
     return <Navigate to={PENDING_SEND_PATH} replace />;
   }

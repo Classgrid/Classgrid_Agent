@@ -23,11 +23,35 @@
 // The chat does not say that Claude answered in place of the picked model: no event, no line under the answer, nothing
 // kept with the saved answer (owner, 2026-11-17, about an "Answered by Claude Haiku" line that was added and taken
 // out the same day: "why you added that, it was good, so the user doesn't know").
+//
+// Gemini goes first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+// Cloudflare"). Gemini on Google Cloud is paid from the Google for Startups credit, Claude from the card, so wherever
+// a Cloudflare model cannot answer (the day's Neurons are used up, the cap refuses a request, or the model fails), a
+// Gemini model takes the job first and a Claude model only when Gemini cannot (no key, its model turned off, or it
+// failed too). How:
+//   - A job run by the chat loop (services/llm-stream.js streamChat: the main answer, the helpers, the file reader,
+//     titles, the summary's backup, memory notes): the loop itself moves to Gemini, in the same conversation, the
+//     moment a Cloudflare round is refused or has failed twice (its geminiStandIn), and to Claude after that (its
+//     capStandIn). So on a day that is used up such a job is NOT started on Claude any more: claudeWhenCapped answers
+//     null while a Gemini model can take the job, the job starts as usual, its first Cloudflare round is refused at
+//     once (nothing is sent, nothing is counted) and Gemini goes on.
+//   - A job that is one single request (the picture reader, voice mode, the task checker): asked on Gemini first
+//     (geminiWhenCapped before the job, geminiFor after a refusal), then on Claude as before.
+// Like Claude's, a Gemini stand-in is the system's choice: no plan gate, counted on the person's normal limits at the
+// Gemini model's own rate, and the chat does not say which model answered.
 import { capSettings, spokenForToday } from "./cf-neuron-cap.service.js";
+import { geminiEnabled, geminiStreamProvider } from "./gemini.service.js";
 
 export const CAP_SONNET = "claude-sonnet-5-5";
 export const CAP_HAIKU = "claude-haiku-5-5";
 const BY_JOB = { hard: CAP_HAIKU, simple: CAP_HAIKU, helper: CAP_HAIKU, small: CAP_HAIKU };
+// The Gemini model for each job (all four answered with Classgrid's key on 2026-12-03; services/gemini.service.js
+// lists them with what Google charges): Gemini 4 Hydrogen for the longer or harder main answer, Gemini 3.8 Flash for
+// the short one and for helpers, Gemini 3.5 Flash-Lite for the small jobs (titles, summaries, readers, checks).
+export const GEMINI_HARD = "gemini-4-hydrogen";
+export const GEMINI_FLASH = "gemini-3.8-flash";
+export const GEMINI_SMALL = "gemini-3.5-flash-lite";
+const GEMINI_BY_JOB = { hard: GEMINI_HARD, simple: GEMINI_FLASH, helper: GEMINI_FLASH, small: GEMINI_SMALL };
 const KEEP_MS = 5000; // one answer asks several times (the answer, its helpers, its title)
 
 let kept = { at: 0, value: false };
@@ -61,6 +85,18 @@ export function claudeFor(job, { claudeOff = false, disabled = [] } = {}) {
     if (claudeOff || !process.env.ANTHROPIC_API_KEY) return null;
     const off = Array.isArray(disabled) ? disabled : [];
     const model = BY_JOB[job] || CAP_HAIKU;
+    return off.includes(model) ? null : model;
+}
+
+/**
+ * The Gemini model that does `job` in place of a Cloudflare model, or null when Gemini can't be used (no Google
+ * Cloud key, or that model turned off in the Model manager). Asked BEFORE claudeFor everywhere: Gemini first, Claude
+ * after it. Like claudeFor it does not look at the cap.
+ */
+export function geminiFor(job, { disabled = [] } = {}) {
+    if (!geminiEnabled()) return null;
+    const off = Array.isArray(disabled) ? disabled : [];
+    const model = GEMINI_BY_JOB[job] || GEMINI_SMALL;
     return off.includes(model) ? null : model;
 }
 
@@ -109,19 +145,86 @@ export const CAP_REFUSED_WHY = "the model is not available right now";
  */
 export async function claudeWhenCapped(job, opts = {}) {
     if (opts.claudeOff || !process.env.ANTHROPIC_API_KEY) return null;
+    // Gemini first: while a Gemini model can take this job, it is not started on Claude. It starts as usual and the
+    // chat loop moves it to Gemini at its first refused round, then to Claude if Gemini fails (see the top of this file)
+    if (geminiFor(job, opts)) return null;
     if (!(await cloudflareCapped())) return null;
     return claudeFor(job, opts);
 }
 
 /**
+ * The Gemini model that does `job` while Cloudflare is capped, or null when Cloudflare should be used as usual (not
+ * capped) or Gemini can't be used (geminiFor). For a job that is one single request: asked before it, and before
+ * claudeWhenCapped.
+ */
+export async function geminiWhenCapped(job, opts = {}) {
+    const model = geminiFor(job, opts);
+    if (!model) return null;
+    return (await cloudflareCapped()) ? model : null;
+}
+
+/**
+ * One request to a Gemini model, with no tools: `messages` in the usual shape (a message's content may carry
+ * pictures as image_url parts). Returns { answer, usage, model }. Throws when Gemini fails or writes nothing, so the
+ * caller goes on to Claude. For the single-request jobs; a job with tools runs in the chat loop.
+ */
+export async function geminiAnswers(model, messages, { maxTokens = 2000, timeoutMs = 60000, temperature } = {}) {
+    const provider = geminiStreamProvider(model);
+    const res = await fetch(provider.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...provider.headers },
+        // (its least thinking, as the chat loop asks of it for a quick round: these are small jobs)
+        body: JSON.stringify({ model: provider.model, messages, max_tokens: maxTokens, reasoning_effort: "low", ...(temperature === undefined ? {} : { temperature }) }),
+        signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) throw new Error(`Gemini could not answer (HTTP ${res.status})`);
+    const json = await res.json();
+    const answer = String(json?.choices?.[0]?.message?.content || "").trim();
+    if (!answer) throw new Error("Gemini wrote nothing");
+    const input = json.usage?.prompt_tokens || 0;
+    // (Google counts the thinking apart from what was written and bills both as output)
+    const output = Math.max(json.usage?.completion_tokens || 0, (json.usage?.total_tokens || 0) - input);
+    return { answer, usage: { prompt_tokens: input, completion_tokens: output, total_tokens: input + output }, model };
+}
+
+/**
+ * A Gemini model looks at one picture and answers the question about it (asked before Claude's claudeSeesImage).
+ * Returns { answer, usage }. Throws when the picture is not a type it reads, or the request fails.
+ */
+export async function geminiSeesImage(model, buffer, question) {
+    const type = imageTypeOf(buffer);
+    if (!type) throw new Error("this picture type can't be read");
+    const { answer, usage } = await geminiAnswers(model, [{
+        role: "user",
+        content: [
+            { type: "image_url", image_url: { url: `data:${type};base64,${buffer.toString("base64")}` } },
+            { type: "text", text: String(question || "Describe this image in high detail, extracting all text and explaining visual elements.") },
+        ],
+    }], { maxTokens: 2000 });
+    return { answer, usage };
+}
+
+/** Whose model it is, as the usage log names it: "google" for a Gemini model, "anthropic" for a Claude one */
+export const standInProvider = (standIn) => (standIn?.provider === "gemini" ? "google" : "anthropic");
+
+/** Everything the models before a stand-in used (a chain: Cloudflare, then perhaps Gemini before Claude), in tokens */
+export function standInBeforeTokens(standIn) {
+    let total = 0;
+    for (let b = standIn?.before; b; b = b.before) total += b.usage?.total_tokens || 0;
+    return total;
+}
+
+/**
  * The parts of a finished job's usage, each with the model it is counted at: one part for a job a single model did;
- * for a job a Claude stand-in finished (result.standIn, llm-stream.js), the Cloudflare model's rounds before the cap
- * refused one, then the stand-in's rounds. Parts that used nothing are left out.
+ * for a job a stand-in finished (result.standIn, llm-stream.js), the Cloudflare model's rounds before the cap
+ * refused one, then the stand-in's rounds. Two stand-ins in a row (Gemini went on, failed, and Claude finished) make
+ * three parts: standIn.before is then the Gemini model's part and carries the Cloudflare model's in its own
+ * `before`. Oldest first. Parts that used nothing are left out.
  */
 export function usageParts(result, model) {
-    const parts = result?.standIn
-        ? [{ usage: result.standIn.before?.usage, model: result.standIn.before?.model || model }, { usage: result.usage, model: result.servedModel || result.standIn.model }]
-        : [{ usage: result?.usage, model }];
+    if (!result?.standIn) return [{ usage: result?.usage, model }].filter((p) => p.usage?.total_tokens > 0);
+    const parts = [{ usage: result.usage, model: result.servedModel || result.standIn.model }];
+    for (let b = result.standIn.before; b; b = b.before) parts.unshift({ usage: b.usage, model: b.model || model });
     return parts.filter((p) => p.usage?.total_tokens > 0);
 }
 

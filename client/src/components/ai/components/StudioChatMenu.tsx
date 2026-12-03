@@ -1,7 +1,7 @@
-// The chat's ⋮ menu in every mode (Agent, Project, Studio): Rename, Pin, Add to group (Project, Studio), Archive, Archived chats, Copy and Delete
+// The chat's ⋮ menu (Studio, its Project page and Classgrid Code): Rename, Pin, Add to group (Project, Studio), Archive, Archived chats, Copy and Delete
 // (plus "Files in chat" where the chat has that panel). Same look as the sidebar's chat menu.
 import { useEffect, useState } from "react";
-import { Archive, ArchiveRestore, ClipboardList, Copy, FolderOpen, Link2, MoreHorizontal, MoreVertical, Pencil, Pin, Trash2, FileText, Hash, SquareTerminal, FileDiff, Type } from "lucide-react";
+import { Archive, ArchiveRestore, ClipboardList, Copy, FolderOpen, Link2, MoreHorizontal, MoreVertical, Pencil, Pin, Share, Trash2, FileText, Hash, SquareTerminal, FileDiff, Type } from "lucide-react";
 import { toast } from "sonner";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
@@ -11,6 +11,7 @@ import { fetchWithRescue } from "@/lib/rescue";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/marketing_ui/tooltip";
 import { AddToGroupSub, GroupDialog, openProjectId, useChatGroups } from "./chat-groups/chatGroups";
 import { savedProject } from "@/features/superadmin/utils/projectCopies";
+import { loadStudioChats } from "@/lib/conversations";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
 const item = "gap-3 py-2 px-3 text-[14px] cursor-pointer hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] focus:text-slate-900 dark:focus:text-[#ececf1] rounded-xl transition-colors";
@@ -31,11 +32,12 @@ async function call(path: string, init?: RequestInit) {
   return { res, data };
 }
 
-// The mode part of the address (/c/agent, /c/project or /c/studio), so chats open in the same mode
+// The mode part of the address (/c/studio or /c/project), so chats open in the same place; Studio when the address
+// names neither (there is no Agent mode: it is merged into Studio; owner, 2026-12-03)
 function modeBase() {
   const parts = window.location.pathname.split("/");
   const at = ["studio", "project", "agent"].map((m) => parts.indexOf(m)).find((i) => i !== -1);
-  return at !== undefined ? parts.slice(0, at + 1).join("/") : "/c/agent";
+  return at !== undefined ? parts.slice(0, at + 1).join("/") : "/c/studio";
 }
 const inProject = () => window.location.pathname.split("/").some((x) => x === "studio" || x === "project");
 // The desktop app and Classgrid Code: a chat's link there is a local address, so Copy offers its name, ID and project
@@ -268,7 +270,10 @@ function ArchivedChatsDialog({ open, onClose }: { open: boolean; onClose: () => 
     let project: string | null = null;
     if (inProject()) { try { project = sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open"); } catch { /* storage blocked */ } }
     const inStudio = window.location.pathname.split("/").includes("studio");
-    const { res, data } = await call(`/sessions?archived=1${project ? `&project=${project}` : inStudio ? "&project=all&studio=1" : "&mode=agent"}`);
+    // (Studio with no project open: every archived chat Studio lists, the archived conversations of the other list
+    // too, lib/conversations.ts)
+    if (!project && inStudio) { setList(await loadStudioChats<{ id: string; title: string; created_at: string }>(true).catch(() => [])); return; }
+    const { res, data } = await call(`/sessions?archived=1${project ? `&project=${project}` : "&mode=agent"}`);
     setList(res.ok ? data.sessions || [] : []);
   };
   useEffect(() => { if (open) { setList(null); load(); } }, [open]);
@@ -318,6 +323,51 @@ function ArchivedChatsDialog({ open, onClose }: { open: boolean; onClose: () => 
   );
 }
 
+// Studio's buttons at the chat's top right: an icon button (the ⋮ menu, Overview, Share Grid) and a button with a
+// word (Open, Share). One shape, size and hover for all of them
+const headerIconButton = "flex items-center justify-center h-8 w-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer";
+const headerWordButton = "flex items-center gap-1.5 h-8 pl-1.5 pr-2.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer";
+
+/** The Share Grid icon: two circles, each with a line */
+export function ShareGridIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" className={className} aria-hidden="true">
+      <circle cx="6" cy="7" r="3" />
+      <path d="M12 7h8" />
+      <circle cx="6" cy="17" r="3" />
+      <path d="M12 17h8" />
+    </svg>
+  );
+}
+
+// Studio, a conversation (a chat with no project): Agent mode's two sharing buttons (owner, 2026-12-03), made like
+// Studio's own buttons beside them. Share Grid opens the people in this chat as a tab of Studio's right pane (the
+// Studio page opens the tab: studio:open-tab), Share copies a public link (the chat panel's own handler)
+export function StudioShareButtons({ sessionId, onShare }: { sessionId: string; onShare: () => void }) {
+  return (
+    <TooltipProvider delay={250}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("studio:open-tab", { detail: { kind: "share", sessionId } }))} aria-label="Share Grid" className={headerIconButton}>
+            <ShareGridIcon className="h-4 w-4" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Share Grid</TooltipContent>
+      </Tooltip>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          {/* (only the icon while the chat column is narrow, so the buttons stay off the "project / chat" bar) */}
+          <button type="button" onClick={onShare} aria-label="Share" className={headerWordButton}>
+            <Share className="h-4 w-4 shrink-0" />
+            <span className="@max-[44rem]:hidden">Share</span>
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="bottom">Copy a public link</TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
+  );
+}
+
 // Studio: open this same chat on Studio's Project page, /c/studio/project (the same project and chat, with the code editor)
 export function OpenInProjectButton({ sessionId }: { sessionId: string }) {
   const open = async () => {
@@ -341,7 +391,7 @@ export function OpenInProjectButton({ sessionId }: { sessionId: string }) {
             type="button"
             onClick={open}
             aria-label="Open in Project"
-            className="flex items-center gap-1.5 h-8 pl-1.5 pr-2.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer"
+            className={headerWordButton}
           >
             <svg viewBox="0 0 24 24" className="size-[18px] shrink-0" aria-hidden="true">
               <rect width="24" height="24" rx="6" fill="#f97316" />
@@ -372,7 +422,7 @@ export function StudioOverviewButton({ sessionId }: { sessionId: string }) {
         <Tooltip>
           <TooltipTrigger asChild>
             <DropdownMenuTrigger asChild>
-              <button className="flex items-center justify-center h-8 w-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/10 transition-colors cursor-pointer" aria-label="Overview">
+              <button className={headerIconButton} aria-label="Overview">
                 <ClipboardList className="h-4 w-4" />
               </button>
             </DropdownMenuTrigger>

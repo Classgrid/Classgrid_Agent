@@ -181,26 +181,26 @@ interface AppSidebarProps {
   };
 }
 
-// The desktop app has no Agent mode: its main-menu item is "Studio" (config/sidebar.ts), which opens the chat list
-// the same way "Agent" does on the website
+// There is no Agent mode: it is merged into Studio, in the desktop app (2026-11-06) and on the website (owner,
+// 2026-12-03). The main-menu item is "Studio" (config/sidebar.ts), which opens Studio and its chat list.
+// DESKTOP_APP below is only for what the desktop app alone has (its back and forward arrows, its Ctrl+K)
 const DESKTOP_APP = import.meta.env.VITE_DESKTOP === "1";
 // Desktop app's forward button: the furthest place in the history that can be gone forward to
 let lastPlaceIdx = 0;
-const isAgentItem = (label: string) => label === "Agent" || (DESKTOP_APP && label === "Studio");
+const isStudioItem = (label: string) => label === "Studio";
 
 export function AppSidebar({ role, user }: AppSidebarProps) {
   const location = useLocation();
   const navigate = useNavigate();
-  // Desktop app (not the super admin's long menu, not Project mode): every page has Studio's sidebar, with Grids,
-  // Requests and Audit Logs under Library, and no main menu
+  // Desktop app and website (not the super admin's long menu, not Project mode): every page has Studio's sidebar, with
+  // Schedule, Library, Calls and, under them, Grids, Requests and Audit Logs, and no main menu. The website had this
+  // list on every page since 2026-11-13, then with Agent mode's chats; since Agent mode was merged into Studio (owner,
+  // 2026-12-03) it is Studio's list there too, as in the desktop app
   // (Studio's Project page, /c/studio/project, is part of Studio and has its sidebar; only an old /c/project address,
   // which is sent there at once, is left out)
   const oldProjectPath = location.pathname.split("/").includes("project") && !location.pathname.split("/").includes("studio");
-  const studioEverywhere = DESKTOP_APP && import.meta.env.VITE_EDITOR !== "1" && role !== "super_admin" && !oldProjectPath;
+  const studioEverywhere = import.meta.env.VITE_EDITOR !== "1" && role !== "super_admin" && !oldProjectPath;
   const isStudio = location.pathname.split("/").includes("studio") || studioEverywhere;
-  // Website, chat.classgrid.in (Agent and Studio, not Project): the chat list on every page too, with Schedule, Library,
-  // Calls, Grids, Requests and Audit Logs in it and no back button, like the desktop app (owner, 2026-11-13)
-  const listEverywhere = studioEverywhere || (!DESKTOP_APP && import.meta.env.VITE_EDITOR !== "1" && role === "public_chat" && !oldProjectPath);
   // Settings (website and desktop app): its own sidebar, with its sections and a search box (SettingsNav)
   const onSettings = isSettingsPath(location.pathname) && import.meta.env.VITE_EDITOR !== "1";
   const [searchQuery, setSearchQuery] = useState("");
@@ -228,9 +228,6 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
   const canGo = { back: placeIdx > 0, forward: placeIdx < lastPlaceIdx };
   const config = dashboardConfigs.find(c => c.role === role);
 
-  const agentItem = config?.sections.flatMap(s => s.items).find(i => i.label === "Agent");
-  const isAgentPage = agentItem ? location.pathname === agentItem.to : false;
-
   // Local state to track if we are showing the storage menu pane.
   // Defaults to true if we load directly into a storage route.
   const [showStorageMenu, setShowStorageMenu] = useState(location.pathname.startsWith("/superadmin/storage"));
@@ -238,8 +235,8 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteMode, setPaletteMode] = useState<"global" | "chat">("global");
 
-  // Ctrl+K (⌘K on a Mac) opens the same search as the sidebar's search box: the chat history in Agent, Project and
-  // Studio mode
+  // Ctrl+K (⌘K on a Mac) opens the same search as the sidebar's search box: the chat history in Studio and on
+  // its Project page
   const DESKTOP = import.meta.env.VITE_DESKTOP === "1";
   const chatSearchRef = useRef(false);
   chatSearchRef.current = showAgentMenu;
@@ -272,11 +269,11 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
   // Auto-open menus based on route changes
   useEffect(() => {
     setShowStorageMenu(location.pathname.includes("/storage"));
-    // (desktop app: no Agent mode, so an /agent page such as Grids shows the main menu, not a chat list)
-    setShowAgentMenu((!DESKTOP_APP && location.pathname.includes("/agent") && !location.pathname.includes("/agent-reviews")) || location.pathname.split("/").includes("project") || location.pathname.split("/").includes("studio") || listEverywhere);
-  }, [location.pathname, agentItem, listEverywhere]);
+    // (no Agent mode: an /agent page such as Grids, /agent/chat, shows the super admin's main menu, not a chat list)
+    setShowAgentMenu(location.pathname.split("/").includes("project") || location.pathname.split("/").includes("studio") || studioEverywhere);
+  }, [location.pathname, studioEverywhere]);
 
-  // Auto-open Agent menu when first question is sent
+  // The chat list opens when the first question is sent
   useEffect(() => {
     const handleAutoOpen = () => setShowAgentMenu(true);
     window.addEventListener("agent:auto-open-sidebar", handleAutoOpen);
@@ -308,8 +305,8 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
   });
 
   // Only on chat.classgrid.in and superadmin.classgrid.in (the other dashboards are the shut-down ERP)
-  // (desktop app: also in Studio and Project, where its chats now are)
-  const gridsDashboard = /^(chat|superadmin)\./.test(window.location.hostname) || /^\/(agent|superadmin)(\/|$)/.test(window.location.pathname) || (DESKTOP_APP && /^\/c\//.test(window.location.pathname));
+  // (also in Studio and on its Project page, /c/..., where the chats now are)
+  const gridsDashboard = /^(chat|superadmin)\./.test(window.location.hostname) || /^\/(agent|superadmin|c)(\/|$)/.test(window.location.pathname);
   // The Grids page is named "Grids", "Grid" or "Chat" in different dashboards; its address always ends in /chat
   const isGridsItem = (item: { label: string; to?: string }) => /\/chat$/.test(item.to || "") || ["Grids", "Grid", "Chat"].includes(item.label);
 
@@ -326,11 +323,12 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
 
   // Where Grids lives in this dashboard (for the new-message popup)
   const gridsItem = gridsDashboard ? (config?.sections ?? []).flatMap((s) => s.items).find(isGridsItem) : undefined;
-  // Desktop app, Studio (not the super admin's long menu): no back button; the other pages (Grids, Requests, Audit Logs)
-  // are listed under Library instead
-  // (website: Grids, Requests and Audit Logs only in Agent mode's list, not in Studio's, owner 2026-11-13)
-  const studioPages = studioEverywhere || (listEverywhere && !location.pathname.split("/").includes("studio"))
-    ? sectionsWithBadges.flatMap((s) => s.items).filter((item) => !isAgentItem(item.label) && item.label !== "Log out" && item.to)
+  // Studio (not the super admin's long menu): no back button; the other pages (Grids, Requests, Audit Logs) are listed
+  // under Library instead
+  // (website: until 2026-12-03 they were only in Agent mode's list, not in Studio's, owner 2026-11-13; with Agent mode
+  // merged into Studio they are in Studio's list, as in the desktop app, or nothing would lead to them)
+  const studioPages = studioEverywhere
+    ? sectionsWithBadges.flatMap((s) => s.items).filter((item) => !isStudioItem(item.label) && item.label !== "Log out" && item.to)
     : null;
   // (the popup is in the sidebar, so it works on every page; the Grids page's own address is where it opens a chat)
   const gridsPath = gridsItem?.to || (location.pathname.startsWith("/superadmin") ? "/superadmin/chat" : "/chat");
@@ -376,9 +374,10 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
         <SlidingSidebar
           showNested={showStorageMenu || showAgentMenu || onSettings}
           onBack={() => { setShowStorageMenu(false); setShowAgentMenu(false); }}
-          // (desktop app: Studio keeps its back button, the way to Grids, Requests and Audit Logs now that Agent is gone)
-          hideBack={location.pathname.split("/").includes("project") || (!DESKTOP_APP && location.pathname.split("/").includes("studio")) || !!studioPages || onSettings}
-          nestedTitle={showStorageMenu ? "Storage" : showAgentMenu ? (DESKTOP_APP ? "Studio" : "Agent") : ""}
+          // (the super admin's Studio keeps its back button, the way to the main menu now that Agent mode is gone: in
+          // the desktop app since 2026-11-06, on the website since 2026-12-03)
+          hideBack={location.pathname.split("/").includes("project") || !!studioPages || onSettings}
+          nestedTitle={showStorageMenu ? "Storage" : showAgentMenu ? "Studio" : ""}
           mainMenu={
             <>
               {sectionsWithBadges.map((section, index) => (
@@ -408,16 +407,11 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
                               onClick={(e) => {
                                 if (item.label === "Storage") {
                                   setShowStorageMenu(true);
-                                } else if (isAgentItem(item.label)) {
+                                } else if (isStudioItem(item.label)) {
                                   e.preventDefault();
-                                  // Desktop app: Studio always opens Studio (Grids lives at /agent/chat, so the rule below kept
-                                  // the Grids page with Agent's chat list beside it); its list shows once Studio opens
-                                  if (DESKTOP_APP) { if (item.to) navigate(item.to); return; }
-                                  setShowAgentMenu(true);
-                                  // Only navigate to home if we are NOT already somewhere in the agent section
-                                  if (item.to && !(location.pathname.includes("/agent") && !location.pathname.includes("/agent-reviews"))) {
-                                    navigate(item.to);
-                                  }
+                                  // Studio always opens Studio; its chat list shows once Studio opens (the old Agent item
+                                  // stayed on an /agent page such as Grids, /agent/chat, with the chat list beside it)
+                                  if (item.to) navigate(item.to);
                                 }
                               }}
                               render={
@@ -443,14 +437,9 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
                                     to={item.hasNestedNav ? "#" : (item.to || "#")} 
                                     className="flex items-center gap-3 w-full justify-between"
                                     onClick={(e) => {
-                                      if (isAgentItem(item.label)) {
+                                      if (isStudioItem(item.label)) {
                                         e.preventDefault();
-                                        if (DESKTOP_APP) { if (item.to) navigate(item.to); return; } // (as above)
-                                        setShowAgentMenu(true);
-                                        // Only navigate to home if we are NOT already somewhere in the agent section
-                                        if (item.to && !(location.pathname.includes("/agent") && !location.pathname.includes("/agent-reviews"))) {
-                                          navigate(item.to);
-                                        }
+                                        if (item.to) navigate(item.to); // (as above)
                                       } else if (item.hasNestedNav) {
                                         e.preventDefault();
                                         setShowStorageMenu(true);
@@ -537,8 +526,9 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
       {user && <SidebarFooterUser role={role} user={user} />}
       {/* Studio: the same search as the Files tab's "+", starting on Conversations (by project, with groups and pins) */}
       {/* (Classgrid Code: its chats sidebar is narrow, so this search opens in the Agent panel, over the whole window) */}
-      {/* (desktop app, no Agent mode: Studio's search everywhere but Project mode, so Agent chats never show) */}
-      {import.meta.env.VITE_EDITOR === "1" ? null : location.pathname.split("/").includes("studio") || (DESKTOP_APP && !location.pathname.split("/").includes("project"))
+      {/* (no Agent mode: Studio's search on every page that has Studio's sidebar; in the desktop app on every page but
+          Project mode. The website's super admin pages keep their own search of the menu's pages) */}
+      {import.meta.env.VITE_EDITOR === "1" ? null : location.pathname.split("/").includes("studio") || ((DESKTOP_APP || studioEverywhere) && !location.pathname.split("/").includes("project"))
         ? <StudioSearchPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} initialKind="conversations" fileIcon={(name) => <FileBadge name={name} />} />
         : <AiChatSearchPalette open={paletteOpen} onOpenChange={setPaletteOpen} mode={paletteMode} />}
     </Sidebar>

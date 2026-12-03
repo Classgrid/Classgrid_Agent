@@ -65,6 +65,25 @@ export function geminiStreamProvider(model) {
 /** "google/gemini-4-hydrogen" (what the loop sent) -> "gemini-4-hydrogen" (Classgrid's id) */
 export const geminiIdOf = (model) => String(model || "").replace(/^google\//, "");
 
+// A conversation Gemini takes over from another model (the stand-in for a Cloudflare model, cap-fallback.service.js;
+// a voice call that moves to Gemini): its earlier tool calls were made by that other model, so they carry no
+// "thought signature", and Google refuses the whole request for one such call ("Function call is missing a
+// thought_signature in functionCall parts", HTTP 400; read live on 2026-12-03 with gemini-4-hydrogen,
+// gemini-3.8-flash and gemini-3.5-flash-lite). Google's own way for a conversation that comes from another model is
+// this fixed signature in place of a real one; with it all three models went on and answered from the tool's result.
+export const GEMINI_TAKEN_OVER_SIGNATURE = "context_engineering_is_the_way_to_go";
+
+/** Gives every tool call of `messages` that has no thought signature the taken-over one (in place). Returns `messages`. */
+export function signTakenOverCalls(messages) {
+    for (const m of Array.isArray(messages) ? messages : []) {
+        for (const call of Array.isArray(m?.tool_calls) ? m.tool_calls : []) {
+            if (!call || call.extra_content?.google?.thought_signature) continue;
+            call.extra_content = { ...(call.extra_content || {}), google: { ...(call.extra_content?.google || {}), thought_signature: GEMINI_TAKEN_OVER_SIGNATURE } };
+        }
+    }
+    return messages;
+}
+
 // ── Pictures ─────────────────────────────────────────────────────────────────────────────────────────────────────────
 export const GEMINI_IMAGE_MODEL = "gemini-nano-banana-2.1";
 // The shapes Nano Banana takes (Google's image settings, the same set the chat's generate_image offers, minus the

@@ -16,8 +16,9 @@ const JOIN_PATH = /^\/grid\/join\/[A-Za-z0-9_-]{8,64}$/;
 
 type InviteInfo = { sessionId: string; title: string; owner?: { name: string; avatar?: string }; people: number; maxPeople: number; already: boolean; used: boolean };
 
+// (the shared chat opens in Studio: Agent mode is merged into it; owner, 2026-12-03)
 const chatPath = (sessionId: string, role?: string) =>
-  role === "super_admin" || window.location.hostname.startsWith("superadmin.") ? `/superadmin/agent/${sessionId}` : `/agent/${sessionId}`;
+  role === "super_admin" || window.location.hostname.startsWith("superadmin.") ? `/superadmin/studio/${sessionId}` : `/c/studio/${sessionId}`;
 
 /** After login the app lands on the chat page: open a remembered invite from there. */
 export function useResumeGridInvite() {
@@ -101,13 +102,13 @@ export function GridJoinPage() {
           <>
             <h1 className="text-lg font-semibold">This invite can't be opened</h1>
             <p className="text-sm text-muted-foreground">{errorMessage || "This invite is no longer active."}</p>
-            <Button variant="secondary" className="w-full" onClick={() => navigate("/agent")}>Go to Classgrid AI</Button>
+            <Button variant="secondary" className="w-full" onClick={() => navigate("/c/studio")}>Go to Classgrid AI</Button>
           </>
         ) : declined ? (
           <>
             <h1 className="text-lg font-semibold">Invite declined</h1>
             <p className="text-sm text-muted-foreground">You won't be added to this chat.</p>
-            <Button variant="secondary" className="w-full" onClick={() => navigate("/agent")}>Go to Classgrid AI</Button>
+            <Button variant="secondary" className="w-full" onClick={() => navigate("/c/studio")}>Go to Classgrid AI</Button>
           </>
         ) : (
           <>

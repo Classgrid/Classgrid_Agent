@@ -38,7 +38,6 @@
 
 import { primarySupabaseClient } from '../config/supabaseClient.js';
 import accessLogger from '../config/logger.js';
-import OpenAI from 'openai';
 
 /**
  * Creates a new AI chat session.
@@ -140,8 +139,8 @@ export async function saveMessage(sessionId, role, content, fileUrls = [], sende
 // The summary starts with this header, so the chat knows how many messages it covers and sends the model
 // every message after that point (no gap between the summary and the recent messages).
 const MEMORY_HEADER = /^\[Summary of messages 1-(\d+)\]\n/;
-// Every 8 messages one summary of the whole chat is rewritten (User facts + Task state): by DeepSeek V4 Flash until
-// the end of November 2026, by Claude Haiku from 1 December with DeepSeek Flash as the backup (see haikuWritesSummary).
+// Every 8 messages one summary of the whole chat is rewritten (User facts + Task state): by a Gemini model since
+// 3 December 2026, with Claude Haiku and then DeepSeek Flash as the backups (see MEMORY_GEMINI_MODEL).
 const MEMORY_EVERY = 8;
 const MEMORY_MESSAGE_CHARS = 3000;
 const MEMORY_FLASH_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
@@ -252,38 +251,61 @@ async function summarizeWithFlash(input, desktop = false) {
         maxTokens: desktop ? 8000 : 3000, // Flash reasons first; leave room for the memory after the reasoning
         maxToolDepth: 0,
         timeoutMs: 90000,
-        // (the day is not used up, but the Cloudflare cap had no room for this request: Claude Haiku writes the summary,
-        // or Sonnet when the Model manager has Haiku off; nothing when the super admin switched Claude off)
+        // (DeepSeek Flash is the last one asked: Gemini and Claude Haiku have both failed, or can't be used, by the
+        // time it writes, so it has no stand-in. A summary the cap refuses is written at the next update.)
+    });
+    // (its Cloudflare tokens are not written to AiUsageLog; the Cloudflare daily Neuron cap counts them itself, when the
+    // request is sent: cfAiFetch. They used to be counted here a second time.)
+    return String(result.answer || "").trim();
+}
+
+// What a Gemini or a Claude model's summary cost is kept in the usage log (no person is charged for the summary), so
+// it shows with the models' use. `provider`: "google" or "anthropic".
+function logSummaryUsage(model, usage, provider = "anthropic") {
+    if (!(usage?.total_tokens > 0)) return;
+    import('../models/AiUsageLog.js').then(({ default: AiUsageLog }) => AiUsageLog.create({
+        organization_id: null, userId: null, provider, model, feature: "other",
+        promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0,
+        totalTokens: usage.total_tokens, success: true, metadata: { purpose: "chat_summary" },
+    })).catch((e) => console.error("[Memory Agent] usage log failed:", e.message));
+}
+
+// Who writes the chat's summary (owner, 2026-12-03: "use Gemini model for making summary", "chain Gemini - Claude -
+// Cloudflare"): a Gemini model on Google Cloud first (paid from the Google for Startups credit, services/
+// gemini.service.js), then Claude Haiku, then DeepSeek Flash on Cloudflare. From 1 December 2026 Claude Haiku wrote
+// it with DeepSeek Flash as the backup (owner, 2026-11-17), and before that DeepSeek Flash with Mistral Nemo.
+// Gemini 3.8 Flash: the summary is what a long chat goes on from, so it is not left to the smallest model.
+const MEMORY_GEMINI_MODEL = "gemini-3.8-flash";
+const MEMORY_HAIKU_MODEL = "claude-haiku-5-5";
+
+// Gemini writes the summary. When it fails twice, Claude Haiku finishes in the same request (the chat loop's stand-in,
+// llm-stream.js), unless the super admin switched Claude or Haiku off. Returns { summary, model }; throws when
+// neither could write it, or when there is no Google Cloud key.
+async function summarizeWithGemini(input, desktop = false) {
+    const { geminiEnabled, geminiStreamProvider } = await import('./gemini.service.js');
+    if (!geminiEnabled()) throw new Error("GEMINI_CLOUD_API_KEY is not set");
+    const { streamChat } = await import('./llm-stream.js');
+    const result = await streamChat({
+        provider: geminiStreamProvider(MEMORY_GEMINI_MODEL),
+        messages: [
+            { role: "system", content: desktop ? DESKTOP_MEMORY_INSTRUCTIONS : MEMORY_INSTRUCTIONS },
+            { role: "user", content: input }
+        ],
+        tools: [],
+        maxTokens: desktop ? 8000 : 3000, // (its thinking is written inside this too: room for the memory after it)
+        maxToolDepth: 0,
+        timeoutMs: 90000,
         capStandIn: async () => {
             const m = await import('./cap-fallback.service.js');
             const model = m.claudeFor("small", await m.claudeSwitches());
             return model ? { model } : null;
         }
     });
-    // (its Cloudflare tokens are not written to AiUsageLog; the Cloudflare daily Neuron cap counts them itself, when the
-    // request is sent: cfAiFetch. They used to be counted here a second time. A Claude stand-in's tokens are kept in the
-    // usage log, like Haiku's own summaries.)
-    if (result.standIn) logSummaryUsage(result.servedModel || result.standIn.model, result.usage);
-    return String(result.answer || "").trim();
+    const model = result.standIn ? result.servedModel || result.standIn.model : MEMORY_GEMINI_MODEL;
+    // (a summary Claude finished: Gemini's failed rounds used nothing that is counted, the usage is Claude's)
+    logSummaryUsage(model, result.usage, result.standIn ? "anthropic" : "google");
+    return { summary: String(result.answer || "").trim(), model };
 }
-
-// What a Claude model's summary cost is kept in the usage log (no person is charged for the summary), so it shows with
-// the models' use
-function logSummaryUsage(model, usage) {
-    if (!(usage?.total_tokens > 0)) return;
-    import('../models/AiUsageLog.js').then(({ default: AiUsageLog }) => AiUsageLog.create({
-        organization_id: null, userId: null, provider: "anthropic", model, feature: "other",
-        promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0,
-        totalTokens: usage.total_tokens, success: true, metadata: { purpose: "chat_summary" },
-    })).catch((e) => console.error("[Memory Agent] usage log failed:", e.message));
-}
-
-// From 1 December 2026 (India time) the chat's summary is written by Claude Haiku, and DeepSeek Flash is only the
-// backup (owner, 2026-11-17: "from next month don't use the DeepSeek model for summary, use Claude Haiku for it and
-// DeepSeek Flash as only backup"). Until then it stays as it was: DeepSeek Flash, then Mistral Nemo.
-const MEMORY_HAIKU_MODEL = "claude-haiku-5-5";
-const HAIKU_SUMMARY_FROM_MS = Date.UTC(2026, 10, 30, 18, 30); // 1 Dec 2026, 12:00 am India time
-export const haikuWritesSummary = (now = Date.now()) => now >= HAIKU_SUMMARY_FROM_MS;
 
 async function summarizeWithHaiku(input, desktop = false) {
     const { streamClaudeChat } = await import('./llm-stream-anthropic.js');
@@ -302,18 +324,6 @@ async function summarizeWithHaiku(input, desktop = false) {
     return String(result.answer || "").trim();
 }
 
-// Fallback when DeepSeek V4 Flash is unavailable.
-async function summarizeWithMistral(input, desktop = false) {
-    const mistralKey = process.env.MISTRAL_API_KEY || process.env.MISTRAL_API_KEY_2;
-    if (!mistralKey) throw new Error("MISTRAL_API_KEY is not set");
-    const openai = new OpenAI({ apiKey: mistralKey, baseURL: "https://api.mistral.ai/v1" });
-    const response = await openai.chat.completions.create({
-        model: "open-mistral-nemo",
-        messages: [{ role: "system", content: desktop ? DESKTOP_MEMORY_INSTRUCTIONS : MEMORY_INSTRUCTIONS }, { role: "user", content: input }]
-    });
-    return String(response.choices?.[0]?.message?.content || "").trim();
-}
-
 const DESKTOP_SUMMARY_CHARS = 30000; // this much new text since the last summary is summarized now in the desktop app
 // (messagesFrom(n): the chat's messages from place n on, read from the database only here, when they are needed)
 async function grewBig(sessionId, messagesFrom) {
@@ -329,7 +339,7 @@ async function grewBig(sessionId, messagesFrom) {
 
 /**
  * Background worker that keeps each chat's long-term memory: every 8 messages it updates the previous
- * summary with the messages since then (DeepSeek V4 Flash, Mistral Nemo as fallback).
+ * summary with the messages since then (a Gemini model, then Claude Haiku, then DeepSeek V4 Flash).
  */
 export async function triggerMemoryAgent(sessionId, { force = false } = {}) {
     if (!sessionId) return false;
@@ -408,33 +418,33 @@ export async function triggerMemoryAgent(sessionId, { force = false } = {}) {
         ].join("\n\n");
 
         console.log(`[Memory Agent] Updating memory for session ${sessionId} (messages ${covered + 1}-${total})...`);
+        // Gemini first; Claude Haiku when Gemini fails or can't be used; DeepSeek Flash only when both wrote nothing
         let summary = "";
-        let usedModel = MEMORY_FLASH_MODEL;
-        // (also before December whenever Cloudflare's free Neurons of the day are used up: cap-fallback.service.js)
-        // (not when the super admin switched Claude off: claudeSwitches)
-        const capped = await import('./cap-fallback.service.js').then(async (m) => m.claudeWhenCapped("small", await m.claudeSwitches())).catch(() => null);
-        if (haikuWritesSummary() || capped) {
-            // Claude Haiku first; DeepSeek Flash only when Haiku fails or writes nothing
+        let usedModel = MEMORY_GEMINI_MODEL;
+        let claudeAsked = false; // (Gemini's request already hands a failed summary to Claude Haiku)
+        try {
+            const { geminiEnabled } = await import('./gemini.service.js');
+            if (geminiEnabled()) {
+                claudeAsked = true;
+                const written = await summarizeWithGemini(input, desktop);
+                summary = written.summary;
+                usedModel = written.model;
+            }
+        } catch (e) {
+            console.warn(`[Memory Agent] Gemini failed, and Claude Haiku after it: ${e.message}`);
+        }
+        if (!summary && !claudeAsked) {
+            // (no Google Cloud key: Claude Haiku writes it, as it did from 1 December 2026)
             usedModel = MEMORY_HAIKU_MODEL;
             try {
                 summary = await summarizeWithHaiku(input, desktop);
             } catch (e) {
                 console.warn(`[Memory Agent] Claude Haiku failed, using DeepSeek Flash: ${e.message}`);
             }
-            if (!summary) {
-                usedModel = MEMORY_FLASH_MODEL;
-                summary = await summarizeWithFlash(input, desktop);
-            }
-        } else {
-            try {
-                summary = await summarizeWithFlash(input, desktop);
-            } catch (e) {
-                console.warn(`[Memory Agent] DeepSeek V4 Flash failed, using Mistral Nemo: ${e.message}`);
-            }
-            if (!summary) {
-                usedModel = "open-mistral-nemo";
-                summary = await summarizeWithMistral(input, desktop);
-            }
+        }
+        if (!summary) {
+            usedModel = MEMORY_FLASH_MODEL;
+            summary = await summarizeWithFlash(input, desktop);
         }
         if (!summary) throw new Error("empty summary");
 

@@ -272,6 +272,13 @@ async function askReader(input) {
         maxTokens: 3000, // (Flash reasons first; room for the JSON after the reasoning)
         maxToolDepth: 0,
         timeoutMs: 60000,
+        // (the Cloudflare cap had no room, or the model failed: a small Gemini model reads instead, and a small Claude
+        // model when Gemini can't; owner, 2026-12-03: "chain Gemini - Claude - Cloudflare")
+        geminiStandIn: async () => {
+            const m = await import("./cap-fallback.service.js");
+            const model = m.geminiFor("small", await m.claudeSwitches());
+            return model ? { model } : null;
+        },
         // (the Cloudflare cap had no room: a small Claude model reads instead, or nothing when Claude is switched off)
         capStandIn: async () => {
             const m = await import("./cap-fallback.service.js");
@@ -281,7 +288,7 @@ async function askReader(input) {
     });
     if (result.standIn && result.usage?.total_tokens > 0) {
         import("../models/AiUsageLog.js").then(({ default: AiUsageLog }) => AiUsageLog.create({
-            organization_id: null, userId: null, provider: "anthropic", model: result.servedModel || result.standIn.model, feature: "other",
+            organization_id: null, userId: null, provider: result.standIn.provider === "gemini" ? "google" : "anthropic", model: result.servedModel || result.standIn.model, feature: "other",
             promptTokens: result.usage.prompt_tokens || 0, completionTokens: result.usage.completion_tokens || 0,
             totalTokens: result.usage.total_tokens, success: true, metadata: { purpose: "memory_notes" },
         })).catch((e) => console.error("[Memory notes] usage log failed:", e.message));

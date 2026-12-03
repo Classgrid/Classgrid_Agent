@@ -1,0 +1,271 @@
+/* The website's chat layout (owner, 2026-12-03): the icon strip on the far left and the strip under Studio's message
+   box. The colours are Classgrid's own in both themes: the reference prototype's dark colours were tried on the page
+   and the sidebar and taken out again the same day (owner: "re-add our colours"); the message box keeps the look it
+   has in global.css (.cg-composer).
+
+   html:is(.studio-colors, .desktop-app):not(.cg-editor) is the website only (main.tsx; the desktop app and Classgrid Code have html.desktop-app). This
+   file is loaded right after global.css. */
+
+/* ── 4. The icon strip on the far left (website, both themes, from 768px up) ───────────────────────────────────── */
+/* The strip is 52px wide and fixed to the left edge (AgentSidebar.tsx, #cg-icon-strip). While it is on the page the
+   app starts to its right: the sidebar moves over by 52px and so does everything beside it. A sidebar slid off the
+   screen (closed) stays off it. */
+#cg-icon-strip {
+  background-color: var(--sidebar-background);
+  border-right: 1px solid var(--sidebar-border, rgba(0, 0, 0, 0.08));
+}
+@media (min-width: 768px) {
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar-wrapper"] {
+    padding-left: 52px;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar-container"][data-side="left"] {
+    left: 52px;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-collapsible="offcanvas"] [data-slot="sidebar-container"][data-side="left"] {
+    left: calc(var(--sidebar-width) * -1);
+  }
+}
+/* The strip's colours (website).
+   Dark: black, no line beside it; icons #afafaf, white on a dark grey when hovered (#1f1f1f) or open (#2a2a2a), as
+   the owner's reference screen.
+   Light: the light counterparts of the same parts, NOT the dark ones (owner, 2026-12-03). The strip is Classgrid's own
+   warm grey, one step darker than the sidebar beside it (#efefea): #e0e0d9, hovered #d5d5cd, open #cacac1 with a
+   #0d0d0d icon, icons #55554f. Until that afternoon it was a cold near-white (#f9f9f9, hovered #ececec, open
+   #e3e3e3), and with the sidebar and the chat the whole page read as white (owner, with a screenshot: "whole white,
+   does not look good... one different colour that matches ours"). The sidebar and the chat keep their colours. */
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) #cg-icon-strip {
+  background-color: #000000;
+  border-right: 0;
+  color: #afafaf;
+  --sidebar-foreground: #afafaf;
+  --color-sidebar-foreground: #afafaf;
+  --sidebar-accent: #2a2a2a;
+  --color-sidebar-accent: #2a2a2a;
+  --sidebar-accent-foreground: #ffffff;
+  --color-sidebar-accent-foreground: #ffffff;
+  --sidebar-primary: #ededed;
+  --color-sidebar-primary: #ededed;
+  --muted-foreground: #afafaf;
+  --color-muted-foreground: #afafaf;
+  --foreground: #ededed;
+  --color-foreground: #ededed;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) #cg-icon-strip button {
+  color: #afafaf;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) #cg-icon-strip button:hover {
+  background-color: #1f1f1f;
+  color: #ffffff;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) #cg-icon-strip button[aria-current="page"] {
+  background-color: #2a2a2a;
+  color: #ffffff;
+}
+html:is(.studio-colors, .desktop-app):not(.dark):not(.cg-editor) #cg-icon-strip {
+  background-color: #e0e0d9;
+  border-right: 1px solid rgba(13, 13, 13, 0.08);
+  color: #55554f;
+  --sidebar-foreground: #55554f;
+  --color-sidebar-foreground: #55554f;
+  --sidebar-accent: #cacac1;
+  --color-sidebar-accent: #cacac1;
+  --sidebar-accent-foreground: #0d0d0d;
+  --color-sidebar-accent-foreground: #0d0d0d;
+  --sidebar-primary: #0d0d0d;
+  --color-sidebar-primary: #0d0d0d;
+  --muted-foreground: #55554f;
+  --color-muted-foreground: #55554f;
+  --foreground: #0d0d0d;
+  --color-foreground: #0d0d0d;
+}
+html:is(.studio-colors, .desktop-app):not(.dark):not(.cg-editor) #cg-icon-strip button {
+  color: #55554f;
+}
+html:is(.studio-colors, .desktop-app):not(.dark):not(.cg-editor) #cg-icon-strip button:hover {
+  background-color: #d5d5cd;
+  color: #0d0d0d;
+}
+html:is(.studio-colors, .desktop-app):not(.dark):not(.cg-editor) #cg-icon-strip button[aria-current="page"] {
+  background-color: #cacac1;
+  color: #0d0d0d;
+}
+/* While the open section has put its own actions into the strip (the Library), the other pages (Grids, Requests,
+   Audit Logs) step aside: one section's actions at a time */
+#cg-icon-strip:has(#cg-strip-slot > *) .cg-strip-pages {
+  display: none;
+}
+
+/* ── 5. The strip tucked under Studio's message box on a new chat (AskAiPanel.tsx: .cg-composer-strip) ─────────── */
+/* Its colours are the box's own variables (global.css, .cg-composer): the old project tab's greys in light mode and
+   in the desktop app, #1b1b1b with #cdcdcd text in the website's dark theme */
+.cg-composer-strip {
+  background-color: var(--cgc-strip);
+  color: var(--cgc-strip-text);
+  border: 1px solid var(--cgc-strip-edge);
+  border-top-width: 0;
+}
+.cg-composer-strip .cg-composer-strip-btn,
+.cg-composer-strip button {
+  color: inherit;
+  transition: color 150ms;
+}
+.cg-composer-strip .cg-composer-strip-btn:hover,
+.cg-composer-strip button:hover {
+  color: var(--cgc-strip-on);
+}
+/* (the project picker inside the strip: the strip's own text size, like its Files and Plugins) */
+.cg-composer-strip button {
+  font-size: 0.875rem;
+  line-height: 1.25rem;
+}
+
+/* ── 6. Studio's message box: the blue voice button and the send button ────────────────────────────────────────── */
+/* (blue in both themes; in the website's dark theme the reference's #2c67c5 and its white send button with a black
+   arrow) */
+.cg-composer-voice {
+  background-color: #2c67c5;
+}
+.cg-composer-voice:hover {
+  background-color: #3573d6;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-composer-send {
+  background-color: #ededed;
+  color: #000000;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-composer-send:hover {
+  background-color: #ffffff;
+}
+/* (the typed text and its hint, as the reference: #ededed and #afafaf) */
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-composer-input {
+  color: #ededed;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-composer-input::placeholder,
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) .cg-composer .cg-composer-input:empty::before {
+  color: #afafaf;
+}
+
+/* ── 7. The sidebar's chat list in dark (website): the reference's colours (owner, 2026-12-03) ─────────────────── */
+/* From the prototype's sidebar (ChatApp.tsx 413-437 and its SideItem): the panel #141414 with a white 8% line on its
+   right, the title #ededed, section names #afafaf, a chat's name #ededed at 80%, the hovered row #212121, the open
+   row #2a2a2a with #ededed text, icons #afafaf, the scrollbar a #3a3a3a thumb on a clear track. Only the sidebar:
+   the chat area and the rest of the dark theme stay Classgrid's own. */
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] {
+  --sidebar-background: #141414;
+  --color-sidebar: #141414;
+  --sidebar-accent: #212121;
+  --color-sidebar-accent: #212121;
+  --sidebar-foreground: rgba(237, 237, 237, 0.8);
+  --color-sidebar-foreground: rgba(237, 237, 237, 0.8);
+  --sidebar-accent-foreground: #ededed;
+  --color-sidebar-accent-foreground: #ededed;
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --color-sidebar-border: rgba(255, 255, 255, 0.08);
+  --foreground: #ededed;
+  --color-foreground: #ededed;
+  --muted-foreground: #afafaf;
+  --color-muted-foreground: #afafaf;
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+/* a chat's row: its name at rest, the open one */
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:not([data-active]):not(:hover) {
+  color: rgba(237, 237, 237, 0.8);
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"]:hover:not([data-active]) {
+  background-color: #212121;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] [data-slot="sidebar-menu-button"][data-active] {
+  background-color: #2a2a2a;
+  color: #ededed;
+}
+/* section names (Pinned, Conversations, Mastero projects, Projects) */
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] :is(span, button)[class~="text-xs"][class~="font-medium"][class~="text-muted-foreground/70"] {
+  color: #afafaf;
+}
+/* (the list's scrollbar: section 11, with the chat's, in both themes) */
+
+/* ── 8. A closed sidebar is fully closed on the website (owner, 2026-12-03) ────────────────────────────────────── */
+/* With the icon strip on the page, closing the sidebar hides it completely: no narrow column of icons beside the
+   strip. The button in the top bar opens it again. */
+@media (min-width: 768px) {
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-gap"] {
+    width: 0 !important;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-container"] {
+    display: none !important;
+  }
+}
+
+/* ── 9. In the Library the chat list is not shown (website; owner, 2026-12-03) ─────────────────────────────────── */
+/* While the Library has its own views in the strip, the sidebar with the chats is hidden: the strip is the Library's
+   whole menu and the files take the rest of the page. Home in the strip brings the chats back. */
+@media (min-width: 768px) {
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
+    width: 0 !important;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar"] [data-slot="sidebar-container"] {
+    display: none !important;
+  }
+  /* (and with no sidebar to open there, its button in the page's top bar is not shown either) */
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar-trigger"] {
+    display: none !important;
+  }
+}
+
+/* ── 10. The chat list is not shown on the other pages either (website; owner, 2026-12-03) ─────────────────────── */
+/* Calls, Grids, Requests and Audit Logs are pages of their own: the list of chats beside them made no sense. There
+   the strip is the whole menu, and the page takes the rest of the window (the strip says which section is open:
+   data-section, AgentSidebar.tsx). The chat list stays beside the chat (Home) and on the Project page. */
+@media (min-width: 768px) {
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
+    width: 0 !important;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar"] [data-slot="sidebar-container"] {
+    display: none !important;
+  }
+  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar-trigger"] {
+    display: none !important;
+  }
+}
+
+/* ── 11. Scrollbars (website, BOTH themes; owner, 2026-12-03) ──────────────────────────────────────────────────── */
+/* The slim scrollbar of the reference: only a thumb on a clear track, no arrow buttons. Dark: a #3a3a3a thumb; light:
+   the same thing in Classgrid's warm grey (#c4c4bb). First it was set for the dark sidebar only, so light mode and the
+   chat kept the old wide scrollbar with its arrows: now the sidebar's list, the chat, the message box's text, the
+   right pane and the menus all have it, in light and in dark. (scrollbar-color makes the browser draw its own slim
+   scrollbar and leave global.css's ::-webkit-scrollbar rules, the old look, out of it.) */
+html:is(.studio-colors, .desktop-app):not(.cg-editor) {
+  --cg-scroll-thumb: #c4c4bb;
+  --cg-scroll-thumb-menu: #b5b5ab;
+}
+html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) {
+  --cg-scroll-thumb: #3a3a3a;
+  --cg-scroll-thumb-menu: #555555;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"] *,
+html:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] *,
+html:is(.studio-colors, .desktop-app):not(.cg-editor) .chat-scrollbar,
+html:is(.studio-colors, .desktop-app):not(.cg-editor) .custom-scrollbar {
+  scrollbar-color: var(--cg-scroll-thumb) transparent;
+}
+html:is(.studio-colors, .desktop-app):not(.cg-editor) :is([role="menu"], [role="listbox"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"]),
+html:is(.studio-colors, .desktop-app):not(.cg-editor) :is([role="menu"], [role="listbox"], [data-slot="dropdown-menu-content"], [data-slot="popover-content"]) * {
+  scrollbar-color: var(--cg-scroll-thumb-menu) transparent;
+}
+
+/* ── 12. The desktop app (owner, 2026-12-03: "add all things to desktop app") ──────────────────────────────────── */
+/* Every rule above reaches the desktop app too (html.desktop-app), never Classgrid Code's panel (.cg-editor). One
+   thing differs there: the app's own top bar is 40px high and the page starts under it (global.css, #root), so the
+   strip and the edge that is dragged, which are placed on the window itself, start under that bar as well. */
+html.desktop-app:not(.cg-editor) #cg-icon-strip,
+html.desktop-app:not(.cg-editor) .cg-strip-edge {
+  top: 40px;
+}
+
+/* ── 13. Classgrid Code's Agent panel and the extension (owner, 2026-12-03) ────────────────────────────────────── */
+/* The panel takes the editor's own theme, so it gets no colours from above; it does get the slim scrollbar, its
+   thumb mixed from the theme's text colour so it suits any editor theme, light or dark. */
+html.cg-editor .chat-scrollbar,
+html.cg-editor .custom-scrollbar,
+html.cg-editor [data-slot="sidebar-container"] * {
+  scrollbar-color: color-mix(in oklab, var(--foreground) 28%, transparent) transparent;
+}

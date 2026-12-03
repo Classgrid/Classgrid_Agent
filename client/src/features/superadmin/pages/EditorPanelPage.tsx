@@ -11,6 +11,7 @@ import { StudioReviewModal } from "@/features/superadmin/components/StudioReview
 import { FileBadge } from "@/features/superadmin/components/StudioFilesView";
 import { OPEN_PROJECT_FILE_EVENT, REVIEW_CHECKPOINT_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 import { remember } from "@/features/superadmin/utils/projectCopies";
+import { ChatImageViewer } from "@/components/ai/components/ChatImageViewer";
 
 type EditorDesktop = {
   editorFolder?: string | null;
@@ -163,6 +164,8 @@ export function EditorPanelPage() {
   return (
     <div className="cg-editor-panel h-[100dvh] bg-background">
       <AskAiPanel open onOpenChange={() => {}} variant="overlay" hideClearChat overlayWidth={width} />
+      {/* (a picture opened from the chat: the image viewer over the panel, as in Studio) */}
+      <ChatImageViewer />
       {/* "Undo" under an answer asks here and puts the files back ("Review" opens the editor's Review tab above) */}
       <StudioReviewModal projectId={projectId} />
       <StudioSearchPalette

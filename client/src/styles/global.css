@@ -589,20 +589,74 @@
   html.desktop-app.cg-editor.cg-editor-theme:not(.dark) [class~="bg-[#F9F8F7]"]:not(.cg-incognito, .cg-incognito *) {
     background-color: var(--vscode-input-background) !important;
   }
-  /* Desktop app, Studio in Incognito (AskAiPanel sets body.cg-incognito-on): Studio's floating sidebar button (above
-     the Incognito frame) is hidden, as Agent's is */
+  /* Studio in Incognito, desktop app and website (AskAiPanel sets body.cg-incognito-on): Studio's floating sidebar
+     button and its "project / chat" bar (above the Incognito frame) are hidden, as Agent's sidebar button was */
   body.cg-incognito-on .studio-sidebar-btn {
     display: none !important; /* (beats the top bar's own flex class) */
   }
-  /* Studio's grey chat layers (above) are undone inside the Incognito frame, so it has Agent mode's colours */
-  html.dark.desktop-app.studio-mode .studio-chat .cg-incognito [class*="dark:!bg-[#000000]"] {
-    background-color: #000000 !important;
+  /* Studio's Incognito has Studio's own colours (owner, 2026-12-03: what comes from Agent mode takes Studio's look):
+     its frame has no .cg-incognito class (AskAiPanel: cg-incognito-studio), so Studio's greys above reach everything
+     in it. Until then three rules here undid those greys inside the frame, to give it Agent mode's colours. */
+  /* Studio's message box (AskAiPanel: .cg-composer; the shape of the owner's prototype, 2026-12-03: a 28px round box,
+     the text on top, one row of round 36px buttons under it and, on a new chat, a strip tucked under the box).
+     Its colours are Classgrid's own in light mode and in the desktop app: the box keeps its own colour classes, and
+     the parts below take the theme's variables. Only the website's dark theme (html.dark.studio-colors) has the
+     prototype's colours, and the ones no theme variable carries are set here, in one place. */
+  .cg-composer {
+    --cgc-btn: var(--muted-foreground); /* the row's round buttons */
+    --cgc-btn-on: var(--foreground);
+    --cgc-btn-soft: color-mix(in oklab, var(--muted-foreground) 70%, transparent); /* (the thinking level after the model's name) */
+    --cgc-btn-hover: color-mix(in oklab, var(--muted) 80%, transparent);
+    --cgc-btn-open: var(--muted);
+    --cgc-placeholder: currentColor; /* (the text's colour at half strength, as before) */
+    --cgc-placeholder-opacity: 0.5;
+    --cgc-strip: rgba(0, 0, 0, 0.045); /* (the colours of the project tab that sat on top of the box) */
+    --cgc-strip-edge: rgba(0, 0, 0, 0.16);
+    --cgc-strip-text: var(--muted-foreground);
+    --cgc-strip-on: var(--foreground);
   }
-  html.dark.desktop-app.studio-mode .studio-chat .cg-incognito [class*="dark:!bg-[#0f0f0f]"] {
-    background-color: #0f0f0f !important;
+  .dark .cg-composer {
+    --cgc-strip: rgba(255, 255, 255, 0.06);
+    --cgc-strip-edge: rgba(255, 255, 255, 0.2);
   }
-  html.desktop-app.studio-mode:not(.dark) .studio-chat .cg-incognito [class*="!bg-[#fafafa]"] {
-    background-color: #fafafa !important;
+  html.dark.studio-colors .cg-composer,
+  html.dark.desktop-app:not(.cg-editor) .cg-composer {
+    --cgc-btn: var(--foreground);
+    --cgc-btn-soft: var(--muted-foreground);
+    --cgc-btn-hover: #2f2f2f;
+    --cgc-btn-open: #3a3a3a;
+    --cgc-placeholder: #afafaf;
+    --cgc-placeholder-opacity: 1;
+    --cgc-strip: #1b1b1b;
+    --cgc-strip-edge: transparent;
+    --cgc-strip-text: #cdcdcd;
+    --cgc-strip-on: #ffffff;
+  }
+  /* (the box itself: its grey and a hairline edge inside it, no border. Flat, like the light box: no soft ring, no
+     shadow, no typing outline; owner, 2026-12-03. Named this exactly so it beats Studio's grey for the box above.
+     Incognito keeps its dashed edge) */
+  html.dark.studio-colors .studio-chat .cg-composer .cg-composer-box,
+  html.dark.desktop-app:not(.cg-editor) .studio-chat .cg-composer .cg-composer-box {
+    background-color: #212121 !important;
+    box-shadow: inset 0 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+  }
+  html.dark.studio-colors .studio-chat .cg-composer .cg-composer-box:not(.cg-composer-incognito),
+  html.dark.desktop-app:not(.cg-editor) .studio-chat .cg-composer .cg-composer-box:not(.cg-composer-incognito) {
+    border-width: 0 !important;
+  }
+  html.dark.studio-colors .studio-chat .cg-composer .cg-composer-box.cg-composer-incognito,
+  html.dark.desktop-app:not(.cg-editor) .studio-chat .cg-composer .cg-composer-box.cg-composer-incognito {
+    box-shadow: none !important;
+  }
+  /* (while the mic records, the hint is not shown under the timer and the sound wave) */
+  .cg-composer-input.cg-composer-recording:empty::before,
+  .cg-composer-input.cg-composer-recording::placeholder {
+    color: transparent !important;
+    opacity: 0 !important;
+  }
+  .cg-composer-input:empty::before {
+    color: var(--cgc-placeholder);
+    opacity: var(--cgc-placeholder-opacity) !important; /* (beats the input's own half strength) */
   }
   /* Studio Mode: the sidebar button and "project / chat" stay on the solid top bar while the chat scrolls (owner,
      2026-11-30: "don't hide it when I scroll"; they used to fade out). The bar has a line under it. */

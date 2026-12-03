@@ -78,9 +78,11 @@ function NavigateWithQuery({ to, replace }: { to: string, replace?: boolean }) {
   return <Navigate to={{ pathname: to, search }} replace={replace} />;
 }
 
-// The desktop app has no Agent mode (owner, 2026-11-06): every Agent address (an old link, a saved place, a back
-// button, a reload) and every unknown page opens Studio instead, never a 404, keeping a chat it names (a shared chat,
-// Schedule or Library); super admins stay under /superadmin. The website keeps Agent mode
+// There is no Agent mode: it is merged into Studio, in the desktop app (owner, 2026-11-06) and on the website (owner,
+// 2026-12-03). Every Agent address (an old link, a bookmark, a saved place, a back button, a reload) opens Studio
+// instead, keeping the chat it names (a shared chat, Schedule, Library or Calls) and its query (?buy=, ?q=, ?welcome=);
+// super admins stay under /superadmin.
+// Only the desktop app also sends every unknown page to Studio, never a 404; the website keeps its "not found" page
 const DESKTOP = import.meta.env.VITE_DESKTOP === "1";
 function ToStudio() {
   const { pathname, search } = useLocation();
@@ -90,7 +92,7 @@ function ToStudio() {
   const rest = chat && !["agent", "studio", "project"].includes(chat) ? `/${chat}${named?.[2] || ""}` : "";
   return <Navigate to={{ pathname: base + rest, search }} replace />;
 }
-const agentPage = DESKTOP ? <ToStudio /> : <DashboardHomePage />;
+const agentPage = <ToStudio />;
 // Project is part of Studio (owner, 2026-11-16): its page is /c/studio/project (super admins /superadmin/studio/project),
 // with Studio's sidebar, search and icon. An old /c/project link (a bookmark, an email, the phone app, the desktop app's
 // saved place) opens it there, keeping its chat and its query (?github_app=, ?openFolder=)
@@ -102,14 +104,13 @@ function ToStudioProject() {
 }
 
 // The link sent on WhatsApp after a call (chat.classgrid.in/calls/<id>) opens the call's read-only record under
-// Calls: in Studio in the desktop app, in Agent mode on the website (owner, 2026-11-09)
+// Calls, in Studio (owner, 2026-11-09; on the website too since Agent mode was merged into Studio, 2026-12-03)
 function ToCalls() {
   const { pathname, search } = useLocation();
   const rest = pathname.replace(/^\/calls/, "");
-  return <Navigate to={{ pathname: `${DESKTOP ? "/c/studio/calls" : "/agent/calls"}${rest}`, search }} replace />;
+  return <Navigate to={{ pathname: `/c/studio/calls${rest}`, search }} replace />;
 }
 
-import { DashboardHomePage } from "@/features/superadmin/pages/DashboardHomePage";
 import { ProjectModePage } from "@/features/superadmin/pages/ProjectModePage";
 import { EditorPanelPage } from "@/features/superadmin/pages/EditorPanelPage";
 import { EditorSettingsPage } from "@/features/superadmin/pages/EditorSettingsPage";
@@ -358,7 +359,7 @@ export function AppRouter() {
 
         {/* NEW SUPER ADMIN SHELL */}
         <Route element={<SuperAdminLayout />}>
-          <Route path="/superadmin/dashboard" element={<NavigateWithQuery to={DESKTOP ? "/superadmin/studio" : "/superadmin/agent"} replace />} />
+          <Route path="/superadmin/dashboard" element={<NavigateWithQuery to="/superadmin/studio" replace />} />
           <Route path="/superadmin/agent" element={agentPage} />
           <Route path="/superadmin/project" element={<ToStudioProject />} />
           <Route path="/superadmin/project/:sessionId" element={<ToStudioProject />} />
@@ -366,7 +367,7 @@ export function AppRouter() {
           <Route path="/superadmin/studio/project/:sessionId" element={<ProjectModePage />} />
           <Route path="/superadmin/studio" element={<StudioModePage />} />
           <Route path="/superadmin/studio/:sessionId" element={<StudioModePage />} />
-          {/* (desktop: Schedule's pages live in Studio, /superadmin/studio/schedule/<id>) */}
+          {/* (Schedule's, Library's and Calls' pages live in Studio, /superadmin/studio/schedule/<id>) */}
           <Route path="/superadmin/studio/:sessionId/*" element={<StudioModePage />} />
           <Route path="/superadmin/agent/:sessionId" element={agentPage} />
           <Route path="/superadmin/agent/:sessionId/*" element={agentPage} />
@@ -437,7 +438,7 @@ export function AppRouter() {
 
 
           <Route path="/superadmin/organizations" element={<NavigateWithQuery to="/superadmin/orgs" replace />} />
-          <Route path="/superadmin/*" element={<NavigateWithQuery to={DESKTOP ? "/superadmin/studio" : "/superadmin/dashboard"} replace />} />
+          <Route path="/superadmin/*" element={<NavigateWithQuery to="/superadmin/studio" replace />} />
         </Route>
 
         {/* VERCEL STYLE SUPER ADMIN STORAGE SHELL */}
@@ -454,7 +455,7 @@ export function AppRouter() {
 
         {/* ── DYNAMIC ROLE LAYOUT (Wraps all 10 Dept Dashboards & Common Pages) ── */}
         <Route element={<DynamicRoleLayout />}>
-          {/* PUBLIC CHAT DASHBOARD */}
+          {/* PUBLIC CHAT DASHBOARD (every /agent and /c address opens Studio: agentPage above) */}
           <Route path="/agent" element={agentPage} />
           <Route path="/agent/:sessionId" element={agentPage} />
           <Route path="/agent/:sessionId/*" element={agentPage} />
@@ -529,11 +530,12 @@ export function AppRouter() {
           <Route path="/student/*" element={<GenericPage title="Student Module" />} />
         </Route>
       </Route>
-      {/* Old /work links go to /agent */}
-      <Route path="/work/*" element={<Navigate to={DESKTOP ? "/c/studio" : "/agent"} replace />} />
+      {/* Old /work links go to Studio */}
+      <Route path="/work/*" element={<Navigate to="/c/studio" replace />} />
       {/* The link sent on WhatsApp after a call: the call's record under Calls */}
       <Route path="/calls" element={<ToCalls />} />
       <Route path="/calls/*" element={<ToCalls />} />
+      {/* (an unknown address: Studio in the desktop app, which has no 404; "not found" on the website) */}
       <Route path="*" element={DESKTOP ? <ToStudio /> : <NotFoundPage />} />
 
       {/* Public shared chat viewer (no auth required) */}

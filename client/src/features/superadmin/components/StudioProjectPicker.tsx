@@ -8,6 +8,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/marketing_ui/dialog";
 import { DangerConfirmDialog } from "@/components/marketing_ui/danger-confirm-dialog";
 import { fetchWithRescue } from "@/lib/rescue";
+import { CONVERSATIONS_LABEL } from "@/lib/conversations";
 import { ProjectPlaceSwitch } from "./ProjectPlaceSwitch";
 import { forgetProject, getCopyOnThisComputer, saveProjectList, thisComputerCopy, type LocalCopy } from "../utils/projectCopies";
 import { Spinner } from "@/components/marketing_ui/spinner";
@@ -375,8 +376,9 @@ export function StudioProjectPicker() {
         }}
         className="flex items-center gap-1.5 h-7 px-1.5 -ml-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
       >
-        {current ? <Folder className="size-[15px]" /> : <FolderX className="size-[15px]" />}
-        <span className="max-w-[14rem] truncate">{current ? current.name : "No project"}</span>
+        {current ? <Folder className="size-[15px]" /> : <FolderOpen className="size-4" strokeWidth={1.75} />}
+        {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
+        <span className="max-w-[14rem] truncate">{current ? current.name : "Choose project"}</span>
         {current && (
           <>
             <span className="text-muted-foreground/50">·</span>
@@ -471,7 +473,7 @@ export function StudioProjectPicker() {
               className="w-full flex items-center gap-2.5 h-8 px-2 rounded-md text-left text-[13px] text-foreground/85 hover:bg-black/[0.05] dark:hover:bg-white/[0.07] transition-colors duration-150"
             >
               <FolderX className="size-[15px] text-muted-foreground" />
-              <span className="flex-1">No project</span>
+              <span className="flex-1">{CONVERSATIONS_LABEL}</span>
               {!picked && <Check className="size-3.5" />}
             </button>
           </div>

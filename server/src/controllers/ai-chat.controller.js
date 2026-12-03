@@ -83,7 +83,7 @@ import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor,
 import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, chatOwnProjectId, forgetChatScreenProject, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
 // Cloudflare Workers AI daily Neuron cap and meter (Global AI Config): every Cloudflare request goes through cfAiFetch
 import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
-import { usageParts, claudeSwitches, keepsCloudflareRounds, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
+import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
 import * as eleven from "../services/elevenlabs.service.js";
 import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
 import { planOf, isUnlimited, filesPerMessage, libraryRoomFor } from "../services/plan-limits.service.js";
@@ -799,7 +799,9 @@ async function generateShortTitleText(instruction, text) {
     // Cloudflare's free Neurons of the day are used up (the cap switch is on): Claude Haiku writes it
     // (services/cap-fallback.service.js)
     // (never on a Claude model the super admin switched off: the Claude feature flag and the Model manager)
-    const { claudeWhenCapped, claudeFor } = await import("../services/cap-fallback.service.js");
+    // (Gemini first since 2026-12-03: while a Gemini model can write it, claudeWhenCapped answers null, the request
+    // below is refused by the cap at once and the same loop asks Gemini, then Claude Haiku: geminiStandIn, capStandIn)
+    const { claudeWhenCapped, claudeFor, geminiFor, standInProvider } = await import("../services/cap-fallback.service.js");
     const switches = await claudeSwitches();
     const stand = await claudeWhenCapped("small", switches).catch(() => null);
     if (stand) {
@@ -813,11 +815,13 @@ async function generateShortTitleText(instruction, text) {
         maxTokens: 1200, // Flash reasons first; leave room for the title after the reasoning
         maxToolDepth: 0,
         timeoutMs: 30000,
-        // (the day is not used up, but the cap had no room for this request: Claude Haiku writes it)
+        // (the cap had no room for this request, or the day is used up: a Gemini model writes it, and Claude Haiku
+        // when Gemini can't)
+        geminiStandIn: async () => { const model = geminiFor("small", switches); return model ? { model } : null; },
         capStandIn: async () => { const model = claudeFor("small", switches); return model ? { model } : null; },
     });
     return result.standIn
-        ? { answer: result.answer || "", usage: result.usage, model: result.servedModel || result.standIn.model, provider: "anthropic" }
+        ? { answer: result.answer || "", usage: result.usage, model: result.servedModel || result.standIn.model, provider: standInProvider(result.standIn) }
         : { answer: result.answer || "", usage: result.usage, model: CF_FLASH_MODEL, provider: "cloudflare" };
 }
 
@@ -1856,13 +1860,14 @@ const cloudflareStreamProvider = (model, affinity) => isGeminiModel(model) ? gem
 const CHAT_TOUCHED = (email) => `ai:chatTouched:${String(email || "").toLowerCase()}`;
 export const touchChat = (email, sessionId) => { if (email && sessionId) redis.hset(CHAT_TOUCHED(email), String(sessionId), String(Date.now())).catch(() => {}); };
 
-// The commands the Agent mode chat box has too (client: SlashCommandMenu.tsx, anyMode)
+// The commands a chat box that sends appMode "agent" has too (the phone app, and a chat outside Studio's pages; client:
+// SlashCommandMenu.tsx, anyMode)
 const ANY_MODE_COMMANDS = new Set(["artifact", "docs"]);
 // The tool group each of these needs, loaded for that message whatever its words (services/ai-tool-groups.js)
 const COMMAND_TOOL_GROUPS = { artifact: ["share_pages"], docs: ["live_docs"] };
 
 const SLASH_COMMAND_LINES = {
-    // (owner, 2026-11-21: what to make, by its name; also in Agent mode, ANY_MODE_COMMANDS)
+    // (owner, 2026-11-21: what to make, by its name; also with appMode "agent", ANY_MODE_COMMANDS)
     artifact: `The user wants an ARTIFACT: a web page built in HTML. Make it with publish_page as one self-contained HTML file, written by you: never as a picture from generate_image, never only as code in the chat, never as a live doc. To change a page made before, send its page_id (read it first with read_page when its HTML is not in this chat). In Studio it opens beside the chat by itself. Put the link in your reply.`,
     docs: `The user wants a DOC: writing they keep editing, share and comment on (headings, lists, tables, like Markdown or Word). Make it with create_doc (change an existing one with edit_doc, after read_doc). Not an HTML page, not a file, not a picture. Put the link in your reply.`,
     "classgrid-guide": `Answer from Classgrid AI's own guide: read .classgrid/classgrid_guide/SKILL.md with view_project_file, then the page in its references/ folder that matches the question, and answer from them.`,
@@ -1938,8 +1943,8 @@ export const streamAskAi = async (req, res) => {
     if (!String(body.question || "").trim() && ((Array.isArray(body.attachments) && body.attachments.length > 0) || (Array.isArray(body.fileUrls) && body.fileUrls.length > 0))) {
         body.question = "Please analyze the attached file(s).";
     }
-    // A "/" command from the chat box (Project Mode and Studio; /artifact and /docs in Agent mode too; the live browser
-    // is only in Studio)
+    // A "/" command from the chat box (Studio and its Project page; /artifact and /docs with appMode "agent" too; the
+    // live browser is only in Studio)
     const slashCommand = (body.appMode === "project" || body.appMode === "studio" || ANY_MODE_COMMANDS.has(String(body.command || ""))) && Object.hasOwn(SLASH_COMMAND_LINES, String(body.command || "")) && (body.command !== "browser" || body.appMode === "studio") ? body.command : null;
     // How hard to think, picked in the model menu: Fast, Normal or Deep (/boost is Deep for one message)
     let thinking = slashCommand === "boost" ? "high" : ["low", "high"].includes(body.effort) ? body.effort : null;
@@ -2061,6 +2066,17 @@ export const streamAskAi = async (req, res) => {
         const [{ claudeFor }, { disabledModels }] = await Promise.all([import("../services/cap-fallback.service.js"), import("../services/model-access.service.js")]);
         const model = claudeFor(job, { claudeOff: flagsOff.has(modelFlagKey("claude-haiku-5-5")), disabled: await disabledModels().catch(() => []) });
         return model ? { model, ...meterHooks(model, who), ...(extra ? extra(model) : {}) } : null;
+    };
+    // Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+    // Cloudflare"): the Gemini model that goes on with the job, in the same loop, before any Claude model is asked
+    // (llm-stream.js geminiStandIn), with the live meter counting its rounds at its own rate. Null when Gemini can't
+    // be used (no Google Cloud key, its model turned off in the Model manager, or the open models switched off): the
+    // Claude stand-in above is asked then, as before. `extra(model)` as above.
+    const geminiStandInFor = (job, who = "Agent", extra = null) => async () => {
+        const [{ geminiFor }, { disabledModels }] = await Promise.all([import("../services/cap-fallback.service.js"), import("../services/model-access.service.js")]);
+        const model = geminiFor(job, { disabled: await disabledModels().catch(() => []) });
+        if (!model || flagsOff.has(modelFlagKey(model))) return null;
+        return { model, ...meterHooks(model, who), ...(extra ? extra(model) : {}) };
     };
     let availableTokensToGenerate = 8192;
     let orgId = req.user?.organization_id || null;
@@ -3031,7 +3047,7 @@ You are currently talking to Nikhil Shinde (nikhil.shinde@classgrid.in), the CRE
         if (masteroNews) tailPrompt += `\n\n${masteroNews}`; // (news of this moment: with the message)
         // The desktop app's memory notes: one folder for everything, plus one per project (named after the chat's project)
         const memoryProject = body.clientApp === "desktop" && whereProject ? `${whereProject.name || "project"}-${String(whereProject._id).slice(-6)}` : "";
-        const isProjectChat = !!whereProject; // Project Mode chat: Agent-mode website hosting rules are not sent
+        const isProjectChat = !!whereProject; // Project Mode chat: the website hosting rules of a chat with no project are not sent
         // Feature flags: a chat that belongs to a project is refused while Projects are off (the message may not say so
         // itself; the chat's project is known only here). The answer has started streaming, so it ends with the error.
         if (isProjectChat && flagsOff.has("projects")) {
@@ -3043,23 +3059,25 @@ You are currently talking to Nikhil Shinde (nikhil.shinde@classgrid.in), the CRE
         // coding agent runs a month and runs with a Claude model (one run = one message, 100 a month on Max) stopped
         // the owner himself with credits left; they are gone, not only raised.
         tailPrompt += projectContext; // (the editor notes change with every message)
-        // The three modes of the app and the one the user is in now, so the AI knows what the user can see and do
+        // Where in the app the user is now, so the AI knows what the user can see and do. Agent mode is merged into
+        // Studio (owner, 2026-12-03): "studio" is Studio, "project" its Project page, and "agent" is still sent by the
+        // phone app (every installed version) and by a chat outside Studio's pages; the values themselves are unchanged
         const appMode = ["agent", "project", "studio"].includes(body.appMode) ? body.appMode : null;
-        // The Android app (body.phone, owner 2026-11-14): Agent mode with every cloud sandbox and terminal tool and the sharing
+        // The Android app (body.phone, owner 2026-11-14): the normal chat with every cloud sandbox and terminal tool and the sharing
         // tools; no live browser, nothing on the user's computer. Since 2026-12-02 (owner: "allow coding on the phone") a
         // project's chat there changes and pushes the project with the project tools; before, projects were read only
         if (body.phone === true && body.taskOrigin !== 'whatsapp') {
-            volatilePrompt += "\n\n--- WHERE THE USER IS ---\nThe user is using the Classgrid phone app (Android). It is Agent mode with every cloud sandbox and terminal tool, web search, images, documents and document writing, the CDN, email, schedules, plugins, and sharing (share links, shared documents, inviting people). In a project's chat you also read, change and push the project's code with the project tools, on its copy on Classgrid's cloud computer. On the phone there is no live browser and no code editor, and nothing runs on the user's own computer: do that work in the cloud sandbox, or tell the user it needs the website or the desktop app. Keep answers easy to read on a small screen.";
+            volatilePrompt += "\n\n--- WHERE THE USER IS ---\nThe user is using the Classgrid phone app (Android). It is the normal Classgrid chat (the phone app has no Studio screens; a chat with no project is a conversation) with every cloud sandbox and terminal tool, web search, images, documents and document writing, the CDN, email, schedules, plugins, and sharing (share links, shared documents, inviting people). In a project's chat you also read, change and push the project's code with the project tools, on its copy on Classgrid's cloud computer. On the phone there is no live browser and no code editor, and nothing runs on the user's own computer: do that work in the cloud sandbox, or tell the user it needs the website or the desktop app. Keep answers easy to read on a small screen.";
         } else if (appMode && body.taskOrigin !== 'whatsapp') {
             volatilePrompt += `
 
 --- CLASSGRID MODES ---
-Classgrid has two modes, Agent and Studio. The user switches between them with the mode switcher next to "Classgrid" at the top of the left sidebar. Project is part of Studio (not a mode of its own): the "Project" item in Studio's left sidebar opens Studio's Project page, with the code editor.
-- Agent mode: the normal chat for everyday tasks (answers, web search, images, files, emails, schedules, plugins). Its chats do not belong to a project.
+Classgrid has one mode, Studio (Agent mode was merged into it). Chats that belong to no project are called Conversations: they are listed at the top of Studio's left sidebar, above the projects, and are never mixed with a project's chats. Project is part of Studio (not a mode of its own): the "Project" item in Studio's left sidebar opens Studio's Project page, with the code editor.
+- A conversation (a chat with no project): the normal chat for everyday tasks (answers, web search, images, files, emails, schedules, plugins).
 - Studio's Project page ("Project" in Studio's left sidebar): a project (its code on GitHub) open in a code editor next to the chat. The user can edit the code themselves in the editor, and you can read and change the project's files with the project tools.
 - Studio Mode: the same projects and the same project chats as its Project page, but agent-first: there is no code editor, so the user cannot edit files by hand. You do all the coding with the project tools while the user watches in the right pane: the Files tab (each file you write or edit shows there live), the Terminal tab (the commands you run, live), the Project tab (repo, branch, open pull request, Vercel, commit history) and the Browser tab (the user's real live browser, which you and your helpers use with the browser tools).
 Studio and its Project page share one open project and its chats: the user can open the same chat in either. Changes go to GitHub as one open pull request per project; when the user asks to push straight to main, push_project_to_github with direct_to_main: true pushes to the main branch with their own GitHub account (some accounts always push straight to main: the push result says where it went). Connecting GitHub and installing the Classgrid app are done on Studio's Project page ("Project" in Studio's left sidebar).
-The user is in ${appMode === "agent" ? "Agent mode" : appMode === "project" ? "Studio, on its Project page (the code editor)" : "Studio Mode"} now.${appMode === "studio" ? ` Make code changes yourself; do not ask the user to edit a file or open an editor. If they want to edit by hand, they can open "Project" in Studio's left sidebar (the code editor).` : " The live browser is only in Studio Mode: here there is none, so do not try to open or use a browser (no browser tools, and no browser started from code or commands), and do not say that you will try or that you will do it. If the user wants the live browser, tell them to open Studio (Studio itself, not its Project page)."}`;
+The user is in ${appMode === "agent" ? "a normal chat outside Studio's pane" : appMode === "project" ? "Studio, on its Project page (the code editor)" : "Studio Mode"} now.${appMode === "studio" ? ` Make code changes yourself; do not ask the user to edit a file or open an editor. If they want to edit by hand, they can open "Project" in Studio's left sidebar (the code editor).` : " The live browser is only in Studio Mode: here there is none, so do not try to open or use a browser (no browser tools, and no browser started from code or commands), and do not say that you will try or that you will do it. If the user wants the live browser, tell them to open Studio (Studio itself, not its Project page)."}`;
         }
         // What Classgrid can do, when the user asks or compares it with other tools (the AI used to guess and undersell it)
         if (/\b(antigravity|cursor|claude\s*code|windsurf|copilot|codex|what (all )?(can|could) you do|what are you able|your (features|tools|abilities)|compare|comparison|versus|vs\.?|better than|can'?t do)\b/i.test(String(body.question || ""))) {
@@ -4623,7 +4641,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                             const r = CLAUDE_CHAT_MODELS.has(model)
                                 ? await streamClaudeChat({ ...readerArgs, model })
                                 // (capStandIn: the cap had no room for this read, or was reached in the middle of it: Claude Haiku reads on)
-                                : await streamChat({ ...readerArgs, provider: cloudflareStreamProvider(model), temperature: 0.2, capStandIn: capStandInFor("small", "File reader") });
+                                : await streamChat({ ...readerArgs, provider: cloudflareStreamProvider(model), temperature: 0.2, geminiStandIn: geminiStandInFor("small", "File reader"), capStandIn: capStandInFor("small", "File reader") });
                             if (userId) for (const part of usageParts(r, model)) { const cost = chargeableTokens(part.usage, part.model); settled(deductTokens(userId, orgId, cost, tokenSource, { label: { model: part.model, what: "Chat" } }), cost).catch(() => {}); }
                             // The person's usage ran out in the middle: what was written so far is not a read or a file.
                             // It was taken as the answer, and the file writer saved the cut code with the stop note in it.
@@ -5109,7 +5127,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                             ? streamClaudeChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), model, toolsNow: () => defs, answerAtDepthLimit: true, maxContinuations: 3, toolDriver: localLoop ? localLoop.driverFor(h.no) : null })
                                             // (capStandIn: the cap refuses a round of this helper, or its Cloudflare model fails twice: Claude Haiku goes on with its work from where it
                                             // stands, instead of the helper starting again on the next model)
-                                            : streamChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), capStandIn: capStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), provider: cloudflareStreamProvider(model, `${sessionId || "x"}-helper-${h.no}`), seesImages: CF_VISION_MODELS.has(model), maxTokens: 8192, maxContinuations: 6, answerAtDepthLimit: true, toolDriver: localLoop ? localLoop.driverFor(h.no) : null }); // a long report keeps going instead of being cut
+                                            : streamChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), geminiStandIn: geminiStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), capStandIn: capStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), provider: cloudflareStreamProvider(model, `${sessionId || "x"}-helper-${h.no}`), seesImages: CF_VISION_MODELS.has(model), maxTokens: 8192, maxContinuations: 6, answerAtDepthLimit: true, toolDriver: localLoop ? localLoop.driverFor(h.no) : null }); // a long report keeps going instead of being cut
                                         // A helper on a Claude model of the plan is charged the plan's way, counted on the Claude credits too
                                         // (chargeClaudePool). Not a Claude stand-in for capped Cloudflare (helperStand, or r.standIn in
                                         // the middle of the job): the system's choice, charged like the model it stands in for.
@@ -5119,7 +5137,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                                 const cost = chargeableTokens(part.usage, part.model);
                                                 (helperOnPlanClaude ? chargeClaudePool(cost, part.model) : settled(deductTokens(userId, orgId, cost, tokenSource, { label: { model: part.model, what: "Chat" } }), cost)).catch(() => {});
                                             }
-                                            h.tokens = (h.tokens || 0) + (r.usage?.total_tokens || 0) + (r.standIn?.before?.usage?.total_tokens || 0); // shown in the chat's Agent map
+                                            h.tokens = (h.tokens || 0) + (r.usage?.total_tokens || 0) + standInBeforeTokens(r.standIn); // shown in the chat's Agent map
                                         };
                                         let r = await askHelper();
                                         chargeHelper(r);
@@ -5917,7 +5935,34 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             };
                             // (never on a Claude model the super admin switched off)
                             const visionSwitches = await capFallback.claudeSwitches();
-                            const visionStand = await capFallback.claudeWhenCapped("small", visionSwitches).catch(() => null);
+                            // Gemini first (owner, 2026-12-03: "chain Gemini - Claude - Cloudflare"): a Gemini model looks
+                            // at the picture before Claude Haiku is asked, both when the day's Neurons are used up and
+                            // when Cloudflare's vision model refuses or fails. Null when Gemini can't be used or could
+                            // not read it: Claude Haiku looks then, as before.
+                            const geminiLooks = async (stand) => {
+                                if (!stand) return null;
+                                try {
+                                    const seen = await capFallback.geminiSeesImage(stand, buffer, question);
+                                    if (userId && seen.usage.total_tokens > 0) {
+                                        AiUsageLog.create({
+                                            organization_id: orgId || null, userId, provider: "google", model: stand, feature: "other",
+                                            promptTokens: seen.usage.prompt_tokens, completionTokens: seen.usage.completion_tokens, totalTokens: seen.usage.total_tokens,
+                                            success: true, metadata: { purpose: "analyze_image" },
+                                        }).catch((err) => console.error("AiUsageLog Error:", err));
+                                    }
+                                    return "VISION AI ANSWER:\n" + (seen.answer || "(no description)");
+                                } catch (geminiErr) {
+                                    console.warn(`[analyze_image] ${stand} could not read the picture (${geminiErr.message}); the next model looks`);
+                                    return null;
+                                }
+                            };
+                            const geminiWhenCapped = await capFallback.geminiWhenCapped("small", visionSwitches).catch(() => null);
+                            const byGemini = await geminiLooks(geminiWhenCapped);
+                            if (byGemini) return byGemini;
+                            // (Gemini was asked and could not read it on a used-up day: Claude Haiku, not a request the cap refuses)
+                            const visionStand = geminiWhenCapped
+                                ? capFallback.claudeFor("small", visionSwitches)
+                                : await capFallback.claudeWhenCapped("small", visionSwitches).catch(() => null);
                             if (visionStand) return await claudeLooks(visionStand);
 
                             console.log(`[analyze_image] Using Cloudflare Vision AI. Question: ${question}`);
@@ -5948,14 +5993,18 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                     })
                                 });
                             } catch (capErr) {
-                                // The cap had no room for this picture, or Cloudflare failed: Claude Haiku looks at it (owner,
-                                // 2026-11-28: whenever Cloudflare fails, Haiku)
+                                // The cap had no room for this picture, or Cloudflare failed: Gemini looks at it, then
+                                // Claude Haiku (owner, 2026-11-28: whenever Cloudflare fails, Haiku; 2026-12-03: Gemini first)
+                                const byGeminiAfter = await geminiLooks(capFallback.geminiFor("small", visionSwitches));
+                                if (byGeminiAfter) return byGeminiAfter;
                                 const after = capFallback.claudeFor("small", visionSwitches);
                                 if (!after) throw capErr;
                                 return await claudeLooks(after);
                             }
 
                             if (!visionResponse.ok) {
+                                const byGeminiAfter = await geminiLooks(capFallback.geminiFor("small", visionSwitches));
+                                if (byGeminiAfter) return byGeminiAfter;
                                 const after = capFallback.claudeFor("small", visionSwitches);
                                 if (after) return await claudeLooks(after);
                                 throw new Error(`Cloudflare Vision AI failed: ${visionResponse.statusText}`);
@@ -7205,7 +7254,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
             // Background tasks (WhatsApp calls and long tasks) get every tool from the start (owner's rule)
             loadAll: body.allTools === true
         });
-        // Classgrid Cloud is for Agent mode HTML sites (not Project Mode, not WhatsApp call/message tasks)
+        // Classgrid Cloud is for HTML sites made in a chat with no project (not Project Mode, not WhatsApp call/message tasks)
         if (isProjectChat || body.taskOrigin === 'whatsapp') toolPlan.allowedToolNames.delete("deploy_to_classgrid_cloud");
         // Feature flags: a tool group whose every tool is off (wherever the chat runs) is not offered by load_tools.
         // The tools themselves are taken out further down, once every tool of this answer is known.
@@ -7868,14 +7917,17 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             const provider = conversation.some((m) => m?.role === "system" || Array.isArray(m?.tool_calls) || m?.role === "tool") ? "cf" : "claude";
             await saveTurnState(durableTurn.id, { userId: String(userId), sessionId: String(sessionId), provider, conversation, usage, steps: accSteps, thought: accThought, at: Date.now(), ...(extra?.standIn ? { standIn: extra.standIn } : {}) });
         } : null;
-        // The Cloudflare model's rounds of an answer a Claude stand-in finished are charged at the Cloudflare model's
-        // rate, each such part once (the stand-in's own rounds are the answer's usage, at its rate)
+        // The Cloudflare model's rounds of an answer a stand-in finished are charged at the Cloudflare model's
+        // rate, each such part once (the stand-in's own rounds are the answer's usage, at its rate). Two stand-ins in
+        // a row (Gemini went on, then Claude finished): the Gemini model's rounds are a part of their own, at
+        // Gemini's rate, and carry the Cloudflare model's in their `before` (llm-stream.js)
         const standInBeforeCounted = new WeakSet();
         const countStandInBefore = (standIn) => {
-            const before = standIn?.before;
-            if (!(before?.usage?.total_tokens > 0) || standInBeforeCounted.has(before)) return;
-            standInBeforeCounted.add(before);
-            usageStore.failedAttempts.push({ usage: before.usage, model: before.model });
+            for (let before = standIn?.before; before; before = before.before) {
+                if (!(before.usage?.total_tokens > 0) || standInBeforeCounted.has(before)) continue;
+                standInBeforeCounted.add(before);
+                usageStore.failedAttempts.push({ usage: before.usage, model: before.model });
+            }
         };
         // The user pressed Stop: what the answer really used up to then is charged, like a finished answer (owner,
         // 2026-11-17: a stopped answer on a non-Claude model was not charged at all, so with a message allowed to
@@ -8169,6 +8221,11 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 // Claude model finishes the answer in the same reply, set up as a Claude answer of this
                                 // chat is (its system prompt and tool list), and counted on the person's normal limits
                                 // like the stand-in picked before an answer (claudeByCap)
+                                // Gemini first (2026-12-03): a Gemini model goes on with the answer in this same loop,
+                                // with this answer's own system prompt and tools (what a Gemini model picked in the
+                                // model list gets), counted on the person's normal limits at its own rate; the Claude
+                                // stand-in below finishes only when Gemini can't be used or fails too
+                                geminiStandIn: geminiStandInFor(pickChatModel(body) === CF_PRO_MODEL ? "hard" : "simple", "Agent"),
                                 capStandIn: capStandInFor(pickChatModel(body) === CF_PRO_MODEL ? "hard" : "simple", "Agent", () => {
                                     claudeByCap = true;
                                     const setup = claudeToolSetup();
@@ -8671,7 +8728,7 @@ export const getChatSessions = async (req, res) => {
 
         let sessions = await getSessions(email);
         // A Studio or Project Mode chat is listed only where it started: the desktop app (and Classgrid Code) shows its
-        // own, the website its own, never each other's. Agent mode chats (no project) show in both (owner, 2026-11-04). Where: the chat's first message (desktop_chat_ids /
+        // own, the website its own, never each other's. Chats with no project that are not in studio_chat_ids (the phone's, the old Agent mode's) show in both (owner, 2026-11-04). Where: the chat's first message (desktop_chat_ids /
         // web_chat_ids), else its project (a computer chat or a cloud chat, pcChatIds), else which app last used it this
         // week (chatwake meta); anything older counts as the website's. No chat is in both lists.
         let chatPlace = () => null;
@@ -8706,10 +8763,15 @@ export const getChatSessions = async (req, res) => {
             const masteroChats = new Set(owned.filter((p) => p.mastero).flatMap((p) => p.chatSessionIds || []));
             sessions = (sessions || []).filter((s) => !kept(s.id) || chatPlace(s.id) !== hide || online.has(s.id) || masteroChats.has(s.id));
         }
-        // Agent mode and Project mode keep separate chat lists: ?mode=agent leaves out chats that belong to a
-        // project, ?project=<id> shows only that project's chats (the user's own projects only). No query = all.
+        // Conversations and project chats keep separate chat lists: ?mode=agent (the conversations: the phone app's list,
+        // the old Agent mode's) leaves out chats that belong to a project, ?project=<id> shows only that project's chats
+        // (the user's own projects only). No query = all.
         const { mode, project } = req.query || {};
-        // Studio chats sent with no project open (kept out of Agent mode, listed in Studio with ?studio=1)
+        // (?mode=agent: said in the answer, so the desktop app adds this list to its Conversations only from a server
+        // that already splits it by place; an older server sent the website's conversations too)
+        let conversationsByPlace = false;
+        // Studio chats sent with no project open (listed in Studio with ?studio=1 and, since 2026-12-03, under
+        // ?mode=agent too: see below)
         const me = await User.findById(req.user._id).select("archived_chat_ids studio_chat_ids call_chat_ids").lean().catch(() => null);
         const studioIds = me?.studio_chat_ids || [];
         // Chats of work from WhatsApp calls and messages: only in Studio's list
@@ -8738,7 +8800,12 @@ export const getChatSessions = async (req, res) => {
                 sessions = (sessions || []).filter((s) => ids.has(s.id) && !callIds.has(s.id));
             } else {
                 const ps = await IdeProject.find({ owner: req.user._id }).select("chatSessionIds").lean();
-                const ids = new Set([...ps.flatMap((x) => x.chatSessionIds || []), ...studioIds, ...callIds]);
+                // Agent mode is merged into Studio (owner, 2026-12-03): a chat with no project is a "Conversation"
+                // wherever it was started, so Studio's no-project chats (studio_chat_ids) are listed here too. This is
+                // the list the phone app asks for (?mode=agent, in every installed version), so a conversation started
+                // in the website's Studio shows on the phone, as an Agent mode chat always did. Chats of a project and
+                // chats of WhatsApp work stay out, as before.
+                const ids = new Set([...ps.flatMap((x) => x.chatSessionIds || []), ...callIds]);
                 // The phone: a Remote PC chat is listed under Remote PC, not with the normal chats (owner, 2026-11-18)
                 const { isPhoneAppRequest } = await import("../services/user-session.service.js");
                 if (isPhoneAppRequest(req)) {
@@ -8751,7 +8818,13 @@ export const getChatSessions = async (req, res) => {
                     const started = await User.findById(req.user._id).select("desktop_chat_ids").lean().catch(() => null);
                     for (const id of started?.desktop_chat_ids || []) ids.add(id);
                 }
-                sessions = (sessions || []).filter((s) => !ids.has(s.id));
+                // The desktop app keeps its own chats, with or without a project (owner, 2026-12-03: "desktop never goes
+                // anywhere"): a conversation started in the desktop app is listed only there, and one started on the
+                // website or the phone only on the website and the phone (those two share one list). So each side gets
+                // the conversations of its own place, as project and Studio chats already are above.
+                const otherPlace = isWebsite(req) ? "pc" : "cloud";
+                sessions = (sessions || []).filter((s) => !ids.has(s.id) && chatPlace(s.id) !== otherPlace);
+                conversationsByPlace = true;
             }
         }
         if (!project) {
@@ -8768,7 +8841,7 @@ export const getChatSessions = async (req, res) => {
         // Share Grid: mark chats shared with 2+ people (a star in the chat list)
         const gridIds = await sharedChatIdsFor(email).catch(() => new Set());
         if (gridIds.size) sessions = (sessions || []).map((s) => (gridIds.has(s.id) ? { ...s, grid: true } : s));
-        res.json({ sessions });
+        res.json(conversationsByPlace ? { sessions, by_place: true } : { sessions });
     } catch (e) {
         console.error("Error getting sessions:", e);
         res.status(500).json({ error: "Failed to load chat sessions" });

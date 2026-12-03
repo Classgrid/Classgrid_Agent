@@ -24,7 +24,7 @@ const FILTERS: Array<{ id: Filter; label: string; match: (s: CallStatus) => bool
   { id: "failed", label: "Failed", match: (s) => s === "failed" || s === "retrying" || s === "stopped" },
 ];
 
-// The page's own base (/agent or /c/studio), so the detail opens in the same mode
+// The page's own base (/c/studio; an old /agent address is sent there), so the detail opens in the same place
 export function callsBasePath(pathname: string) {
   const parts = pathname.split("/");
   const i = parts.indexOf("agent") !== -1 ? parts.indexOf("agent") : parts.indexOf("studio");

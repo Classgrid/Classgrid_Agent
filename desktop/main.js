@@ -99,15 +99,28 @@ function startScreenServer() {
 
 let win = null;
 
-// Where the user was when the app closed (Agent, Studio or Project Mode, and the open chat): the app opens there again
+// Where the user was when the app closed (Studio or its Project page, and the open chat): the app opens there again
 // instead of a new chat. Login, sign-up and other pages that aren't a place to come back to are not kept.
 const lastPlaceFile = () => path.join(app.getPath("userData"), "last-place.json");
+// The saved place as a Studio address, or "/" when it is not a place to open on.
+// Agent mode is part of Studio (owner, 2026-12-03): Studio is the one mode. A place saved under an Agent address
+// (/agent/<chat>, /c/agent/<chat>, /c/<chat>, /superadmin/agent/<chat>, with what follows the chat: schedule/<id>,
+// calls/<id>, the query) is still read, and opens the same chat in Studio. Until that day it was dropped and the app
+// opened on a new chat. Settings, Profile and Grids also sit under /agent and are not places to open on.
+const NOT_A_CHAT = new Set(["settings", "profile", "chat", "agent", "studio", "project"]);
+function studioPlace(p) {
+  if (typeof p !== "string") return "/";
+  // A Studio place already: the app never opens on Grids or another page
+  if (/^\/(c|superadmin)\/(studio|project)(\/|\?|$)/.test(p)) return p;
+  const old = p.match(/^\/(superadmin\/agent|c\/agent|agent|c)(?:\/([^/?#]+)((?:\/[^?#]*)?))?\/?(\?[^#]*)?$/);
+  if (!old) return "/";
+  const [, base, chat = "", rest = "", query = ""] = old;
+  if (NOT_A_CHAT.has(chat)) return "/";
+  return `${base.startsWith("superadmin") ? "/superadmin/studio" : "/c/studio"}${chat ? `/${chat}${rest.replace(/\/$/, "")}` : ""}${query}`;
+}
 function lastPlace() {
-  try {
-    const p = JSON.parse(fs.readFileSync(lastPlaceFile(), "utf8")).path;
-    // Only a Studio or Project Mode place: the app never opens on Grids or another page
-    return typeof p === "string" && /^\/(c|superadmin)\/(studio|project)(\/|\?|$)/.test(p) ? p : "/";
-  } catch { return "/"; }
+  try { return studioPlace(JSON.parse(fs.readFileSync(lastPlaceFile(), "utf8")).path); }
+  catch { return "/"; }
 }
 function rememberPlace(url) {
   try {

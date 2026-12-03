@@ -4,11 +4,10 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, ChevronDown, Plus } from "lucide-react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
-import { fetchWithRescue } from "@/lib/rescue";
 import { useChatId } from "./StudioShotsView";
 import { savedProject } from "../utils/projectCopies";
+import { CONVERSATIONS_LABEL, loadStudioChats } from "@/lib/conversations";
 
-const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
 type Chat = { id: string; title?: string | null; project_id?: string | null; project_name?: string | null; created_at?: string; updated_at?: string };
 
 // The last list, kept while the app runs, so the bar shows at once when moving between chats
@@ -25,9 +24,9 @@ export function StudioChatCrumb() {
 
   useEffect(() => {
     let off = false;
-    const load = () => fetchWithRescue(`${backendUrl}/api/ai/sessions?project=all&studio=1`, { credentials: "include" })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (!off && Array.isArray(d?.sessions)) { lastChats = d.sessions; setChats(d.sessions); } })
+    // (Studio's chats and every conversation, so an old Agent mode chat has its name here too: lib/conversations.ts)
+    const load = () => loadStudioChats<Chat & { created_at: string }>()
+      .then((list) => { if (!off) { lastChats = list; setChats(list); } })
       .catch(() => {});
     load();
     // (a new chat, a new title, or a chat moved to a project)
@@ -39,8 +38,8 @@ export function StudioChatCrumb() {
 
   const chat = chats.find((c) => c.id === chatId) || null;
   const projectId = chat ? chat.project_id || null : openProject;
-  const projectName = folderName(chat?.project_name || (projectId ? savedProject(projectId)?.name : null)) || (projectId ? "Project" : "No project");
-  // The same project's chats, newest first (or the chats with no project)
+  const projectName = folderName(chat?.project_name || (projectId ? savedProject(projectId)?.name : null)) || (projectId ? "Project" : CONVERSATIONS_LABEL);
+  // The same project's chats, newest first (or the conversations: the chats with no project)
   const siblings = useMemo(() => chats
     .filter((c) => (c.project_id || null) === projectId)
     .sort((a, b) => new Date(b.updated_at || b.created_at || 0).getTime() - new Date(a.updated_at || a.created_at || 0).getTime())

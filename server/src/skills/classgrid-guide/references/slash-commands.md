@@ -3,7 +3,8 @@
 "/" commands are short words you type at the start of a message to tell Classgrid AI what kind of job it is. For
 example, `/plan` means "plan first, then build", and `/compact` means "shrink this chat's memory now".
 
-They work in **Project Mode** and **Studio Mode**. Agent Mode has two of them: `/artifact` and `/docs`.
+They work in **Studio**, in every chat (a conversation or a project's chat), and on its **Project** page
+(Project Mode, the code editor). In the table, "Studio" means Studio's chats and "Project" its Project page.
 
 --------------------------------------------------------------------------------
 
@@ -37,10 +38,10 @@ You can also type the whole command yourself without the list, for example `/goa
 | Command            | What it does                                     | Where             |
 | ------------------ | ------------------------------------------------ | ----------------- |
 | `/classgrid-guide` | Answers from the Classgrid AI guide              | Project, Studio   |
-| `/studio-guide`    | Answers from the Studio Mode guide               | Project, Studio   |
+| `/studio-guide`    | Answers from the Studio guide                    | Project, Studio   |
 | `/project-guide`   | Answers from the Project Mode guide              | Project, Studio   |
-| `/artifact`      | Makes an HTML page that opens beside the chat    | Agent, Project, Studio |
-| `/docs`          | Writes a doc you keep editing, share and comment on | Agent, Project, Studio |
+| `/artifact`      | Makes an HTML page that opens beside the chat    | Project, Studio   |
+| `/docs`          | Writes a doc you keep editing, share and comment on | Project, Studio |
 | `/plan`          | Plans first, builds only after you approve       | Project, Studio   |
 | `/goal`          | Keeps working until the job is fully done        | Project, Studio   |
 | `/schedule`      | Makes a schedule or reminder                     | Project, Studio   |
@@ -74,12 +75,13 @@ You can also type the whole command yourself without the list, for example `/goa
 -   **Example:** `/classgrid-guide how do permissions work in Studio?`
 -   The guide files are Classgrid's, not your project's: they are never pushed to GitHub.
 
-### `/studio-guide`: answer from the Studio Mode guide
+### `/studio-guide`: answer from the Studio guide
 
--   **What happens:** the agent reads the Studio Mode page of the guide
+-   **What happens:** the agent reads the Studio page of the guide
     (`.classgrid/classgrid_guide/references/studio-mode.md`) and answers from it. You see "Analyzed studio-mode.md"
     in the chat.
--   **Use it when:** your question is about Studio: the pane and its tabs, the live browser, helpers, permissions.
+-   **Use it when:** your question is about Studio: conversations and projects, the chat box, sharing, the pane and
+    its tabs, the live browser, helpers, permissions.
 -   **Example:** `/studio-guide how do I push my changes?`
 
 ### `/project-guide`: answer from the Project Mode guide
@@ -133,7 +135,7 @@ You can also type the whole command yourself without the list, for example `/goa
 
 -   **What happens:** the agent uses the **live browser** in Studio's Browser tab to do the job: it opens pages,
     reads them, clicks, types and scrolls while you watch.
--   **Only in Studio Mode.** Project Mode has no live browser, so this command does not show there.
+-   **Only in Studio's chats.** Its Project page (Project Mode) has no live browser, so this command does not show there.
 -   **Use it when:** the job needs a real website, like testing your app's page or filling something in.
 -   **Example:** `/browser open my site and check that the signup form works`
 -   The agent never types passwords, OTPs or card numbers for you. It stops and lets you do those yourself.

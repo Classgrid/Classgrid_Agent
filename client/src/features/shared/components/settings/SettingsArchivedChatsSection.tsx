@@ -1,6 +1,6 @@
 // Settings > Archived chats (owner, 2026-11-19: "settings has no archived chats"; then "same as ChatGPT's"): every
-// chat you archived, from Agent, Studio and your projects, in one list grouped by project, with search, a sort (last
-// updated, created, A to Z) and a filter by project. Open one, bring it back to your chats, or delete it for good.
+// chat you archived, your conversations (the chats with no project) and your projects' chats, in one list grouped by
+// project, with search, a sort (last updated, created, A to Z) and a filter by project. Open one, bring it back to your chats, or delete it for good.
 // (the chat menu's own "Archived chats" box, StudioChatMenu.tsx, still shows only the open project's)
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
@@ -10,9 +10,9 @@ import { Skeleton } from "@/components/marketing_ui/skeleton";
 import { DangerConfirmDialog } from "@/components/marketing_ui/danger-confirm-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
 import { fetchWithRescue } from "@/lib/rescue";
+import { CONVERSATIONS_LABEL } from "@/lib/conversations";
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
-const DESKTOP = import.meta.env.VITE_DESKTOP === "1" || import.meta.env.VITE_EDITOR === "1";
 
 type Chat = { id: string; title?: string; created_at: string; updated_at?: string; project_id?: string; project_name?: string };
 type SortBy = "updated" | "created" | "az";
@@ -82,7 +82,7 @@ export function SettingsArchivedChatsSection() {
     return [...m].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name));
   }, [list]);
 
-  // Filtered, sorted and grouped by project ("No project" first, then the projects A to Z)
+  // Filtered, sorted and grouped by project (Conversations, the chats with no project, first; then the projects A to Z)
   const groups = useMemo(() => {
     const q = query.trim().toLowerCase();
     const shown = (list || []).filter((c) => {
@@ -96,7 +96,7 @@ export function SettingsArchivedChatsSection() {
     const byGroup = new Map<string, { key: string; name: string; chats: Chat[] }>();
     for (const c of shown) {
       const key = c.project_id || NO_PROJECT;
-      if (!byGroup.has(key)) byGroup.set(key, { key, name: c.project_id ? c.project_name || "Project" : "No project", chats: [] });
+      if (!byGroup.has(key)) byGroup.set(key, { key, name: c.project_id ? c.project_name || "Project" : CONVERSATIONS_LABEL, chats: [] });
       byGroup.get(key)!.chats.push(c);
     }
     return [...byGroup.values()].sort((a, b) => (a.key === NO_PROJECT ? -1 : b.key === NO_PROJECT ? 1 : a.name.localeCompare(b.name)));
@@ -107,7 +107,7 @@ export function SettingsArchivedChatsSection() {
       try { localStorage.setItem("cg_project_open", c.project_id); sessionStorage.setItem("cg_project_open", c.project_id); } catch { /* storage blocked */ }
       navigate(`/c/studio/project/${c.id}`);
     } else {
-      navigate(`${DESKTOP ? "/c/studio" : "/c/agent"}/${c.id}`);
+      navigate(`/c/studio/${c.id}`); // (Studio is the one mode: Agent mode is merged into it; owner, 2026-12-03)
     }
   };
 
@@ -133,7 +133,7 @@ export function SettingsArchivedChatsSection() {
     toast.success("Chat deleted");
   };
 
-  const placeLabel = place === "all" ? "All projects" : place === NO_PROJECT ? "No project" : projectsInList.find((p) => p.id === place)?.name || "Project";
+  const placeLabel = place === "all" ? "All projects" : place === NO_PROJECT ? CONVERSATIONS_LABEL : projectsInList.find((p) => p.id === place)?.name || "Project";
   const pill = "h-9 px-3.5 rounded-full border border-border bg-muted/40 hover:bg-muted text-sm flex items-center gap-2 cursor-pointer whitespace-nowrap";
   const textBtn = "h-8 px-3.5 rounded-full text-[13px] font-medium cursor-pointer whitespace-nowrap";
   const total = (list || []).length;
@@ -174,7 +174,7 @@ export function SettingsArchivedChatsSection() {
               </DropdownMenuItem>
               <DropdownMenuSeparator className="my-1 bg-slate-200 dark:bg-white/10" />
               <DropdownMenuItem className={menuItem} onClick={() => setPlace(NO_PROJECT)}>
-                <ChatBubbleIcon className="w-[15px] h-[15px] shrink-0 text-muted-foreground/80" /><span className="flex-1">No project</span>{place === NO_PROJECT && <Check className="size-4" />}
+                <ChatBubbleIcon className="w-[15px] h-[15px] shrink-0 text-muted-foreground/80" /><span className="flex-1">{CONVERSATIONS_LABEL}</span>{place === NO_PROJECT && <Check className="size-4" />}
               </DropdownMenuItem>
               {projectsInList.map((p) => (
                 <DropdownMenuItem key={p.id} className={menuItem} onClick={() => setPlace(p.id)}>

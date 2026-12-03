@@ -22,7 +22,7 @@
 import { MasteroMark } from "@/components/icons/MasteroMark";
 import React from "react";
 import { createPortal } from "react-dom";
-import { Archive, Plus, Search, Pin, PinOff, MoreHorizontal, Pencil, Trash2, Share, Copy, Mail, Check, Link2, X, SquarePen, Calendar, Library, FolderInput, FolderPlus, Folder, Star, ChevronDown, ListFilter, Laptop, Cloud, Phone, CodeXml } from "lucide-react";
+import { Archive, Plus, Search, Pin, PinOff, MoreHorizontal, Pencil, Trash2, Share, Copy, Mail, Check, Link2, X, SquarePen, Calendar, Library, House, FolderInput, FolderPlus, Folder, Star, ChevronDown, ListFilter, Laptop, Cloud, Phone, CodeXml } from "lucide-react";
 import { format } from "date-fns";
 import { NikhilDateCalendar } from "@/components/marketing_ui/nikhil_date_calendar";
 import { useNavigate, useLocation } from "react-router-dom";
@@ -43,6 +43,7 @@ import { desktopUserId } from "@/lib/desktopPageCache";
 import { OFFLINE_CHAT_NOTE, isUnreachable, keepsChatCopies, listChatCopies, listOtherChatCopies, removeChatCopy, type OtherAccountChats } from "@/lib/desktopChats";
 import { getSocket } from "@/lib/socketClient";
 import { CHAT_TOUCHED_EVENT, byActivity, chatActivity, touchInList } from "@/lib/chatOrder";
+import { CONVERSATIONS_LABEL, kindOfProject as projectKind, loadConversations, withConversations, type ChatKind } from "@/lib/conversations";
 import { cn } from "@/lib/utils";
 import { GroupDialog, groupIcon, groupsApi, openProjectId, useChatGroups, type ChatGroup } from "./chat-groups/chatGroups";
 import { NewProjectDialog, openStudioProject, openLocalFolder } from "@/features/superadmin/components/StudioProjectPicker";
@@ -79,28 +80,45 @@ interface ChatSession {
 }
 
 // Studio's list options (the Display Options menu next to "Projects"), kept on this device
+// (showConversations, showMastero, showProjects: the "Show" choice, owner 2026-12-03. The list has three kinds of chats:
+// conversations (no project), the chats of Mastero projects and the chats of the other projects; each kind can be
+// left out, and at least one always stays on)
 type StudioListOpts = {
   groupBy: "project" | "none"; sortChats: "updated" | "created" | "title"; sortProjects: "custom" | "recent" | "name";
   unreadOnly: boolean; hideEmpty: boolean; openOnly: boolean; showTime: boolean; showLogos: boolean; compact: boolean;
   autoPin: boolean; archivedOnly: boolean;
+  showConversations: boolean; showMastero: boolean; showProjects: boolean;
 };
+const SHOW_KEYS = { conversations: "showConversations", mastero: "showMastero", projects: "showProjects" } as const;
+const SHOW_NAMES: Record<ChatKind, string> = { conversations: "Conversations", mastero: "Mastero projects", projects: "Projects" };
 // Classgrid Code's AI panel (/editor/project/...): its chats sidebar is this same list, working like Studio's
 const IN_EDITOR = import.meta.env.VITE_EDITOR === "1";
+// (only for what the desktop app alone has: its chat lists kept on this computer between visits and starts)
 const DESKTOP_APP = import.meta.env.VITE_DESKTOP === "1";
+// The website and the desktop app (not Classgrid Code's panel): a narrow icon strip on the far left holds the sections
+// (Home, Library, Calls, Project, then the other pages), and the sidebar keeps New Chat and Schedule over the chat
+// list (owner, 2026-12-03). From 768px up; on a phone there is no strip and the sidebar lists every row as before.
+const ICON_STRIP = !IN_EDITOR; // (the desktop app too since 2026-12-03, owner: "add all things to desktop app")
+// (a row that lives in the strip: hidden in the sidebar where the strip shows)
+const IN_STRIP = ICON_STRIP ? "md:hidden" : undefined;
 const STUDIO_OPTS_KEY = "cg_studio_list_opts";
 const STUDIO_OPTS: StudioListOpts = {
   groupBy: "project", sortChats: "updated", sortProjects: "recent", unreadOnly: false, hideEmpty: false, openOnly: false,
   showTime: true, showLogos: true, compact: false, autoPin: false, archivedOnly: false,
+  showConversations: true, showMastero: true, showProjects: true,
 };
 function readStudioOpts(): StudioListOpts {
   try { return { ...STUDIO_OPTS, ...JSON.parse(localStorage.getItem(STUDIO_OPTS_KEY) || "{}") }; } catch { return STUDIO_OPTS; }
 }
-// Which chat list the page shows: Agent mode's, one project's (Project Mode), or Studio's
+const STUDIO_LIST = "?project=all&studio=1";
+// Which chat list the page shows: Studio's, or one project's (the old Project Mode address). There is no Agent mode's
+// list any more: Agent mode is merged into Studio, on the website too (owner, 2026-12-03), so every page but Project
+// mode shows Studio's list (Grids, Requests and Audit Logs too)
 function chatListQuery(): string {
   const parts = window.location.pathname.split("/");
-  if (!parts.includes("project") && !parts.includes("studio") && !DESKTOP_APP) return "?mode=agent";
-  // Studio lists every project's chats under its project, and its chats sent with no project
-  if (IN_EDITOR || parts.includes("studio") || (DESKTOP_APP && !parts.includes("project"))) return `?project=all&studio=1${readStudioOpts().archivedOnly ? "&archived=1" : ""}`;
+  // Studio lists every project's chats under its project, and the chats with no project (the conversations: the ones
+  // the other list holds are added to it, lib/conversations.ts)
+  if (IN_EDITOR || parts.includes("studio") || !parts.includes("project")) return `${STUDIO_LIST}${readStudioOpts().archivedOnly ? "&archived=1" : ""}`;
   let openProject: string | null = null;
   try { openProject = (sessionStorage.getItem("cg_project_open") || localStorage.getItem("cg_project_open")); } catch { /* storage blocked */ }
   return `?project=${openProject || "all"}`; // no project open: chats of all projects
@@ -189,7 +207,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     };
   }, []);
 
-  // Which list is shown (agent chats, or one project's chats) and which one was asked for last
+  // Which list is shown (Studio's chats, or one project's chats) and which one was asked for last
   const shownListRef = React.useRef<string | null>(DESKTOP_APP && keptList(chatListQuery()) ? chatListQuery() : null);
   const askedListRef = React.useRef<string | null>(null);
   // (desktop app: the list on screen, with its renames, pins and deletes, is what comes back next time)
@@ -202,10 +220,15 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
       ? (import.meta.env.VITE_API_URL || "https://api.classgrid.in") + "/api/ai/sessions"
       : "/api/ai/sessions";
 
-    // Agent mode and Project mode keep separate chat lists (Project mode: the open project's chats, or all project chats on the Projects page)
+    // Studio and Project mode keep separate chat lists (Project mode: the open project's chats, or all project chats on the Projects page)
     const listQuery = chatListQuery();
-    // Another list than the one on screen (Agent -> a project, or one project -> another): clear it at once, so
-    // the old mode's chats never show while the new list loads (desktop app: the last copy of it shows instead)
+    // Studio's list also holds the conversations of the server's other list (on the website: the chats with no project
+    // started in Agent mode before it was merged into Studio, and on the phone): asked for at the same time, added
+    // when both are here, each chat once (owner, 2026-12-03). The desktop app and Classgrid Code keep their own
+    // conversations: there that list is added only from a server that split it by place (lib/conversations.ts)
+    const conversations = listQuery.startsWith(STUDIO_LIST) ? loadConversations<ChatSession>(listQuery.includes("archived=1")) : null;
+    // Another list than the one on screen (Studio -> a project, or one project -> another): clear it at once, so
+    // the old list's chats never show while the new list loads (desktop app: the last copy of it shows instead)
     if (shownListRef.current !== listQuery) {
       const kept = DESKTOP_APP ? keptList(listQuery) : undefined;
       if (kept) { shownListRef.current = listQuery; setSessions(kept); silent = true; }
@@ -222,9 +245,12 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
         if (keepsChatCopies() && isUnreachable({ status: res.status })) throw new TypeError(`HTTP ${res.status}`);
         return res.json();
       })
-      .then(data => {
+      .then(async data => {
         if (askedListRef.current !== listQuery) return; // a newer list was asked for: this answer is too late
-        if (data.sessions) { setSessions(data.sessions); shownListRef.current = listQuery; setOfflineList(false); }
+        if (!data.sessions) return;
+        const list: ChatSession[] = conversations ? withConversations<ChatSession>(data.sessions, await conversations) : data.sessions;
+        if (askedListRef.current !== listQuery) return;
+        setSessions(list); shownListRef.current = listQuery; setOfflineList(false);
       })
       .catch(async err => {
         console.error("Failed to load sessions", err);
@@ -611,31 +637,31 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // old Project mode address (Classgrid Code's Agent panel, /editor/project) still counts as Project mode here
   const isProjectMode = location.pathname.split("/").includes("project") && !location.pathname.split("/").includes("studio");
   const onProjectPage = location.pathname.split("/").includes("project") && location.pathname.split("/").includes("studio");
-  // (desktop app: Studio's list on every page but Project mode, such as Grids, Requests and Audit Logs)
-  const isStudioMode = IN_EDITOR || location.pathname.split("/").includes("studio") || (DESKTOP_APP && !isProjectMode);
-  // Switching between Agent and Project mode shows that mode's own chats
+  // (Studio's list on every page but Project mode, such as Grids, Requests and Audit Logs: in the desktop app since
+  // 2026-11-06, on the website since Agent mode was merged into Studio; owner, 2026-12-03)
+  const isStudioMode = IN_EDITOR || location.pathname.split("/").includes("studio") || !isProjectMode;
+  // Switching between Studio and Project mode shows that mode's own chats
   React.useEffect(() => { fetchSessions(true); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [isProjectMode, isStudioMode]);
 
   // Extract base path robustly by finding the 'agent' segment
   const pathParts = location.pathname.split('/');
   // (Studio before project: on Studio's Project page, /c/studio/project, chats and New Chat open in Studio)
   const agentIndex = pathParts.indexOf('agent') !== -1 ? pathParts.indexOf('agent') : pathParts.indexOf('studio') !== -1 ? pathParts.indexOf('studio') : pathParts.indexOf('project');
-  const baseAgentPath = DESKTOP_APP && !IN_EDITOR && isStudioMode && !pathParts.includes("studio")
-    ? (location.pathname.startsWith("/superadmin") ? "/superadmin/studio" : "/c/studio") // (desktop app, Grids and other pages: chats open in Studio)
+  const baseAgentPath = !IN_EDITOR && isStudioMode && !pathParts.includes("studio")
+    ? (location.pathname.startsWith("/superadmin") ? "/superadmin/studio" : "/c/studio") // (Grids and other pages: chats open in Studio)
     : agentIndex !== -1
     ? pathParts.slice(0, agentIndex + 1).join('/')
     : location.pathname;
 
-  // Schedule and Library: under New Chat in Agent mode on the website; in the desktop app (no Agent mode) they are
-  // in Studio's sidebar and open inside Studio, and Project mode (which opens Classgrid Code) has neither
-  // (website: in Agent and Studio mode alike, owner 2026-11-13)
-  const showSchedule = DESKTOP_APP ? isStudioMode && !IN_EDITOR : !isProjectMode;
-  const showLibrary = DESKTOP_APP ? isStudioMode && !IN_EDITOR : !isProjectMode;
+  // Schedule and Library: in Studio's sidebar, and they open inside Studio (there is no Agent mode: desktop app
+  // 2026-11-06, website 2026-12-03); Project mode (which opens Classgrid Code) has neither
+  const showSchedule = isStudioMode && !IN_EDITOR;
+  const showLibrary = isStudioMode && !IN_EDITOR;
   // Calls (owner, 2026-11-09): the user's calls with Classgrid AI and what it did after each, read-only. Same place
-  // as Schedule: Studio's sidebar in the desktop app, Agent mode on the website
+  // as Schedule: Studio's sidebar
   const showCalls = showSchedule;
-  // (they open inside the mode they are picked in: Studio's at /c/studio/schedule, Agent's at /agent/schedule)
-  const toolsBase = DESKTOP_APP || isStudioMode ? baseAgentPath : baseAgentPath.replace("/project", "/agent");
+  // (they open inside Studio: /c/studio/schedule, /c/studio/library, /c/studio/calls)
+  const toolsBase = baseAgentPath;
   // Project (owner, 2026-11-16): part of Studio, no longer a mode of its own. It is in Studio's sidebar under Calls (website
   // and desktop app) and opens Studio's Project page, /c/studio/project. Like the mode menu did, it keeps the open chat
   // (Project and Studio share chats).
@@ -723,7 +749,28 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   const sortChats = (list: ChatSession[]) => (opts.sortChats === "title"
     ? [...list].sort((a, b) => (a.title || "").localeCompare(b.title || "", undefined, { sensitivity: "base" }))
     : [...list].sort((a, b) => chatTime(b) - chatTime(a)));
-  const studioChats = isStudioMode ? sortChats(filteredUnpinnedSessions.filter((c) => !opts.unreadOnly || isUnread(c))) : [];
+  // Mastero projects (owner, 2026-11-07): only finished ones (mastero: true, after Finish in the chat). From the
+  // project list and from the chats themselves (the server marks a Mastero project's chat), so a chat, its folder
+  // and its section always agree, also before the project list has loaded
+  const masteroIds = React.useMemo(() => new Set([
+    ...(projects || []).filter((p) => p.mastero === true).map((p) => p.id),
+    ...sessions.filter((s) => s.project_id && (s as any).project_mastero === true).map((s) => s.project_id as string),
+  ]), [projects, sessions]);
+  // The "Show" choice: which of the three kinds of chats are listed. With Group By: Project it takes away whole
+  // sections (Conversations, Mastero projects, the project folders); with Group By: None it takes their chats out of
+  // the one list. Pinned is never filtered (as with Unread only and the other filters).
+  // One rule decides the kind everywhere (lib/conversations.ts kindOfProject): a chat by its project, a folder and a
+  // group by theirs
+  const kindOfProject = (id: string | null | undefined): ChatKind => projectKind(id, masteroIds);
+  const kindOfChat = (c: ChatSession): ChatKind => kindOfProject(c.project_id);
+  const showsKind = (k: ChatKind) => IN_EDITOR || opts[SHOW_KEYS[k]] !== false;
+  const shownKinds = (Object.keys(SHOW_KEYS) as ChatKind[]).filter(showsKind);
+  const toggleKind = (k: ChatKind) => {
+    // (the last kind left on stays on: an empty list with no way to tell why helps no one)
+    if (showsKind(k) && shownKinds.length === 1) { toast.message("At least one stays on"); return; }
+    setOpt({ [SHOW_KEYS[k]]: !showsKind(k) } as Partial<StudioListOpts>);
+  };
+  const studioChats = isStudioMode ? sortChats(filteredUnpinnedSessions.filter((c) => (!opts.unreadOnly || isUnread(c)) && showsKind(kindOfChat(c)))) : [];
 
   // Custom order: drag a project folder onto another to move it there
   const [folderOrder, setFolderOrder] = React.useState<string[]>(() => {
@@ -744,21 +791,22 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
       const key = id ? (onDesktop() ? `${place}:${id}` : id) : "none";
       if (!folders.has(key)) {
         const p = id ? names.get(id) : null;
-        folders.set(key, { key, id, place, name: id ? p?.name || (c as any)?.project_name || "Project" : "No project", logo: p?.logo || (c as any)?.project_logo || null, chats: [], groups: [] });
+        folders.set(key, { key, id, place, name: id ? p?.name || (c as any)?.project_name || "Project" : CONVERSATIONS_LABEL, logo: p?.logo || (c as any)?.project_logo || null, chats: [], groups: [] });
       }
       return folders.get(key)!;
     };
     // Website: a folder project's chats make no folder (hiddenChat already left them out of studioChats)
     for (const c of studioChats) if (!hiddenChat(c)) folderFor(c.project_id || null, c).chats.push(c);
     // Each project's own groups sit inside its folder (pinned groups first)
+    // (a kind the "Show" choice leaves out gets no folder: not for its groups, not as an empty project)
     if (!opts.archivedOnly && !opts.unreadOnly) {
-      for (const g of sortedGroups) if (!g.projectId || names.has(g.projectId) || folders.has(g.projectId)) folderFor(g.projectId || null).groups.push(g);
+      for (const g of sortedGroups) if ((!g.projectId || names.has(g.projectId) || folders.has(g.projectId)) && showsKind(kindOfProject(g.projectId))) folderFor(g.projectId || null).groups.push(g);
     }
     if (!searchQuery && !opts.hideEmpty && !opts.unreadOnly && !opts.archivedOnly) {
       // (desktop app: only the projects on this computer; its cloud projects' chats are on the website. A finished
       // Mastero project is listed anyway: it is on this computer and in the cloud, with its own section)
-      for (const p of projects || []) if (!onDesktop() || onThisPc(p) || p.mastero) folderFor(p.id);
-      folderFor(null);
+      for (const p of projects || []) if ((!onDesktop() || onThisPc(p) || p.mastero) && showsKind(kindOfProject(p.id))) folderFor(p.id);
+      if (showsKind("conversations")) folderFor(null);
     }
     let list = [...folders.values()];
     if (opts.openOnly) list = list.filter((f) => (f.id || null) === (openProject || null));
@@ -778,7 +826,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     }
     return list;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isStudioMode, studioChats, sortedGroups, projects, searchQuery, opts, folderOrder, openProject, readAt]);
+  }, [isStudioMode, studioChats, sortedGroups, projects, searchQuery, opts, folderOrder, openProject, readAt, masteroIds]);
   const studioFoldersAll = studioFolders;
   const dropFolder = (target: string) => {
     const from = dragFolder.current;
@@ -791,10 +839,9 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     try { localStorage.setItem("cg_studio_folder_order", JSON.stringify(keys)); } catch { /* storage blocked */ }
     setOpt({ sortProjects: "custom" });
   };
-  // Mastero projects (owner, 2026-11-07): their own section under Pinned, on the website and in the app, each with all
-  // its chats (the same project on this computer and in the cloud); they leave the Projects list below. Only finished
-  // ones (mastero: true, after Finish in the chat): a project still in its Mastero steps stays in Projects, as before.
-  const masteroIds = React.useMemo(() => new Set((projects || []).filter((p) => p.mastero === true).map((p) => p.id)), [projects]);
+  // Mastero projects (owner, 2026-11-07): their own section under Pinned and Conversations, on the website and in the
+  // app, each with all its chats (the same project on this computer and in the cloud); they leave the Projects list
+  // below. Only finished ones (masteroIds above): a project still in its Mastero steps stays in Projects, as before.
   const masteroFolders = React.useMemo(() => {
     const byId = new Map<string, (typeof studioFolders)[number]>();
     for (const f of studioFolders) {
@@ -807,16 +854,26 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     return [...byId.values()];
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studioFolders, masteroIds]);
-  // Desktop app: This PC and Cloud are two lists, never one. Chats with no project keep their own folder after them
+  // Conversations (the chats with no project) are their own section at the top, above every project, never a folder
+  // among the projects (owner, 2026-12-03): Pinned, Conversations, Mastero projects, Projects. A project's chats are
+  // never listed with them, and a conversation is never listed under a project. Archived Only keeps one list, with
+  // Conversations as its first folder; Classgrid Code keeps its list as it was (the folder after the projects).
+  const conversationsFolder = studioFoldersAll.find((f) => !f.id) || null;
+  const conversationsApart = !IN_EDITOR && !opts.archivedOnly;
+  // Desktop app: This PC and Cloud are two lists, never one
   const studioFolderSections = (() => {
-    const studioFolders = studioFoldersAll.filter((f) => !f.id || !masteroIds.has(f.id));
-    if (!onDesktop()) return [{ key: "all", label: "", list: studioFolders }];
+    // (a Mastero project's folder is in its own section above; with Archived Only, which has no such section, it is
+    // in this one list with the others, or its archived chats would be listed nowhere. Classgrid Code: as before)
+    const studioFolders = studioFoldersAll.filter((f) => (!f.id && !conversationsApart) || (!!f.id && (!masteroIds.has(f.id) || (opts.archivedOnly && !IN_EDITOR))));
+    const none = studioFolders.filter((f) => !f.id);
+    if (!onDesktop()) return [{ key: "all", label: "", list: IN_EDITOR ? studioFolders : [...none, ...studioFolders.filter((f) => f.id)] }];
     const pc = studioFolders.filter((f) => f.id && f.place === "pc");
     const cloud = studioFolders.filter((f) => f.id && f.place === "cloud");
     return [
+      ...(IN_EDITOR ? [] : [{ key: "none", label: "", list: none }]),
       { key: "pc", label: "This PC", list: pc },
       { key: "cloud", label: "Cloud", list: cloud },
-      { key: "none", label: "", list: studioFolders.filter((f) => !f.id) },
+      ...(IN_EDITOR ? [{ key: "none", label: "", list: none }] : []),
     ].filter((s) => s.list.length);
   })();
   const [newProjectOpen, setNewProjectOpen] = React.useState(false);
@@ -858,7 +915,8 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
       .catch(() => setProjects([]));
   };
 
-  /** Move an Agent chat into a Project Mode project: it then leaves the Agent list and opens in Project Mode */
+  /** Move a chat into a project: it then leaves this list and opens on Studio's Project page (the old Agent list's
+   *  "Move to project"; in Studio a conversation is given a project by picking one above the chat box) */
   const moveChatToProject = async (sessionId: string, project: { id: string; name: string }) => {
     setIsMovingChat(true);
     const before = sessions;
@@ -1002,7 +1060,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
               onClick={() => handleLoadChat(session.id)}
               className={cn("h-auto cursor-pointer flex-1 min-w-0", isStudioMode && opts.compact ? "py-1" : "py-1.5")}
               render={
-                <div className={cn("flex items-center gap-2.5 w-full min-w-0 pr-8", isStudioMode && "group-hover:pr-[4.75rem]")}>
+                <div className={cn("flex items-center gap-2.5 w-full min-w-0 pr-8", false && "group-hover:pr-[4.75rem]")}>
                   {session.pinned && (
                     <ChatBubbleIcon className="w-[15px] h-[15px] shrink-0 text-muted-foreground/80" />
                   )}
@@ -1024,8 +1082,9 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             />
           )}
 
-          {/* Studio: Archive and Pin right on the row when the pointer is over it (like the ⋯ menu's items) */}
-          {!isEditing && isStudioMode && !(session as any).shared && (
+          {/* Studio: Archive and Pin right on the row when the pointer is over it (like the ⋯ menu's items).
+              Not on the website: there a row shows only its ⋯ menu, which holds both (owner, 2026-12-03) */}
+          {/* (never now: a row shows only its ⋯ menu everywhere, Classgrid Code's panel too) */ false && !isEditing && isStudioMode && !(session as any).shared && (
             <div className="absolute right-8 flex items-center opacity-0 group-hover:opacity-100 transition-opacity">
               <button
                 type="button"
@@ -1109,6 +1168,16 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                   {session.pinned ? "Unpin chat" : "Pin chat"}
                 </DropdownMenuItem>
 
+                {isStudioMode && !(session as any).shared && (
+                  <DropdownMenuItem
+                    className="gap-3 py-2 px-3 text-[14px] cursor-pointer hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] focus:text-slate-900 dark:focus:text-[#ececf1] rounded-xl transition-colors"
+                    onClick={() => { setPinnedOpen(false); setRecentOpen(false); void archiveChat(session.id); }}
+                  >
+                    <Archive className="w-4 h-4 text-slate-500 dark:text-white/70" strokeWidth={2} />
+                    Archive chat
+                  </DropdownMenuItem>
+                )}
+
                 {!isProjectMode && !isStudioMode && !(session as any).shared && (
                   <DropdownMenuSub onOpenChange={(open) => { if (open && projects === null) loadProjects(); }}>
                     <DropdownMenuSubTrigger className="gap-3 py-2 px-3 text-[14px] cursor-pointer hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] rounded-xl transition-colors data-popup-open:bg-slate-100 dark:data-popup-open:bg-[#343541]">
@@ -1184,29 +1253,41 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   const menuIcon = "w-4 h-4 text-slate-500 dark:text-white/70";
   const menuBox = (w: string) => `${w} z-[100] bg-white dark:bg-[#202123] text-slate-700 dark:text-[#ececf1] border border-slate-200 dark:border-white/10 rounded-2xl p-2 shadow-2xl`;
   // Display Options: a row that turns on / off, and a row that opens its choices
-  const optionRow = (label: string, on: boolean, run: () => void, title?: string) => (
-    <DropdownMenuItem key={label} className={cn(menuItem, "justify-between")} onClick={run} title={title}>
+  // (keepOpen: a row that is ticked and unticked, in Show, Filter, Display, Auto Pin and Archived Only, leaves the
+  // menu and its submenu open, so several can be changed in a row; it closes on a click outside, Escape or its
+  // button. A row that picks one of several, Group By and the two sorts, closes on the pick, as before)
+  const optionRow = (label: string, on: boolean, run: () => void, title?: string, keepOpen = false) => (
+    <DropdownMenuItem key={label} className={cn(menuItem, "justify-between")} onClick={run} title={title} closeOnClick={!keepOpen}>
       {label}{on && <Check className="w-4 h-4" />}
     </DropdownMenuItem>
   );
-  const optionSub = (label: string, value: string, choices: [string, boolean, () => void][]) => (
+  const optionSub = (label: string, value: string, choices: [string, boolean, () => void][], keepOpen = false) => (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger className="gap-3 py-2 px-3 text-[14px] cursor-pointer hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] rounded-xl transition-colors data-popup-open:bg-slate-100 dark:data-popup-open:bg-[#343541]">
         <span className="flex-1">{label}</span>
         {value && <span className="text-[13px] text-muted-foreground">{value}</span>}
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent sideOffset={8} className={menuBox("w-[210px] z-[101]")}>
-        {choices.map(([l, on, run]) => optionRow(l, on, run))}
+        {choices.map(([l, on, run]) => optionRow(l, on, run, undefined, keepOpen))}
       </DropdownMenuSubContent>
     </DropdownMenuSub>
   );
 
   // One group: its row (icon, name, ⋯ menu, open / closed arrow) and its chats under it
   const renderGroup = (g: ChatGroup) => {
+    // Studio: a group lists only the chats that belong where the group is, the chats of its own project, or, for a
+    // group of Conversations, the chats with no project. A chat keeps its group when it is given a project, and it
+    // then showed under Conversations as if it were a conversation (owner, 2026-12-03: a project's chats under the
+    // Conversations header with only Conversations shown). A chat this list does not hold (archived, or another
+    // place's) is left out too, once the list is here. Classgrid Code and the old Project mode list keep theirs.
+    const strict = isStudioMode && !IN_EDITOR && sessions.length > 0;
     const chats: ChatSession[] = g.chats
-      .map((c) => sessions.find((s) => s.id === c.id) || c)
+      .map((c): ChatSession | null => sessions.find((s) => s.id === c.id) || (strict ? null : c))
+      .filter((s): s is ChatSession => !!s && (!strict || (s.project_id || null) === (g.projectId || null)))
       .filter((s) => !hiddenChat(s) && (s.title || "").toLowerCase().includes(searchQuery.toLowerCase()));
     if (searchQuery && chats.length === 0) return null;
+    // (a group whose chats all belong elsewhere has nothing to show here: only a group that is empty shows as empty)
+    if (strict && g.chats.length > 0 && chats.length === 0) return null;
     const isOpen = !collapsedGroups.includes(g.id);
     const Icon = groupIcon(g.icon);
     return (
@@ -1262,12 +1343,34 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     );
   };
 
+  // A folder's chats: its groups, then its chats (the first five, the rest on "Show more"). A project's folder and
+  // the Conversations section both list theirs with it
+  const folderChats = (f: (typeof studioFolders)[number]) => {
+    const full = fullFolders.includes(f.key);
+    const shown = full || searchQuery ? f.chats : f.chats.slice(0, 5);
+    return (
+      <>
+        {f.groups.map(renderGroup)}
+        <SidebarMenu>
+          {shown.length ? shown.map(renderSessionItem) : !f.groups.length && <div className="px-2 py-1.5 text-xs text-muted-foreground">No chats yet</div>}
+          {!full && !searchQuery && f.chats.length > shown.length && (
+            <button
+              type="button"
+              onClick={() => setFullFolders((prev) => [...prev, f.key])}
+              className="w-full px-2 py-1.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground rounded-md hover:bg-muted transition-colors cursor-pointer"
+            >
+              Show {f.chats.length - shown.length} more
+            </button>
+          )}
+        </SidebarMenu>
+      </>
+    );
+  };
+
   // Studio: the projects list (header with Display Options, then each project). The open sidebar and the icon
   // strip's chats popover both show it
   const renderFolder = (f: (typeof studioFolders)[number]) => {
                 const isOpen = !closedFolders.includes(f.key) || !!searchQuery;
-                const full = fullFolders.includes(f.key);
-                const shown = full || searchQuery ? f.chats : f.chats.slice(0, 5);
                 const isCurrent = (f.id || null) === (openProject || null);
                 // A Mastero project (finished or still in its steps) gets no "Open in the cloud / on this computer":
                 // it is in both places, and switching off this computer's copy would take its Push away
@@ -1322,46 +1425,20 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                         </button>
                       </div>
                     </div>
-                    {isOpen && (
-                      <div className="pl-4 mt-0.5">
-                        {f.groups.map(renderGroup)}
-                        <SidebarMenu>
-                          {shown.length ? shown.map(renderSessionItem) : !f.groups.length && <div className="px-2 py-1.5 text-xs text-muted-foreground">No chats yet</div>}
-                          {!full && !searchQuery && f.chats.length > shown.length && (
-                            <button
-                              type="button"
-                              onClick={() => setFullFolders((prev) => [...prev, f.key])}
-                              className="w-full px-2 py-1.5 text-left text-xs font-medium text-muted-foreground hover:text-foreground rounded-md hover:bg-muted transition-colors cursor-pointer"
-                            >
-                              Show {f.chats.length - shown.length} more
-                            </button>
-                          )}
-                        </SidebarMenu>
-                      </div>
-                    )}
+                    {isOpen && <div className="pl-4 mt-0.5">{folderChats(f)}</div>}
                   </div>
                 );
   };
 
-  // Mastero projects: under Pinned, before the Projects list
-  const masteroSection = isStudioMode && masteroFolders.length > 0 && !opts.archivedOnly && (
-    // (opens and closes like Pinned: the arrow shows on hover)
-    <Accordion defaultValue={["mastero"]} multiple className="w-full">
-      <AccordionItem value="mastero" className="border-none mb-2">
-        <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
-          <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground/70"><MasteroMark className="size-3.5" /> Mastero projects</span>
-        </AccordionTrigger>
-        <AccordionContent className="pb-0 pt-1 px-0">
-          {masteroFolders.map(renderFolder)}
-        </AccordionContent>
-      </AccordionItem>
-    </Accordion>
-  );
-
-  const studioProjects = (
-            <div className="mt-1">
-              <div className="group/projects flex items-center justify-between px-2 py-1.5">
-                <span className="text-xs font-medium text-muted-foreground/70">{opts.archivedOnly ? "Archived" : opts.groupBy === "none" ? "Chats" : "Projects"}</span>
+  // The list's two controls: Display Options (the filter and sort menu, which governs the whole list: Conversations,
+  // Mastero projects and Projects) and the new project / open folder button. They sit on the first header of the list
+  // so they are reached without scrolling (owner, 2026-12-03): one header row at the top (listHeader below), named
+  // "Conversations", or "Chats" / "Archived" with Group By: None / Archived Only. The row is always in the same place,
+  // whatever is listed under it, so the open menu stays open while its rows are ticked. In Classgrid Code the
+  // controls are on the "Projects" header, as before
+  const headerOnTop = isStudioMode && !IN_EDITOR;
+  const controlsOnTop = headerOnTop && conversationsApart && opts.groupBy === "project"; // (the header is Conversations')
+  const listControls = (
                 <div className="flex items-center gap-0.5">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
@@ -1385,18 +1462,24 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                         ["Name", opts.sortProjects === "name", () => setOpt({ sortProjects: "name" })],
                       ])}
                       <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1.5 mx-1" />
+                      {/* Show: the three kinds of chats, each on or off (All puts the three back; the last one on
+                          stays on). Not in Classgrid Code, whose list stays as it was */}
+                      {!IN_EDITOR && optionSub("Show", shownKinds.length === 3 ? "All" : shownKinds.length === 1 ? SHOW_NAMES[shownKinds[0]!] : `${shownKinds.length} of 3`, [
+                        ["All", shownKinds.length === 3, () => setOpt({ showConversations: true, showMastero: true, showProjects: true })],
+                        ...(Object.keys(SHOW_KEYS) as ChatKind[]).map((k): [string, boolean, () => void] => [SHOW_NAMES[k], showsKind(k), () => toggleKind(k)]),
+                      ], true)}
                       {optionSub("Filter", "", [
                         ["Unread only", opts.unreadOnly, () => setOpt({ unreadOnly: !opts.unreadOnly })],
                         ["Hide empty projects", opts.hideEmpty, () => setOpt({ hideEmpty: !opts.hideEmpty })],
                         ["Only the open project", opts.openOnly, () => setOpt({ openOnly: !opts.openOnly })],
-                      ])}
+                      ], true)}
                       {optionSub("Display", "", [
                         ["Show time", opts.showTime, () => setOpt({ showTime: !opts.showTime })],
                         ["Show project logos", opts.showLogos, () => setOpt({ showLogos: !opts.showLogos })],
                         ["Compact", opts.compact, () => setOpt({ compact: !opts.compact })],
-                      ])}
-                      {optionRow("Auto Pin", opts.autoPin, () => setOpt({ autoPin: !opts.autoPin }), "The open project stays at the top")}
-                      {optionRow("Archived Only", opts.archivedOnly, () => setOpt({ archivedOnly: !opts.archivedOnly }))}
+                      ], true)}
+                      {optionRow("Auto Pin", opts.autoPin, () => setOpt({ autoPin: !opts.autoPin }), "The open project stays at the top", true)}
+                      {optionRow("Archived Only", opts.archivedOnly, () => setOpt({ archivedOnly: !opts.archivedOnly }), undefined, true)}
                       <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1.5 mx-1" />
                       {optionRow("Mark All as Read", false, () => { markRead("all"); toast.success("All chats marked as read"); })}
                     </DropdownMenuContent>
@@ -1416,7 +1499,86 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                     <FolderPlus className="w-3.5 h-3.5" />
                   </button>
                 </div>
+  );
+
+  // The list's first header. Conversations: a small heading with an arrow that opens and closes it (kept with the
+  // folders' open / closed state, under the key the "No project" folder had), and the row stays when there is no
+  // conversation to list (none yet, or the "Show" choice or a filter leaves them out). With Group By: None or
+  // Archived Only it is the one list's heading instead
+  const conversationsOpen = !closedFolders.includes("none") || !!searchQuery;
+  const listHeader = headerOnTop && (
+    <div className="group/conv flex items-center justify-between px-2 py-1.5">
+      {controlsOnTop && !showsKind("conversations") ? (
+        // (Conversations left out by the "Show" choice: no heading for it, only the list's controls stay on top)
+        <span />
+      ) : controlsOnTop ? (
+        <button
+          type="button"
+          onClick={() => toggleFolder("none")}
+          aria-expanded={conversationsOpen}
+          className="flex items-center gap-1 text-xs font-medium text-muted-foreground/70 hover:text-muted-foreground transition-colors cursor-pointer"
+        >
+          {CONVERSATIONS_LABEL}
+          <ChevronDown className={cn("w-3 h-3 transition-transform duration-200", !conversationsOpen && "-rotate-90")} />
+        </button>
+      ) : (
+        <span className="text-xs font-medium text-muted-foreground/70">{opts.archivedOnly ? "Archived" : "Chats"}</span>
+      )}
+      <div className="flex items-center gap-0.5">
+        {controlsOnTop && showsKind("conversations") && (
+          <button
+            type="button"
+            onClick={() => newChatIn(null)}
+            className="p-0.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted opacity-0 group-hover/conv:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer"
+            title="New chat with no project"
+            aria-label="New chat with no project"
+          >
+            <Plus className="w-3.5 h-3.5" />
+          </button>
+        )}
+        {listControls}
+      </div>
+    </div>
+  );
+  // Conversations' chats, right under that header, no folder row: its groups and its chats, and nothing else. A
+  // project's folder is never listed here (folderChats lists a folder's own groups and chats; this is the folder of
+  // the chats with no project)
+  const conversationsSection = controlsOnTop && (
+    <div className="mb-2">
+      {conversationsOpen && conversationsFolder && folderChats(conversationsFolder)}
+    </div>
+  );
+
+  // Mastero projects: under Pinned, before the Projects list
+  // (not with Group By: None, which has no folders: the one list already holds these chats, and its header, with
+  // the list's controls, is then first)
+  const masteroSection = isStudioMode && masteroFolders.length > 0 && !opts.archivedOnly && (IN_EDITOR || opts.groupBy === "project") && (
+    // (opens and closes like Pinned: the arrow shows on hover)
+    <Accordion defaultValue={["mastero"]} multiple className="w-full">
+      <AccordionItem value="mastero" className="border-none mb-2">
+        <AccordionTrigger className="px-2 py-1.5 hover:no-underline group/acc-trigger [&_[data-slot=accordion-trigger-icon]]:opacity-0 hover:[&_[data-slot=accordion-trigger-icon]]:opacity-100 flex items-center h-auto min-h-0 border-transparent focus-visible:ring-0 cursor-pointer">
+          <span className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground/70"><MasteroMark className="size-3.5" /> Mastero projects</span>
+        </AccordionTrigger>
+        <AccordionContent className="pb-0 pt-1 px-0">
+          {masteroFolders.map(renderFolder)}
+        </AccordionContent>
+      </AccordionItem>
+    </Accordion>
+  );
+
+  // (Projects left out by the "Show" choice: the section is not drawn at all, no "Projects" heading either; owner,
+  // 2026-12-03. Group By: None and Archived Only are one list, which this same block draws, so it stays then)
+  const projectsShown = !controlsOnTop || showsKind("projects");
+  const studioProjects = (
+            <div className={headerOnTop && !controlsOnTop ? "" : "mt-1"}>
+              {/* (its own heading only when it is the Projects section under Conversations; Group By: None and Archived
+                  Only are one list, whose heading is the list's first header above. Classgrid Code: as before) */}
+              {(!headerOnTop || controlsOnTop) && (
+              <div className="group/projects flex items-center justify-between px-2 py-1.5">
+                <span className="text-xs font-medium text-muted-foreground/70">{opts.archivedOnly ? "Archived" : opts.groupBy === "none" ? "Chats" : "Projects"}</span>
+                {!headerOnTop && listControls}
               </div>
+              )}
               {loading && !sessions.length ? (
                 <div className="px-2 py-1.5 space-y-3">
                   <div className="h-4 w-[80%] rounded-md bg-muted animate-pulse" />
@@ -1433,6 +1595,9 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                     </button>
                   )}
                 </SidebarMenu>
+              ) : !studioFolderSections.length ? (
+                // (Conversations and Mastero projects have their own sections above: this list is only the projects)
+                !IN_EDITOR && (opts.archivedOnly || projects !== null) && <div className="px-2 py-1.5 text-xs text-muted-foreground">{opts.archivedOnly ? "No archived chats" : "No projects yet"}</div>
               ) : studioFolderSections.map((s, i) => (
                 <div key={s.key} className={i ? "mt-1 pt-1 border-t border-black/10 dark:border-white/[0.08]" : ""}>
                   {s.label && (
@@ -1446,8 +1611,109 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             </div>
   );
 
+  // The website's icon strip: the sections, each with the icon and the action its sidebar row has
+  const stripPath = location.pathname;
+  const onLibraryPage = /\/library(\/|$)/.test(stripPath);
+  const onCallsPage = /\/calls(\/|$)/.test(stripPath);
+  const pageOpen = (to?: string) => !!to && (stripPath === to || stripPath.startsWith(`${to}/`));
+  const onOtherPage = (pages || []).some((p) => pageOpen(p.to));
+  const stripSection = onOtherPage ? "page" : onCallsPage ? "calls" : onLibraryPage ? "library" : onProjectPage ? "project" : "home";
+  // Home shows the chat list on whatever page is open, and the page stays (the Library stays the Library, Grids stays
+  // Grids): on the pages that hide the list (chat-dark.css) it is shown while this is on. Leaving the page for another
+  // section puts it back to that section's own way (owner, 2026-12-03).
+  const [chatsShownHere, setChatsShownHere] = React.useState(false);
+  React.useEffect(() => { setChatsShownHere(false); }, [stripSection]);
+  const stripButton = (key: string, label: string, active: boolean, onClick: () => void, icon: React.ReactNode) => (
+    <button
+      key={key}
+      type="button"
+      title={label}
+      aria-label={label}
+      aria-current={active ? "page" : undefined}
+      onClick={onClick}
+      className={cn(
+        "flex size-9 items-center justify-center rounded-[10px] transition-colors cursor-pointer",
+        active
+          ? "bg-sidebar-accent text-sidebar-accent-foreground"
+          : "text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
+      )}
+    >
+      {icon}
+    </button>
+  );
+  // The edge between the chat list and the page: dragged to the left it closes the list, as the sidebar's button
+  // does; with the list closed (or not shown on this page), dragged to the right from the strip's edge it shows it.
+  // Here, with the strip, so it works on every page: the chat, the Library, Grids, Requests... (owner, 2026-12-03)
+  const chatListShown = state === "expanded" && (stripSection === "home" || stripSection === "project" || chatsShownHere);
+  const [edgeHeld, setEdgeHeld] = React.useState(false);
+  const startEdgeDrag = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const wasShown = chatListShown;
+    let done = false;
+    setEdgeHeld(true);
+    const move = (ev: PointerEvent) => {
+      if (done) return;
+      const moved = ev.clientX - startX;
+      if (wasShown && moved < -40) { done = true; setSidebarOpen(false); }
+      else if (!wasShown && moved > 40) {
+        done = true;
+        setSidebarOpen(true);
+        if (stripSection !== "home" && stripSection !== "project") setChatsShownHere(true);
+      }
+    };
+    const up = () => {
+      setEdgeHeld(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      window.removeEventListener("blur", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+    window.addEventListener("blur", up);
+  };
+  const iconStrip = ICON_STRIP && isStudioMode && typeof document !== "undefined" && createPortal(
+    <>
+    <div
+      onPointerDown={startEdgeDrag}
+      title={chatListShown ? "Drag left to hide the chat list" : "Drag right to show the chat list"}
+      className="cg-strip-edge group fixed inset-y-0 z-30 hidden w-2 cursor-col-resize touch-none md:block"
+      style={{ left: chatListShown ? "calc(52px + 16rem - 4px)" : "48px" }}
+    >
+      <div className={cn("mx-auto h-full transition-all duration-200", edgeHeld ? "w-[2px] bg-foreground/40" : "w-px bg-transparent group-hover:w-[2px] group-hover:bg-foreground/25")} />
+    </div>
+    {edgeHeld && <div className="fixed inset-0 z-[200] cursor-col-resize select-none" />}
+    <nav id="cg-icon-strip" aria-label="Sections" data-section={stripSection} data-chats={chatsShownHere ? "1" : undefined} className="fixed inset-y-0 left-0 z-20 hidden w-[52px] flex-col items-center gap-4 py-2 md:flex">
+      {stripButton("home", "Home", !onProjectPage && !onLibraryPage && !onCallsPage && !onOtherPage, () => { /* (Home shows the chat list where you are: a closed or hidden sidebar opens, the page does not change) */ setSidebarOpen(true); if (stripSection !== "home") setChatsShownHere(true); }, <House className="size-[18px]" strokeWidth={2} />)}
+      {showLibrary && stripButton("library", "Library", onLibraryPage, () => navigate(`${toolsBase}/library`), <Library className="size-[18px]" strokeWidth={1.75} />)}
+      {/* (Calls and Project step aside, like the other pages, while the open section fills the strip with its own
+          actions: in the Library the strip is Home, Library and the Library's own views) */}
+      <div className="cg-strip-pages contents">
+        {showCalls && stripButton("calls", "Calls", onCallsPage, () => navigate(`${toolsBase}/calls`), <Phone className="size-[18px]" strokeWidth={1.75} />)}
+        {showProject && stripButton("project", "Project", onProjectPage, goToProjectMode, <CodeXml className="size-[18px]" strokeWidth={1.75} />)}
+      </div>
+      {/* The open section's own actions (the Library puts its Gallery, Albums, Favorites... here: LibraryRail.tsx).
+          While a section fills this, the other pages below make room for it (chat-dark.css) */}
+      <div id="cg-strip-slot" className="contents" />
+      <div className="cg-strip-pages contents">
+        {!!pages?.length && <div className="my-1 h-px w-6 shrink-0 bg-black/10 dark:bg-white/15" />}
+        {pages?.map((page) => stripButton(page.label, page.label, pageOpen(page.to), () => page.to && navigate(page.to), page.icon ? <page.icon size={18} /> : null))}
+      </div>
+      {/* The foot of the strip: the bell and the account's picture (SidebarFooterUser.tsx puts them here on the
+          website; the picture opens the same account menu as the sidebar's row did) */}
+      <div className="flex-1" />
+      <div id="cg-strip-foot" className="flex flex-col items-center gap-3 pb-1" />
+    </nav>
+    </>,
+    document.body,
+  );
+
   return (
     <>
+      {iconStrip}
       {/* Both layouts stay mounted and are only shown/hidden, so opening the sidebar never rebuilds the chat list */}
       <div className={isCollapsed ? "contents" : "hidden"}>
       <SidebarGroup className="pt-1">
@@ -1483,7 +1749,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showLibrary && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 tooltip="Library"
                 onClick={() => navigate(`${toolsBase}/library`)}
@@ -1498,7 +1764,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showCalls && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 tooltip="Calls"
                 onClick={() => navigate(`${toolsBase}/calls`)}
@@ -1513,7 +1779,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showProject && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 tooltip="Project"
                 onClick={goToProjectMode}
@@ -1529,7 +1795,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {pages?.map((page) => (
-              <SidebarMenuItem key={page.label}>
+              <SidebarMenuItem key={page.label} className={IN_STRIP}>
                 <SidebarMenuButton
                   tooltip={page.label}
                   onClick={() => page.to && navigate(page.to)}
@@ -1600,7 +1866,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
                   </div>
                 </PopoverTrigger>
                 <PopoverContent side="right" align="start" sideOffset={10} className={cn("p-2 bg-white dark:bg-[#202123] border border-slate-200 dark:border-white/10 rounded-2xl shadow-xl max-h-[70vh] overflow-y-auto", isStudioMode ? "w-[300px]" : "w-[280px]")}>
-                  {isStudioMode ? <>{masteroSection}{studioProjects}</> : (<>
+                  {isStudioMode ? <>{listHeader}{conversationsSection}{masteroSection}{projectsShown && studioProjects}</> : (<>
                   <div className="text-xs font-semibold text-slate-500 dark:text-slate-400 mb-2 px-2">Today</div>
                   <SidebarMenu className="mb-4">
                     {loading && (
@@ -1660,7 +1926,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showLibrary && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 onClick={() => navigate(`${toolsBase}/library`)}
                 render={
@@ -1674,7 +1940,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showCalls && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 onClick={() => navigate(`${toolsBase}/calls`)}
                 render={
@@ -1688,7 +1954,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {showProject && (
-            <SidebarMenuItem>
+            <SidebarMenuItem className={IN_STRIP}>
               <SidebarMenuButton
                 onClick={goToProjectMode}
                 isActive={onProjectPage}
@@ -1703,7 +1969,7 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             )}
 
             {pages?.map((page) => (
-              <SidebarMenuItem key={page.label}>
+              <SidebarMenuItem key={page.label} className={IN_STRIP}>
                 <SidebarMenuButton
                   onClick={() => page.to && navigate(page.to)}
                   render={
@@ -1854,8 +2120,12 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
             </AccordionItem>
             )}
           </Accordion>
+          {/* Studio: Pinned (above), then the list's header with its controls, Conversations, Mastero projects and
+              Projects (owner, 2026-12-03) */}
+          {listHeader}
+          {conversationsSection}
           {isStudioMode && masteroSection}
-          {isStudioMode && studioProjects}
+          {isStudioMode && projectsShown && studioProjects}
           {/* Desktop app: chats the other accounts on this computer had; opening one lets this account go on with it */}
           {otherChats.some((a) => a.chats.some((c) => c.title.toLowerCase().includes(searchQuery.toLowerCase()))) && (
             <div className="mt-3">

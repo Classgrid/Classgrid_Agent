@@ -29,7 +29,8 @@ const MODES: { id: PermissionMode; name: string; text: string; Icon: typeof Shie
 
 const card = "z-[100] bg-white dark:bg-[#202020] text-slate-700 dark:text-[#ececf1] border border-slate-200 dark:border-white/10 rounded-2xl p-1.5 shadow-2xl";
 
-export function PermissionModePicker({ value, onChange }: { value: PermissionMode; onChange: (m: PermissionMode) => void }) {
+// studio: Studio's message box, whose row has round 36px buttons (its colours: global.css, .cg-composer)
+export function PermissionModePicker({ value, onChange, studio = false }: { value: PermissionMode; onChange: (m: PermissionMode) => void; studio?: boolean }) {
   const current = MODES.find((m) => m.id === value) || MODES[1]!;
   return (
     <DropdownMenu>
@@ -37,11 +38,13 @@ export function PermissionModePicker({ value, onChange }: { value: PermissionMod
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors cursor-pointer"
+          className={studio
+            ? "h-9 w-9 shrink-0 rounded-full flex items-center justify-center text-[var(--cgc-btn)] hover:text-[var(--cgc-btn-on)] hover:bg-[var(--cgc-btn-hover)] data-[popup-open]:bg-[var(--cgc-btn-open)] data-[popup-open]:text-[var(--cgc-btn-on)] transition-colors cursor-pointer"
+            : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 transition-colors cursor-pointer"}
           title={`Permissions: ${current.name}`}
           aria-label={`Permissions: ${current.name}`}
         >
-          <current.Icon className="h-4 w-4" />
+          <current.Icon className={studio ? "h-[18px] w-[18px]" : "h-4 w-4"} strokeWidth={studio ? 1.75 : 2} />
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" side="top" sideOffset={8} className={`w-[300px] ${card}`}>

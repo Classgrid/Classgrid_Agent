@@ -2,11 +2,11 @@
 
 Project Mode (Classgrid Code) is a VS Code editor in the browser with the Classgrid AI panel beside it: open a GitHub repo, ask the agent to build, fix or explain code, check its changes, and send the work back to GitHub.
 
-## 1. Switch to Project Mode
+## 1. Open Project Mode
 
 - Go to chat.classgrid.in and sign in.
-- Project Mode is part of Studio: switch to **Studio** (click your name at the top of the sidebar, then under **Switch Mode** pick **Studio**), then click **Project** in Studio's left sidebar, under Calls. Its address is chat.classgrid.in/c/studio/project. The left sidebar is Studio's, with Studio's search.
-- A chat started in Agent mode can be moved in: open the chat's menu, choose **Move to project**, then pick a project or make a new one. Each project keeps its own chats.
+- Project Mode is part of Studio, Classgrid's one mode: click **Project** in Studio's left sidebar, under Calls. Its address is chat.classgrid.in/c/studio/project. The left sidebar is Studio's, with Studio's search.
+- Each project keeps its own chats. A chat that belongs to no project is a conversation: conversations are listed under **Conversations** at the top of the sidebar and are never mixed with a project's chats. In the phone app, a conversation can be moved into a project with **Move to project** (long-press the chat).
 
 ## 2. GitHub is required
 

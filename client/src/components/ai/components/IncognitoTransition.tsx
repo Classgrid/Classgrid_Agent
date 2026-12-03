@@ -1,6 +1,7 @@
 // Incognito opening and closing animation (GSAP): a circle of the incognito background grows from the button that was
 // pressed, the ghost pops in, blinks, and the word "Incognito" writes in letter by letter. While the screen is covered
 // the chat behind switches (onCovered), then the cover clears: opening fades it away, closing folds it into the middle.
+// studio: in Studio the cover is Studio's grey with Studio's text colour, as Studio's Incognito frame is.
 import React, { useLayoutEffect, useRef } from 'react';
 import gsap from 'gsap';
 
@@ -8,7 +9,7 @@ export type IncognitoRun = { kind: 'enter' | 'exit'; x: number; y: number; id: n
 
 const WORD = 'Incognito';
 
-export function IncognitoTransition({ run, onCovered, onDone }: { run: IncognitoRun | null; onCovered: () => void; onDone: () => void }) {
+export function IncognitoTransition({ run, onCovered, onDone, studio = false }: { run: IncognitoRun | null; onCovered: () => void; onDone: () => void; studio?: boolean }) {
   const rootRef = useRef<HTMLDivElement>(null);
   const ghostRef = useRef<SVGSVGElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
@@ -66,13 +67,15 @@ export function IncognitoTransition({ run, onCovered, onDone }: { run: Incognito
       ref={rootRef}
       aria-hidden
       style={{ clipPath: `circle(0px at ${run.x}px ${run.y}px)`, visibility: 'hidden' }}
-      className="fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 bg-white text-[#141413] dark:bg-[#0f0f0f] dark:text-white"
+      className={studio
+        ? "fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 bg-sidebar text-foreground"
+        : "fixed inset-0 z-[70] flex flex-col items-center justify-center gap-4 bg-white text-[#141413] dark:bg-[#0f0f0f] dark:text-white"}
     >
       <svg ref={ghostRef} viewBox="0 0 24 24" className="h-16 w-16 will-change-transform">
         <path fill="currentColor" d="M12 3.5a7.5 7.5 0 0 0-7.5 7.5v10.2a.6.6 0 0 0 .96.48l1.87-1.4 1.97 1.48a.6.6 0 0 0 .72 0L12 20.28l1.98 1.48a.6.6 0 0 0 .72 0l1.97-1.48 1.87 1.4a.6.6 0 0 0 .96-.48V11A7.5 7.5 0 0 0 12 3.5Z" />
         <g ref={eyesRef}>
-          <circle cx="9.4" cy="11" r="1.25" className="fill-white dark:fill-[#0f0f0f]" />
-          <circle cx="14.6" cy="11" r="1.25" className="fill-white dark:fill-[#0f0f0f]" />
+          <circle cx="9.4" cy="11" r="1.25" className={studio ? "fill-sidebar" : "fill-white dark:fill-[#0f0f0f]"} />
+          <circle cx="14.6" cy="11" r="1.25" className={studio ? "fill-sidebar" : "fill-white dark:fill-[#0f0f0f]"} />
         </g>
       </svg>
       <div ref={wordRef} className="flex text-[22px] font-medium tracking-tight">

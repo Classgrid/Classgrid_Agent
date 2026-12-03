@@ -68,6 +68,8 @@ import { installDesktopHistory } from "@/lib/desktopHistory";
 import { captureEditorSignIn } from "@/features/auth/editorHandoff";
 import { queryClient } from "@/lib/queryClient";
 import "@/styles/global.css";
+// (the website's dark theme: the colours of the owner's reference screen; after global.css so it wins)
+import "@/styles/chat-dark.css";
 import { applyFontChoice } from "./lib/fontChoice";
 import { watchZoomInstall } from "@/lib/zoomInstall";
 

@@ -27,6 +27,9 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from "@/components/marketing_ui/dropdown-menu";
 import { cn } from "../utils";
@@ -47,13 +50,15 @@ const LOGOS = {
   nvidia: { src: `${ICON_BASE}/nvidia-nemotron.svg` },
   meta: { src: `${ICON_BASE}/Meta_Platforms_logo.svg` },
   mistral: { src: `${ICON_BASE}/mistral-ai-icon.svg` },
+  // (the owner's upload, 2026-12-03)
+  gemini: { src: "https://cdn.classgrid.in/google-gemini-icon.svg" },
 } satisfies Record<string, ModelLogo>;
 
 export type ChatModelOption = {
   id: string;
   name: string;
   description: string;
-  provider: "anthropic" | "cloudflare";
+  provider: "anthropic" | "cloudflare" | "google";
   logo: ModelLogo;
   /** Day the model was added (YYYY-MM-DD). It shows a "New" badge for NEW_BADGE_DAYS after this date. */
   addedAt?: string;
@@ -73,6 +78,18 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
       { id: "claude-opus-5-5", name: "Claude Opus 5.5", description: "Complex projects, coding and agents", provider: "anthropic", logo: LOGOS.claude },
       { id: "claude-fable-5-2", name: "Claude Fable 5.2", description: "Most capable, for the hardest reasoning", provider: "anthropic", logo: LOGOS.claude },
       { id: "claude-fable-5-1", name: "Claude Fable 5.1", description: "The earlier Fable, for the hardest reasoning", provider: "anthropic", logo: LOGOS.claude },
+    ],
+  },
+  {
+    // Gemini on Google Cloud (owner, 2026-12-03): the models Classgrid's key can use (server
+    // services/gemini.service.js GEMINI_CHAT_MODELS, the same ids); they all see images
+    label: "Gemini",
+    models: [
+      { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", description: "Newest Gemini: fast, for everyday work and agents", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+      { id: "gemini-3.1-pro-preview", name: "Gemini 3.1 Pro", description: "Google's Pro model, for harder reasoning and code", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+      { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", description: "Fast and low cost, sees images", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+      { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", description: "Lower cost, for quick answers", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+      { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite", description: "Lowest cost Gemini", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
     ],
   },
   {
@@ -138,6 +155,8 @@ interface ModelPickerProps {
   value: string;
   onChange: (id: string) => void;
   disabled?: boolean;
+  /** Studio's message box: a 36px round button with the model's name and, after it, the thinking level in a softer colour (its colours: global.css, .cg-composer) */
+  studio?: boolean;
 }
 
 // How hard the AI thinks: Fast (quick, short answers), Normal, or Deep (checks its work twice). Kept across reloads.
@@ -159,9 +178,11 @@ export function setThinkingLevel(level: ThinkingLevel) {
   try { window.dispatchEvent(new CustomEvent(THINKING_LEVEL_EVENT, { detail: level })); } catch { /* no window */ }
 }
 const THINKING_LEVELS: { id: ThinkingLevel; label: string; hint: string }[] = [
-  { id: "fast", label: "Fast", hint: "Quick, short answers" },
-  { id: "normal", label: "Normal", hint: "The usual" },
-  { id: "deep", label: "Deep", hint: "Thinks longer, checks its work twice" },
+  // (shown as Claude's effort names, Low, Medium and High: owner, 2026-12-03, "in the same way"; the ids stay
+  // fast / normal / deep, which the server and the saved settings use. They were shown as Fast, Normal and Deep.)
+  { id: "fast", label: "Low", hint: "Quick, short answers" },
+  { id: "normal", label: "Medium", hint: "The usual" },
+  { id: "deep", label: "High", hint: "Thinks longer, checks its work twice" },
 ];
 
 // Claude Fable (a family: 5.2, 5.1, and later ones) comes with the plan only (Pro and Max; owner, 2026-11-15: no
@@ -169,7 +190,7 @@ const THINKING_LEVELS: { id: ThinkingLevel; label: string; hint: string }[] = [
 const FABLE_ID = "claude-fable-5-2";
 const isFable = (id: string) => /^claude-fable-/.test(id);
 
-export function ModelPicker({ value, onChange, disabled }: ModelPickerProps) {
+export function ModelPicker({ value, onChange, disabled, studio = false }: ModelPickerProps) {
   const selected = ALL_MODELS.find((m) => m.id === value);
   const { data: access } = useQuery({
     queryKey: ["model-access"],
@@ -218,10 +239,66 @@ export function ModelPicker({ value, onChange, disabled }: ModelPickerProps) {
     if (planModes && planModes.length && !planModes.includes(thinking)) setThinking("normal");
   }, [planModes, thinking]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The menu's two parts (owner, 2026-12-03): Claude in the menu itself, every other group under "More models"
+  const visibleGroups = MODEL_GROUPS.map((g) => ({ ...g, models: g.models.filter((m) => !offModels.has(m.id)) })).filter((g) => g.models.length > 0);
+  const mainGroups = visibleGroups.filter((g) => g.label === "Claude");
+  const moreGroups = visibleGroups.filter((g) => g.label !== "Claude");
+  const moreSelected = moreGroups.flatMap((g) => g.models).find((m) => m.id === value) || null;
+  const renderGroup = (group: (typeof visibleGroups)[number], i: number, list: typeof visibleGroups) => (
+    <React.Fragment key={group.label}>
+      {(list === mainGroups || i > 0) && <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />}
+      <DropdownMenuLabel className="px-2 pt-1.5 pb-1">{group.label}</DropdownMenuLabel>
+      {group.models.map((model) => {
+        const info = modelPlans(model.id);
+        // (a Fable the user cannot use is locked the same way as any model outside the plan)
+        const locked = !!info?.locked || (isFable(model.id) && fableLocked);
+        return (
+          <DropdownMenuItem
+            key={model.id}
+            onClick={() => (locked ? setUpgradeFor({ model: model.name, plan: info?.lowest || "Pro" }) : onChange(model.id))}
+            className="gap-2.5 cursor-pointer py-1.5 items-start"
+          >
+            <ModelLogoImg logo={model.logo} className={cn("mt-0.5", locked && "opacity-50")} />
+            <div className="flex flex-col flex-1 min-w-0">
+              <span className="flex items-center gap-1.5 min-w-0">
+                <span className={cn("truncate", locked && "text-muted-foreground")}>{model.name}</span>
+                {isNewModel(model) && (
+                  <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium leading-4 text-foreground">New</span>
+                )}
+                {info?.label && (
+                  <span className="shrink-0 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-px text-[10px] font-medium leading-4">{info.label}</span>
+                )}
+              </span>
+              <span className="text-xs text-muted-foreground whitespace-normal break-words">{model.description}</span>
+            </div>
+            {locked ? <Lock className="h-4 w-4 mt-0.5 text-muted-foreground" /> : value === model.id && <Check className="h-4 w-4 mt-0.5" />}
+          </DropdownMenuItem>
+        );
+      })}
+      {/* Under Claude: which plans have Fable */}
+      {group.label === "Claude" && modelPlans(FABLE_ID)?.label && (
+        <div className="px-2 pt-0.5 pb-1.5 text-[11px] leading-4 text-muted-foreground">Fable is included in the {modelPlans(FABLE_ID)!.label.replace(/ or ([^ ]+)$/, " and $1")} plans.</div>
+      )}
+    </React.Fragment>
+  );
+
   return (
     <>
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
+        {studio ? (
+          // (a narrow box drops the thinking level first, then a picked model's name: its logo stays)
+          <button
+            type="button"
+            disabled={disabled}
+            className="h-9 shrink-0 rounded-full flex items-center gap-1.5 px-2.5 text-sm text-[var(--cgc-btn)] hover:text-[var(--cgc-btn-on)] hover:bg-[var(--cgc-btn-hover)] data-[popup-open]:bg-[var(--cgc-btn-hover)] data-[popup-open]:text-[var(--cgc-btn-on)] disabled:opacity-50 transition-colors cursor-pointer"
+            title={selected ? selected.name : "Auto: picks the best model for each message"}
+          >
+            {selected ? <ModelLogoImg logo={selected.logo} /> : null}
+            <span className={cn("whitespace-nowrap", selected && "@max-[24rem]:hidden")}>{selected ? selected.name : "Auto"}</span>
+            <span className="whitespace-nowrap text-[var(--cgc-btn-soft)] @max-[36rem]:hidden">{THINKING_LEVELS.find((t) => t.id === thinking)?.label}</span>
+          </button>
+        ) : (
         <button
           type="button"
           disabled={disabled}
@@ -235,6 +312,7 @@ export function ModelPicker({ value, onChange, disabled }: ModelPickerProps) {
           {thinking !== "normal" && <span className="hidden sm:inline @max-[40rem]:hidden text-muted-foreground/80">· {thinking === "fast" ? "Fast" : "Deep"}</span>}
           <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-60" />
         </button>
+        )}
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
@@ -242,32 +320,10 @@ export function ModelPicker({ value, onChange, disabled }: ModelPickerProps) {
         sideOffset={8}
         className="w-[300px] max-h-[min(460px,var(--available-height))] z-[100] bg-white dark:bg-[#202123] border border-slate-200 dark:border-white/10 shadow-xl rounded-xl p-1.5"
       >
-        <DropdownMenuLabel className="px-2 pt-1.5 pb-1">Thinking</DropdownMenuLabel>
-        <div className="flex gap-1 px-1 pb-1" role="radiogroup" aria-label="Thinking">
-          {THINKING_LEVELS.map((t) => {
-            // Plans on: a level outside the plan (Deep on Free) can't be picked
-            const locked = !!planModes && planModes.length > 0 && !planModes.includes(t.id);
-            return (
-              <button
-                key={t.id}
-                type="button"
-                role="radio"
-                aria-checked={thinking === t.id}
-                aria-disabled={locked}
-                title={locked ? `${t.label} is not in your ${access?.plan?.name || "current"} plan. Upgrade your plan for it.` : t.hint}
-                onClick={() => { if (!locked) setThinking(t.id); }}
-                className={cn(
-                  "flex-1 h-8 rounded-lg text-[13px] font-medium transition-colors",
-                  locked ? "text-muted-foreground/50 cursor-not-allowed" : "cursor-pointer",
-                  !locked && (thinking === t.id ? "bg-slate-100 dark:bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-slate-50 dark:hover:bg-white/5"),
-                )}
-              >
-                {t.label}
-              </button>
-            );
-          })}
-        </div>
-        <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
+        {/* The menu, like Claude's model menu (owner, 2026-12-03, with a picture of it): Auto and the Claude models,
+            then "Effort" (the thinking level) and "More models" (Gemini, DeepSeek and the others), each opening its
+            own list beside the menu. Until that day the thinking level was a row of three buttons at the top and
+            every model was in one long list. */}
         <DropdownMenuItem onClick={() => onChange(AUTO_MODEL_ID)} className="gap-2.5 cursor-pointer py-2 items-start">
           <div className="flex flex-col flex-1 min-w-0">
             <span className="font-medium">Auto</span>
@@ -276,47 +332,51 @@ export function ModelPicker({ value, onChange, disabled }: ModelPickerProps) {
           {value === AUTO_MODEL_ID && <Check className="h-4 w-4 mt-0.5" />}
         </DropdownMenuItem>
 
-        {MODEL_GROUPS.map((g) => ({ ...g, models: g.models.filter((m) => !offModels.has(m.id)) })).filter((g) => g.models.length > 0).map((group) => (
-          <React.Fragment key={group.label}>
-            <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
-            <DropdownMenuLabel className="px-2 pt-1.5 pb-1">{group.label}</DropdownMenuLabel>
-            {group.models.map((model) => {
-              const info = modelPlans(model.id);
-              // (a Fable the user cannot use is locked the same way as any model outside the plan)
-              const planLocked = !!info?.locked || (isFable(model.id) && fableLocked);
-              const locked = planLocked;
+        {mainGroups.map(renderGroup)}
+
+        <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
+        {/* Effort: how hard the AI thinks */}
+        <DropdownMenuSub>
+          <DropdownMenuSubTrigger className="py-2 px-2 cursor-pointer">
+            <span className="flex-1">Effort</span>
+            <span className="text-xs text-muted-foreground">{THINKING_LEVELS.find((t) => t.id === thinking)?.label}</span>
+          </DropdownMenuSubTrigger>
+          <DropdownMenuSubContent side="left" sideOffset={6} className="w-[280px] z-[101] bg-white dark:bg-[#202123] border border-slate-200 dark:border-white/10 shadow-xl rounded-xl p-1.5">
+            <div className="px-2 pt-1.5 pb-2 text-xs leading-5 text-muted-foreground">Higher effort means more thorough answers, but takes longer and uses your limits faster.</div>
+            {THINKING_LEVELS.map((t) => {
+              // Plans on: a level outside the plan (Deep on Free) can't be picked
+              const locked = !!planModes && planModes.length > 0 && !planModes.includes(t.id);
               return (
                 <DropdownMenuItem
-                  key={model.id}
-                  onClick={() => (planLocked ? setUpgradeFor({ model: model.name, plan: info?.lowest || "Pro" }) : onChange(model.id))}
-                  className="gap-2.5 cursor-pointer py-1.5 items-start"
-
+                  key={t.id}
+                  closeOnClick={!locked}
+                  onClick={() => { if (!locked) setThinking(t.id); }}
+                  title={locked ? `${t.label} is not in your ${access?.plan?.name || "current"} plan. Upgrade your plan for it.` : t.hint}
+                  className={cn("gap-2 py-2 px-2", locked ? "cursor-not-allowed text-muted-foreground/60" : "cursor-pointer")}
                 >
-                  <ModelLogoImg logo={model.logo} className={cn("mt-0.5", locked && "opacity-50")} />
-                  <div className="flex flex-col flex-1 min-w-0">
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <span className={cn("truncate", locked && "text-muted-foreground")}>{model.name}</span>
-                      {isNewModel(model) && (
-                        <span className="shrink-0 rounded-full border border-border px-1.5 py-px text-[10px] font-medium leading-4 text-foreground">New</span>
-                      )}
-                      {info?.label && (
-                        <span className="shrink-0 rounded-full bg-blue-500/10 text-blue-700 dark:text-blue-300 px-1.5 py-px text-[10px] font-medium leading-4">{info.label}</span>
-                      )}
-                    </span>
-                    <span className="text-xs text-muted-foreground whitespace-normal break-words">
-                      {model.description}
-                    </span>
-                  </div>
-                  {locked ? <Lock className="h-4 w-4 mt-0.5 text-muted-foreground" /> : value === model.id && <Check className="h-4 w-4 mt-0.5" />}
+                  <span className="flex-1 flex items-center gap-2">
+                    {t.label}
+                    {t.id === "normal" && <span className="rounded-full bg-black/[0.06] dark:bg-white/10 px-2 py-px text-[11px] text-muted-foreground">Recommended</span>}
+                  </span>
+                  {locked ? <Lock className="h-3.5 w-3.5 text-muted-foreground" /> : thinking === t.id && <Check className="h-4 w-4 text-blue-500" />}
                 </DropdownMenuItem>
               );
             })}
-            {/* Under Claude: which plans have Fable */}
-            {group.label === "Claude" && modelPlans(FABLE_ID)?.label && (
-              <div className="px-2 pt-0.5 pb-1.5 text-[11px] leading-4 text-muted-foreground">Fable is included in the {modelPlans(FABLE_ID)!.label.replace(/ or ([^ ]+)$/, " and $1")} plans.</div>
-            )}
-          </React.Fragment>
-        ))}
+          </DropdownMenuSubContent>
+        </DropdownMenuSub>
+
+        {/* More models: Gemini, DeepSeek and the open models */}
+        {moreGroups.length > 0 && (
+          <DropdownMenuSub>
+            <DropdownMenuSubTrigger className="py-2 px-2 cursor-pointer">
+              <span className="flex-1">More models</span>
+              {moreSelected && <span className="max-w-[130px] truncate text-xs text-muted-foreground">{moreSelected.name}</span>}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuSubContent side="left" sideOffset={6} className="w-[300px] max-h-[min(460px,var(--available-height))] overflow-y-auto z-[101] bg-white dark:bg-[#202123] border border-slate-200 dark:border-white/10 shadow-xl rounded-xl p-1.5">
+              {moreGroups.map(renderGroup)}
+            </DropdownMenuSubContent>
+          </DropdownMenuSub>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={!!upgradeFor} onOpenChange={(o) => { if (!o) setUpgradeFor(null); }}>

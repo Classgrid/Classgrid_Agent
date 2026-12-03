@@ -10,7 +10,6 @@ export const GUIDE_PROJECT_DIR = ".classgrid/classgrid_guide";
 
 const GUIDE_FILES = [
     "SKILL.md",
-    "references/agent-mode.md",
     "references/project-mode.md",
     "references/studio-mode.md",
     "references/settings.md",

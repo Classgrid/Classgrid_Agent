@@ -3,6 +3,7 @@
 // openFileInStudio; when Studio is on screen it opens the tab and answers true, otherwise false and the caller shows
 // its usual viewer.
 import type { FilePreviewSource } from "@/components/ai/components/FilePreviewModal";
+import { isPictureFile, viewImage } from "@/components/ai/components/ChatImageViewer";
 
 export const OPEN_FILE_VIEW_EVENT = "studio:open-file-view";
 
@@ -38,6 +39,11 @@ export function openFileInViewer(source: FilePreviewSource) {
 /** Opens the file in Studio's right pane when Studio is on screen; answers whether it did */
 export function openFileInStudio(source: FilePreviewSource | null | undefined): boolean {
   if (!source || !studioOn()) return false;
+  // A picture: the chat's image viewer over the page, not a tab in the pane (owner, 2026-12-03). "true": it is shown
+  if (isPictureFile(source.name, source.mimeType || (typeof source.src === "string" ? undefined : (source.src as File).type))) {
+    const src = typeof source.src === "string" ? source.src : URL.createObjectURL(source.src as Blob);
+    if (viewImage({ src, name: source.name })) return true;
+  }
   const detail: StudioFileView = typeof source.src === "string"
     ? withServerCopy({ name: source.name, src: source.src, mimeType: source.mimeType, contentUrl: source.contentUrl })
     : { name: source.name, src: URL.createObjectURL(source.src as Blob), mimeType: source.mimeType || (source.src as File).type, file: source.src as File };

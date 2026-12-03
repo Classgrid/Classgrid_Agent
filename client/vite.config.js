@@ -45,6 +45,13 @@ import tailwindcss from "@tailwindcss/vite";
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
+// The website run on this computer (vite dev, a browser at localhost) is the website: its requests to the server say
+// so (Origin: https://chat.classgrid.in), as the real site's do. The server tells the website from the desktop app by
+// that origin (server/src/utils/client-app.js) and gives each its own chats. With localhost's origin the local website
+// was taken for the desktop app: it listed the desktop app's chats, and a message sent from it went into them (owner,
+// 2026-12-03: "online conversation chat is being shown on desktop app"). Not when the dev build is the desktop app's.
+const websiteOrigin = process.env.VITE_DESKTOP === "1" ? undefined : { origin: "https://chat.classgrid.in" };
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [tailwindcss(), react()],
@@ -63,12 +70,14 @@ export default defineConfig({
         target: process.env.CG_DEV_BACKEND || "https://api.classgrid.in",
         changeOrigin: true,
         // The live server's login cookie is for .classgrid.in: keep it for localhost when testing against it
-        cookieDomainRewrite: { "*": "" }
+        cookieDomainRewrite: { "*": "" },
+        headers: websiteOrigin
       },
       "/socket.io": {
         target: process.env.CG_DEV_BACKEND || "https://api.classgrid.in",
         changeOrigin: true,
-        ws: true
+        ws: true,
+        headers: websiteOrigin
       }
     }
   },
