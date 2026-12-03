@@ -7774,7 +7774,10 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   onDelete={() => setShowDeleteConfirm(true)}
                   messages={messages.map((m) => ({ role: m.role, content: typeof m.content === "string" ? m.content : "" }))}
                 />
-                <OpenInProjectButton sessionId={sessionId} />
+                {/* The orange "Open" (this same chat on the Project page, with the code editor): only for a chat that
+                    belongs to a project. A conversation has no project to open there, so it has no such button
+                    (owner, 2026-12-03); it appears the moment the chat is given a project. */}
+                {!studioConversation && <OpenInProjectButton sessionId={sessionId} />}
                 <StudioOverviewButton sessionId={sessionId} />
               </div>
             )}
