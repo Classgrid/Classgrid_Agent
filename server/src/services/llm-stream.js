@@ -223,7 +223,8 @@ export function noThinkingFor(model) {
     if (/glm/i.test(m)) return { reasoning_effort: "low", chat_template_kwargs: { thinking: false } };
     // Gemini (Google Cloud's OpenAI-shaped address): its least thinking. "low", not "none": the Pro models cannot turn
     // their thinking off
-    if (/^google\/gemini/i.test(m)) return { reasoning_effort: "low" };
+    // (as thinking_config, which replaces the provider's own one: Google refuses reasoning_effort beside it)
+    if (/^google\/gemini/i.test(m)) return { extra_body: { google: { thinking_config: { include_thoughts: true, thinking_level: "low" } } } };
     return {};
 }
 
@@ -255,6 +256,9 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
                 stream: true,
                 stream_options: { include_usage: true },
                 // A quick round: the model's thinking is switched off (each model has its own switch, noThinkingFor)
+                // (provider.body: what this provider adds to every round, e.g. Gemini's thinking settings for the Effort
+                // picked, services/gemini.service.js; a quick round's own setting below comes after it and wins)
+                ...(provider.body || {}),
                 ...(quick ? noThinkingFor(provider.model) : {})
             })
         });
@@ -348,7 +352,10 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
                 const reasoningPiece = withoutBroken(delta.reasoning_content ?? delta.reasoning);
                 if (reasoningPiece) emitReasoning(reasoningPiece);
                 const contentPiece = withoutBroken(delta.content);
-                if (contentPiece) splitter.push(contentPiece);
+                // Gemini sends its thinking as content marked extra_content.google.thought (read live 2026-12-03, with
+                // include_thoughts on: services/gemini.service.js): it is the model's thinking, shown live like Claude's
+                if (contentPiece && delta.extra_content?.google?.thought === true) emitReasoning(contentPiece);
+                else if (contentPiece) splitter.push(contentPiece);
                 for (const tc of delta.tool_calls || []) {
                     const index = tc.index ?? toolCalls.length;
                     const call = (toolCalls[index] ??= { id: "", type: "function", function: { name: "", arguments: "" } });
@@ -368,6 +375,15 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
         const thoughtTokens = Number(usage?.completion_tokens_details?.reasoning_tokens) || 0;
         if (provider.name === "gemini" && usage && thoughtTokens > 0 && (usage.prompt_tokens || 0) + (usage.completion_tokens || 0) < (usage.total_tokens || 0)) {
             usage = { ...usage, completion_tokens: (usage.completion_tokens || 0) + thoughtTokens };
+        }
+        // Gemini's prompt cache: Google keeps the repeated front of a conversation by itself (implicit caching; read
+        // live 2026-12-03: 8,166 of 12,198 input tokens read from cache on the third request) and bills those tokens
+        // at its cache price (a tenth of the input price). They are counted as cache reads, so the person's credits
+        // pay the cache price too (ai-token-pricing.js cacheRead), as with Claude. Cloudflare's cached tokens stay at
+        // the full price, as Cloudflare bills them.
+        const cachedTokens = Number(usage?.prompt_tokens_details?.cached_tokens) || 0;
+        if (provider.name === "gemini" && usage && cachedTokens > 0) {
+            usage = { ...usage, cache_read_input_tokens: Math.min(cachedTokens, usage.prompt_tokens || 0) };
         }
 
         if (budgetCut) {
@@ -724,6 +740,8 @@ async function streamChatLoop({
                 usage.completion_tokens += round.usage.completion_tokens || 0;
                 usage.total_tokens += round.usage.total_tokens || 0;
                 usage.cached_tokens += round.usage.prompt_tokens_details?.cached_tokens || round.usage.cached_tokens || 0;
+                // (a provider whose cache reads are billed lower, Gemini: added up so the whole answer is charged at that price)
+                if (round.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + round.usage.cache_read_input_tokens;
                 onRoundUsage?.(round.usage, { cut: !!round.budgetCut });
             }
             if (round.budgetCut) return budgetStop("this round's input alone used up the tokens left");
@@ -779,6 +797,7 @@ async function streamChatLoop({
                         usage.prompt_tokens += last.usage.prompt_tokens || 0;
                         usage.completion_tokens += last.usage.completion_tokens || 0;
                         usage.total_tokens += last.usage.total_tokens || 0;
+                        if (last.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + last.usage.cache_read_input_tokens;
                         onRoundUsage?.(last.usage, { cut: !!last.budgetCut });
                     }
                     if (last.budgetCut) return budgetStop("this round's input alone used up the tokens left");
@@ -961,6 +980,7 @@ async function streamChatLoop({
                     usage.prompt_tokens += last.usage.prompt_tokens || 0;
                     usage.completion_tokens += last.usage.completion_tokens || 0;
                     usage.total_tokens += last.usage.total_tokens || 0;
+                    if (last.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + last.usage.cache_read_input_tokens;
                     onRoundUsage?.(last.usage, { cut: !!last.budgetCut });
                 }
                 if (last.budgetCut) return budgetStop("this round's input alone used up the tokens left");

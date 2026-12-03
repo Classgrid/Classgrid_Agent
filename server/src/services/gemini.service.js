@@ -49,8 +49,14 @@ export const isGeminiModel = (model) => typeof model === "string" && GEMINI_CHAT
 /**
  * The chat loop's provider for a Gemini model (the same shape as Cloudflare's, services/llm-stream.js). No apiKey: the
  * loop then sends no Authorization header, and the key goes as x-goog-api-key.
+ * `effort`: the Effort picked in the model menu (low | high | xhigh | max; anything else: the model's own default),
+ * sent as Google's thinking_level in every round's body (provider.body). With the thinking shown, Google takes low,
+ * medium and high on every Gemini model (read live 2026-12-03); "max" is refused ("Thinking level MAX is not
+ * supported for this model"), so High is Gemini's top level and Extra high and Max go as high.
  */
-export function geminiStreamProvider(model) {
+export const GEMINI_THINKING_LEVEL = { low: "low", high: "high", xhigh: "high", max: "high" };
+export function geminiStreamProvider(model, { effort } = {}) {
+    const thinkingLevel = GEMINI_THINKING_LEVEL[effort];
     return {
         name: "gemini",
         url: `https://${host()}/v1/projects/${project()}/locations/${location()}/endpoints/openapi/chat/completions`,
@@ -59,6 +65,11 @@ export function geminiStreamProvider(model) {
         model: `google/${model}`,
         timeoutMs: 300000,
         headers: { "x-goog-api-key": apiKey() },
+        // The thinking, streamed live as Claude's is (owner, 2026-12-03: "Gemini has no live thinking like Claude"):
+        // Google then sends it as content marked extra_content.google.thought, which the loop shows as thinking. Google
+        // takes either reasoning_effort or thinking_config, never both ("found both", HTTP 400), so the effort goes as
+        // thinking_config's thinking_level here (no level: the model's own default, Medium)
+        body: { extra_body: { google: { thinking_config: { include_thoughts: true, ...(thinkingLevel ? { thinking_level: thinkingLevel } : {}) } } } },
     };
 }
 

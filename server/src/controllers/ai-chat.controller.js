@@ -1842,9 +1842,12 @@ function withModelIdentity(systemContent, model, isStaff, { selected, previousMo
 // and returns the same OpenAI-style chunks (delta.content / reasoning_content / tool_calls).
 // affinity: one id per chat (or helper), sent as x-session-affinity so each request of that chat reaches the Cloudflare
 // machine holding its prompt cache (prefix caching: the repeated start of the prompt is read from cache, billed lower)
+// High, Extra high and Max (the model menu's Effort, owner 2026-12-03): the levels that think at length
+const isHighEffort = (effort) => effort === "high" || effort === "xhigh" || effort === "max";
+
 // (a Gemini model picked in the dropdown runs on Google Cloud, in the same chat loop: every place that asks for a picker
-// model's provider gets Google's for it, services/gemini.service.js)
-const cloudflareStreamProvider = (model, affinity) => isGeminiModel(model) ? geminiStreamProvider(model) : ({
+// model's provider gets Google's for it, services/gemini.service.js; `effort` is the Effort picked, for Gemini only)
+const cloudflareStreamProvider = (model, affinity, effort) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : ({
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
         ? `https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`
@@ -1946,8 +1949,11 @@ export const streamAskAi = async (req, res) => {
     // A "/" command from the chat box (Studio and its Project page; /artifact and /docs with appMode "agent" too; the
     // live browser is only in Studio)
     const slashCommand = (body.appMode === "project" || body.appMode === "studio" || ANY_MODE_COMMANDS.has(String(body.command || ""))) && Object.hasOwn(SLASH_COMMAND_LINES, String(body.command || "")) && (body.command !== "browser" || body.appMode === "studio") ? body.command : null;
-    // How hard to think, picked in the model menu: Fast, Normal or Deep (/boost is Deep for one message)
-    let thinking = slashCommand === "boost" ? "high" : ["low", "high"].includes(body.effort) ? body.effort : null;
+    // How hard to think, picked in the model menu's Effort: Low, Medium (null: the model's own default), High, Extra high
+    // or Max, as Claude's own effort levels (owner, 2026-12-03; until then Fast, Normal or Deep). /boost is High for one
+    // message. Claude takes all five (tested on every Claude model); Gemini's top level is High, so Extra high and Max go
+    // to it as High (services/gemini.service.js); Cloudflare's models have nothing above High either (isHighEffort).
+    let thinking = slashCommand === "boost" ? "high" : ["low", "high", "xhigh", "max"].includes(body.effort) ? body.effort : null;
     let compacted = false;
 
     // Identity comes only from the auth middleware (the route requires a login), never from the body.
@@ -2140,7 +2146,8 @@ export const streamAskAi = async (req, res) => {
     // Plans on: a thinking level outside the plan (Deep on Free) answers at Normal instead
     let deepNotInPlan = false; // (the AI is told: utils/plan-words.js thinkingNotInPlanNote)
     if (planRow && Array.isArray(planRow.thinking_modes) && planRow.thinking_modes.length) {
-        const mode = thinking === "high" ? "deep" : thinking === "low" ? "fast" : "normal";
+        // (High, Extra high and Max are the plan's "deep": a plan with deep has all three)
+        const mode = isHighEffort(thinking) ? "deep" : thinking === "low" ? "fast" : "normal";
         if (!planRow.thinking_modes.includes(mode)) { deepNotInPlan = mode === "deep"; thinking = null; }
     }
     if (planRow && typeof body.selectedModel === "string" && body.selectedModel !== "auto" && !planAllowsModel(planRow.models_allowed, body.selectedModel)) {
@@ -3121,7 +3128,7 @@ The user is in ${appMode === "agent" ? "a normal chat outside Studio's pane" : a
         if (slashCommand && (slashCommand !== "compact" || compacted)) tailPrompt += `\n\n--- COMMAND ---\nThe user started this message with /${body.command}. ${SLASH_COMMAND_LINES[slashCommand]}`;
         if (deepNotInPlan) tailPrompt += thinkingNotInPlanNote(planRow?.name || "");
         if (thinking === "low") tailPrompt += "\n\n--- SPEED ---\nThe user picked Fast: answer quickly and keep it short. Don't plan at length or double-check things that are clearly right; use as few steps as the task needs.";
-        if (thinking === "high" && slashCommand !== "boost") tailPrompt += "\n\n--- SPEED ---\nThe user picked Deep thinking: think carefully, check your work twice and look for mistakes before you answer.";
+        if (isHighEffort(thinking) && slashCommand !== "boost") tailPrompt += "\n\n--- SPEED ---\nThe user picked Deep thinking: think carefully, check your work twice and look for mistakes before you answer.";
         // Project Mode: snapshot the project before this answer, so its changes can be reviewed, rejected or undone
         let checkpointId = await checkpointP;
         // The server's own snapshot id (null for a folder on the computer): the save at the end of the answer (the
@@ -8187,7 +8194,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 if (body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser")) modelMessages = withStudioBrowser(modelMessages, sees);
                             }
                             streamed = await streamChat({
-                                provider: cloudflareStreamProvider(model, sessionId),
+                                // (a Gemini model gets the effort picked: Google's thinking_level)
+                                provider: cloudflareStreamProvider(model, sessionId, thinking),
                                 messages: modelMessages,
                                 seesImages: sees,
                                 // (analyze_image stays in the list on picture turns too: a tool list that differs from the last
@@ -8197,7 +8205,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 fallbackProviders: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017", HELPER_GLM_MODEL, "@cf/qwen/qwen3.8-27b"].filter((m) => m !== model).map((m) => cloudflareStreamProvider(m, sessionId)),
                                 // The thinking picker: Deep thinks every step; Normal plans on the first step and goes
                                 // straight on after each tool result (those steps were 8-23 s of thinking each); Fast never thinks
-                                thinking: thinking === "high" ? "all" : thinking === "low" ? "none" : "first",
+                                thinking: isHighEffort(thinking) ? "all" : thinking === "low" ? "none" : "first",
                                 tools: llmConfig.tools,
                                 toolHandlers: llmConfig.toolHandlers,
                                 maxTokens: llmConfig.defaultMaxTokens,
