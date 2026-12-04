@@ -9,19 +9,23 @@
 /* ── 4. The icon strip on the far left (website, both themes, from 768px up) ───────────────────────────────────── */
 /* The strip is 52px wide and fixed to the left edge (AgentSidebar.tsx, #cg-icon-strip). While it is on the page the
    app starts to its right: the sidebar moves over by 52px and so does everything beside it. A sidebar slid off the
-   screen (closed) stays off it. */
+   screen (closed) stays off it.
+   The strip marks <html> while it is on the page: data-cg-strip (the open section), data-cg-strip-chats and
+   data-cg-strip-filled (AgentSidebar.tsx). The rules here read those marks. Never write "html:has(...)" for this:
+   with such a rule the browser works out the styles of the whole page again whenever any element is added or
+   taken away, which made the whole app lag on 2026-12-03 and 2026-12-04. */
 #cg-icon-strip {
   background-color: var(--sidebar-background);
   border-right: 1px solid var(--sidebar-border, rgba(0, 0, 0, 0.08));
 }
 @media (min-width: 768px) {
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar-wrapper"] {
+  html[data-cg-strip]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-wrapper"] {
     padding-left: 52px;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar-container"][data-side="left"] {
+  html[data-cg-strip]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"][data-side="left"] {
     left: 52px;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-collapsible="offcanvas"] [data-slot="sidebar-container"][data-side="left"] {
+  html[data-cg-strip]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-collapsible="offcanvas"] [data-slot="sidebar-container"][data-side="left"] {
     left: calc(var(--sidebar-width) * -1);
   }
 }
@@ -91,7 +95,7 @@ html:is(.studio-colors, .desktop-app):not(.dark):not(.cg-editor) #cg-icon-strip 
 }
 /* While the open section has put its own actions into the strip (the Library), the other pages (Grids, Requests,
    Audit Logs) step aside: one section's actions at a time */
-#cg-icon-strip:has(#cg-strip-slot > *) .cg-strip-pages {
+html[data-cg-strip-filled] #cg-icon-strip .cg-strip-pages {
   display: none;
 }
 
@@ -192,10 +196,10 @@ html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-c
 /* With the icon strip on the page, closing the sidebar hides it completely: no narrow column of icons beside the
    strip. The button in the top bar opens it again. */
 @media (min-width: 768px) {
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-gap"] {
+  html[data-cg-strip]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-gap"] {
     width: 0 !important;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-container"] {
+  html[data-cg-strip]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"][data-state="collapsed"] [data-slot="sidebar-container"] {
     display: none !important;
   }
 }
@@ -204,14 +208,14 @@ html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-c
 /* While the Library has its own views in the strip, the sidebar with the chats is hidden: the strip is the Library's
    whole menu and the files take the rest of the page. Home in the strip brings the chats back. */
 @media (min-width: 768px) {
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
+  html[data-cg-strip][data-cg-strip-filled]:not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
     width: 0 !important;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar"] [data-slot="sidebar-container"] {
+  html[data-cg-strip][data-cg-strip-filled]:not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"] [data-slot="sidebar-container"] {
     display: none !important;
   }
   /* (and with no sidebar to open there, its button in the page's top bar is not shown either) */
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]) #cg-strip-slot > *) [data-slot="sidebar-trigger"] {
+  html[data-cg-strip][data-cg-strip-filled]:not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-trigger"] {
     display: none !important;
   }
 }
@@ -221,13 +225,13 @@ html.dark:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-c
    the strip is the whole menu, and the page takes the rest of the window (the strip says which section is open:
    data-section, AgentSidebar.tsx). The chat list stays beside the chat (Home) and on the Project page. */
 @media (min-width: 768px) {
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
+  html:is([data-cg-strip="page"], [data-cg-strip="calls"]):not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"] [data-slot="sidebar-gap"] {
     width: 0 !important;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar"] [data-slot="sidebar-container"] {
+  html:is([data-cg-strip="page"], [data-cg-strip="calls"]):not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar"] [data-slot="sidebar-container"] {
     display: none !important;
   }
-  html:is(.studio-colors, .desktop-app):not(.cg-editor):has(#cg-icon-strip:not([data-chats]):is([data-section="page"], [data-section="calls"])) [data-slot="sidebar-trigger"] {
+  html:is([data-cg-strip="page"], [data-cg-strip="calls"]):not([data-cg-strip-chats]):is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-trigger"] {
     display: none !important;
   }
 }

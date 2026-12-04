@@ -1623,7 +1623,42 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // section puts it back to that section's own way (owner, 2026-12-03).
   const [chatsShownHere, setChatsShownHere] = React.useState(false);
   React.useEffect(() => { setChatsShownHere(false); }, [stripSection]);
-  const stripButton = (key: string, label: string, active: boolean, onClick: () => void, icon: React.ReactNode) => (
+  // The strip says what it is showing with marks on <html>, and the page's styles read them there (chat-dark.css):
+  // data-cg-strip (the open section), data-cg-strip-chats (Home is showing the chat list on this page) and
+  // data-cg-strip-filled (the open section has put its own actions into the strip).
+  // From 2026-12-03 to 2026-12-04 the styles asked the browser instead, with "html:has(#cg-icon-strip ...)". With
+  // that question standing on <html>, the browser worked out the styles of the whole page again every time any
+  // element anywhere was added or taken away: measured in the app, one word added to the chat cost about 60 ms
+  // where it costs 1 ms without those rules. Every message, every line of a PDF, every step of the chat list or
+  // the right pane moving paid that, on the website and in the desktop app (owner: "it works but everything lags").
+  // The marks are written before anything on the page is measured (an insertion effect runs before every layout
+  // effect), and they are changed in place, never taken off and put back: the chat list's place and the room kept
+  // for it slide when their styles change, and a mark arriving a moment late made the list slide 52px sideways each
+  // time the page opened.
+  const stripOn = ICON_STRIP && isStudioMode;
+  React.useInsertionEffect(() => {
+    const root = document.documentElement;
+    if (stripOn) root.setAttribute("data-cg-strip", stripSection); else root.removeAttribute("data-cg-strip");
+    root.toggleAttribute("data-cg-strip-chats", stripOn && chatsShownHere);
+  }, [stripOn, stripSection, chatsShownHere]);
+  // (the sidebar leaves the page: the marks go with it)
+  React.useInsertionEffect(() => () => {
+    const root = document.documentElement;
+    root.removeAttribute("data-cg-strip");
+    root.removeAttribute("data-cg-strip-chats");
+  }, []);
+  React.useLayoutEffect(() => {
+    if (!stripOn) return;
+    const slot = document.getElementById("cg-strip-slot");
+    if (!slot) return;
+    const root = document.documentElement;
+    const tell = () => root.toggleAttribute("data-cg-strip-filled", slot.childElementCount > 0);
+    tell();
+    const watch = new MutationObserver(tell);
+    watch.observe(slot, { childList: true });
+    return () => { watch.disconnect(); root.removeAttribute("data-cg-strip-filled"); };
+  }, [stripOn]);
+  const stripButton =(key: string, label: string, active: boolean, onClick: () => void, icon: React.ReactNode) => (
     <button
       key={key}
       type="button"
