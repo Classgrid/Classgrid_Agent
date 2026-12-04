@@ -2,7 +2,7 @@
 // like a code editor's agent shows it: PDF pages with a page and zoom bar, Excel and CSV sheets, Word pages,
 // pictures, video, sound and text. The app hands the file to these screens only (see desktop/main.js).
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Document, Page, pdfjs } from "react-pdf";
+import { Document, Page, pdfjs, usePageContext } from "react-pdf";
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -139,6 +139,87 @@ function pageRatio(p: { view: number[]; rotate: number }): number {
   return p.rotate % 180 !== 0 ? w / h : h / w;
 }
 
+// Whether a mouse button (or a finger) is down anywhere in the window: while it is, the PDF viewer starts no heavy
+// work (a drag of the pane's edge, of a scroll bar, a selection)
+let buttonDown = false;
+let buttonWatched = false;
+function watchButton() {
+  if (buttonWatched || typeof window === "undefined") return;
+  buttonWatched = true;
+  const up = () => { buttonDown = false; };
+  window.addEventListener("pointerdown", () => { buttonDown = true; }, true);
+  window.addEventListener("pointerup", up, true);
+  window.addEventListener("pointercancel", up, true);
+  window.addEventListener("blur", up);
+  // (a button let go outside the window sends no "up": the next move without a button down says so)
+  window.addEventListener("pointermove", (e) => { if (buttonDown && e.buttons === 0) buttonDown = false; }, true);
+}
+
+// A page's text (what the mouse selects and copies), laid over its drawing. It is put in a few words at a time, with
+// a pause between the pieces in which the page draws and answers the mouse, and it waits while a button is down.
+// The PDF library lays a page's whole text out in one go, measuring every word; in some PDFs each measurement takes
+// milliseconds (measured in the app on 2026-12-04: about 4 ms a word, half a second and more for one page), and that
+// one go froze the app each time a page was drawn. The words are the same and so is the layer; only the pace differs.
+function PdfTextInPieces() {
+  const context = usePageContext();
+  const page = context?.page;
+  const scale = context?.scale;
+  const rotate = context?.rotate;
+  const layerRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const layer = layerRef.current;
+    if (!page || !layer || !scale) return;
+    watchButton();
+    let off = false;
+    let task: InstanceType<typeof pdfjs.TextLayer> | null = null;
+    const pause = () => new Promise<void>((done) => {
+      const go = () => { if (off) { done(); return; } if (buttonDown) { setTimeout(go, 120); return; } done(); };
+      const idle = (window as unknown as { requestIdleCallback?: (cb: () => void, o: { timeout: number }) => void }).requestIdleCallback;
+      if (idle) idle(go, { timeout: 300 }); else setTimeout(go, 16);
+    });
+    (async () => {
+      const content = await page.getTextContent({ includeMarkedContent: true });
+      if (off) return;
+      layer.innerHTML = "";
+      let at = 0;
+      let piece = 4; // (how many words go in at once: it grows while they are quick to lay out, and shrinks when they are slow)
+      const source = new ReadableStream({
+        async pull(controller) {
+          if (off || at >= content.items.length) { controller.close(); return; }
+          if (at > 0) {
+            // (this is asked for the moment the piece before is taken, before that piece is laid out: the wait
+            // for the next turn of the page is how long laying it out took. A piece is kept near 10 ms.)
+            const taken = performance.now();
+            await new Promise<void>((next) => setTimeout(next, 0));
+            const took = Math.max(1, performance.now() - taken);
+            piece = Math.min(400, Math.max(2, Math.round(piece * Math.min(4, 10 / took))));
+            await pause();
+            if (off) { controller.close(); return; }
+          }
+          controller.enqueue({ items: content.items.slice(at, at + piece), styles: content.styles, lang: content.lang });
+          at += piece;
+        },
+      });
+      task = new pdfjs.TextLayer({ container: layer, textContentSource: source, viewport: page.getViewport({ scale, rotation: rotate }) });
+      await task.render();
+      if (off) return;
+      // (as the library does: the end of the text, so a selection dragged past the last line stops there)
+      const end = document.createElement("div");
+      end.className = "endOfContent";
+      layer.append(end);
+    })().catch(() => { /* (the page went away while its text was being laid out) */ });
+    return () => { off = true; try { task?.cancel(); } catch { /* already over */ } };
+  }, [page, scale, rotate]);
+  return (
+    <div
+      ref={layerRef}
+      className="react-pdf__Page__textContent textLayer"
+      onMouseDown={() => layerRef.current?.classList.add("selecting")}
+      onMouseUp={() => layerRef.current?.classList.remove("selecting")}
+    />
+  );
+}
+
 const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onRatio }: {
   index: number;
   drawn: boolean;
@@ -156,6 +237,13 @@ const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onR
   if (!drawn && shown !== width) setShown(width); // (nothing is on screen for this page: no old drawing to keep)
   const widths = !drawn ? [] : shown === width ? [width] : [shown, width];
   const waiting = widths.length > 1;
+  // The page's text (what the mouse selects and copies) is laid out ONCE, at the width the page had when it was
+  // first drawn, and scaled to the page's width after that. It lies over the drawing as a layer of its own. Until
+  // 2026-12-04 it was laid out again with every new drawing; measured in the app, that was where the time went
+  // after a drag of the pane to wider: about 10 seconds of a 17-page PDF's drag test were spent measuring text, far
+  // more than drawing the pages (owner: "when I drag it straight to the widest it still lags").
+  const [textWidth, setTextWidth] = useState(width);
+  if (!drawn && textWidth !== width) setTextWidth(width);
   return (
     <div ref={(el) => place(index, el)} data-page={index} className="relative overflow-hidden bg-white shadow-md" style={{ width, minHeight: height }}>
       {widths.map((w) => (
@@ -170,6 +258,7 @@ const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onR
           <Page
             pageNumber={index + 1}
             width={w}
+            renderTextLayer={false}
             renderAnnotationLayer={false}
             onLoadSuccess={(p) => { const r = pageRatio(p); if (r) onRatio(index, r); }}
             onRenderSuccess={w !== shown ? () => setShown(w) : undefined}
@@ -177,6 +266,18 @@ const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onR
           />
         </div>
       ))}
+      {drawn && (
+        // (the text only: no drawing in this one, so it is see-through and the drawing under it shows)
+        <div
+          key="text"
+          data-pdf-text
+          style={{ position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: textWidth === width ? undefined : `scale(${width / textWidth})` }}
+        >
+          <Page pageNumber={index + 1} width={textWidth} renderMode="none" renderTextLayer={false} renderAnnotationLayer={false} canvasBackground="transparent" loading="" error="" noData="">
+            <PdfTextInPieces />
+          </Page>
+        </div>
+      )}
     </div>
   );
 });

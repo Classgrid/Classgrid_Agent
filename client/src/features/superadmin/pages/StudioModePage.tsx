@@ -946,7 +946,13 @@ export function StudioModePage() {
             // (shown no wider than leaves the chat its smallest width; pane.width itself is never changed for that)
             style={!maximized && AUTO_SIDES ? { maxWidth: PANE_ROOM } : undefined}
             animate={{ width: maximized ? "100%" : pane.width, opacity: 1 }}
-            exit={reduce ? { opacity: 0 } : { width: 0, opacity: 0 }}
+            // Hidden, it closes from the width it is SHOWN at, and what is inside stays in sight while it closes: the
+            // chat grows into the room from the first moment. Until 2026-12-04 it closed from pane.width, which is
+            // wider than the shown width whenever the chat list is open beside a pane dragged wide: for the first
+            // part of the slide nothing moved, while the pane had already faded, so the right side of the window
+            // stood empty and then the chat jumped across (owner's recording: "when I hide the full right panel,
+            // for a few seconds it shows a completely blank screen").
+            exit={reduce ? { opacity: 0 } : maximized ? { width: 0, opacity: 0 } : { width: [shownPaneW, 0] }}
             transition={resizing || reduce ? { duration: 0 } : { duration: 0.38, ease: EASE }}
           >
             {!maximized && (
