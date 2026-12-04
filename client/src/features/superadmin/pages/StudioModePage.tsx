@@ -143,25 +143,6 @@ export function StudioModePage() {
   const shownPaneW = AUTO_SIDES && room ? Math.min(pane.width, Math.max(MIN_PANE, room - MIN_CHAT)) : pane.width;
   const compactTabs = !maximized && shownPaneW < 520;
   const [resizing, setResizing] = useState(false);
-  // While the pane's edge is dragged, what is INSIDE the pane keeps the width it had, and takes the new width when
-  // the edge is let go (owner, 2026-12-04: "when documents, Excel, PPTs are open the right pane becomes difficult
-  // to drag and lags the whole PC"). The pane's own edge still follows the mouse at once; it is the document, the
-  // sheet or the slides inside that had to be laid out and drawn again at every step, and that is what made it
-  // lag. Dragged narrower, the content is covered from the right; dragged wider, the new room is empty until the
-  // edge is let go.
-  // The chat on the other side of the edge is held too ("the drag must be easy and smooth, not difficult to move,
-  // in all conditions"): a long conversation had every message laid out again at every step. Its column's edge
-  // follows the mouse; the conversation inside keeps its width and catches up when the pointer rests for a moment
-  // (laying a conversation out once is light) or the edge is let go.
-  // heldPaneW: the pane's width when the drag began. heldChatW: the chat column's, then, or when it last rested.
-  const [heldPaneW, setHeldPaneW] = useState(pane.width);
-  const [heldChatW, setHeldChatW] = useState(0);
-  useEffect(() => {
-    if (!resizing) return;
-    const rest = setTimeout(() => setHeldChatW(chatColRef.current?.clientWidth || 0), 140);
-    return () => clearTimeout(rest);
-  }, [pane.width, resizing]);
-  const contentPaneW = resizing ? heldPaneW : pane.width;
   const [tabs, setTabs] = useState<Tab[]>(() => readTabs().tabs);
   const [active, setActive] = useState<string | null>(() => readTabs().active);
   useEffect(() => {
@@ -707,9 +688,6 @@ export function StudioModePage() {
     e.preventDefault();
     const row = rowRef.current;
     if (!row) return;
-    // (the drag begins: the pane's content and the conversation keep the widths they have now)
-    setHeldPaneW(pane.width);
-    setHeldChatW(chatColRef.current?.clientWidth || 0);
     setResizing(true);
     const rect = row.getBoundingClientRect();
     // The room for the chat and the pane with the chat list shown, and with it closed (website and desktop app: the
@@ -947,19 +925,7 @@ export function StudioModePage() {
             </motion.div>
           )}
         </AnimatePresence>
-        {/* The conversation's own box. Outside a drag it is simply as wide as the column. While the pane's edge is
-            dragged it keeps the width it had (heldChatW above), so the messages are not laid out again at every
-            step: the column's edge moves over it.
-            It must stay a plain box: no @container, no z-index, nothing that makes it a layer of its own. The
-            chat's top-right buttons (its menu, Share, Incognito) are placed over this column with a z-index; a box
-            that is its own layer shuts them in under the column's top bar, and the whole header is gone (that
-            happened for an hour on 2026-12-04, when this box was made a container). */}
-        <div
-          className="flex min-h-0 min-w-0 flex-1 flex-col"
-          style={resizing && heldChatW > 0 ? { width: heldChatW, flexShrink: 0, alignSelf: "flex-start" } : undefined}
-        >
-          {chatPanel}
-        </div>
+        {chatPanel}
       </div>
 
       {/* Right pane: slides in and out from the right */}
@@ -989,7 +955,7 @@ export function StudioModePage() {
 
             {/* The content keeps its full width while the pane slides, so nothing squeezes */}
             <div className="absolute inset-0 overflow-hidden">
-              <div ref={paneInnerRef} className="h-full flex flex-col" style={{ width: maximized ? "100%" : AUTO_SIDES ? `min(${contentPaneW}px, ${PANE_ROOM})` : contentPaneW }}>
+              <div ref={paneInnerRef} className="h-full flex flex-col" style={{ width: maximized ? "100%" : AUTO_SIDES ? `min(${pane.width}px, ${PANE_ROOM})` : pane.width }}>
                 {/* Tab bar */}
                 <div className={`shrink-0 flex items-center gap-1 h-12 pr-2 border-b border-border ${maximized ? "pl-14" : "pl-2"}`}>
                   <div className="flex items-center gap-1 min-w-0 overflow-x-auto [scrollbar-width:none]">

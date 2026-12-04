@@ -1,7 +1,7 @@
 // Studio's file tab in the desktop app: a file on this computer that the agent worked on (or the user clicked), shown
 // like a code editor's agent shows it: PDF pages with a page and zoom bar, Excel and CSV sheets, Word pages,
 // pictures, video, sound and text. The app hands the file to these screens only (see desktop/main.js).
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -127,42 +127,6 @@ function OpenOutside({ path, url, name, size }: { path?: string; url: string; na
 // ── PDF: the pages one under another, with a page and zoom bar at the bottom ─────────────────────────────────
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
-// One page's place in the PDF. Only the pages near the view are drawn; the others are white sheets of the same
-// size, so the scroll bar and the page numbers stay right. Until 2026-12-04 every page of the PDF was drawn at once:
-// a long or heavy PDF held a full picture of each page in memory, and the pane's drag and full screen hung the
-// computer (owner: "only when I open a heavy PDF it hangs").
-/** A page's height for a width of 1, the way it is shown (a page turned on its side counts turned) */
-function pageRatio(p: { view: number[]; rotate: number }): number {
-  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = p.view;
-  const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
-  if (!(w > 0 && h > 0)) return 0;
-  return p.rotate % 180 !== 0 ? w / h : h / w;
-}
-
-const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onRatio }: {
-  index: number;
-  drawn: boolean;
-  width: number;
-  ratio: number; // the page's height for a width of 1
-  place: (index: number, el: HTMLDivElement | null) => void;
-  onRatio: (index: number, ratio: number) => void;
-}) {
-  const height = Math.round(width * ratio);
-  return (
-    <div ref={(el) => place(index, el)} data-page={index} className="bg-white shadow-md" style={{ width, minHeight: height }}>
-      {drawn && (
-        <Page
-          pageNumber={index + 1}
-          width={width}
-          renderAnnotationLayer={false}
-          onLoadSuccess={(p) => { const r = pageRatio(p); if (r) onRatio(index, r); }}
-          loading={<div style={{ width, height }} className="bg-white" />}
-        />
-      )}
-    </div>
-  );
-});
-
 // (also Classgrid Code's file preview, with the PDF's bytes: its panel can't load the file itself, and its pdf.js
 // worker is started from a copy of the worker's code, the panel's files being on another address)
 export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Array; workerSrc?: string }) {
@@ -223,31 +187,6 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
   }, []);
   // (the pages were just drawn at a new width, or the zoom changed: the stretch is worked out again, before the paint)
   useLayoutEffect(stretch);
-  // Which pages are near the view (the view and one and a half views above and under it): only these are drawn
-  const [near, setNear] = useState<ReadonlySet<number>>(() => new Set([0, 1]));
-  const [ratios, setRatios] = useState<Record<number, number>>({}); // each page's own shape, once it is known
-  const [firstRatio, setFirstRatio] = useState(1.294); // (A4 and Letter are close to this until the PDF says)
-  const place = useCallback((index: number, el: HTMLDivElement | null) => { pageRefs.current[index] = el; }, []);
-  const onRatio = useCallback((index: number, ratio: number) => {
-    setRatios((was) => (Math.abs((was[index] ?? 0) - ratio) < 0.001 ? was : { ...was, [index]: ratio }));
-  }, []);
-  useEffect(() => {
-    const box = boxRef.current;
-    if (!box || !pages) return;
-    const io = new IntersectionObserver((entries) => {
-      setNear((was) => {
-        const next = new Set(was);
-        for (const entry of entries) {
-          const index = Number((entry.target as HTMLElement).dataset.page);
-          if (entry.isIntersecting) next.add(index); else next.delete(index);
-        }
-        if (next.size === was.size && [...next].every((n) => was.has(n))) return was;
-        return next;
-      });
-    }, { root: box, rootMargin: "150% 0px" });
-    pageRefs.current.slice(0, pages).forEach((el) => { if (el) io.observe(el); });
-    return () => io.disconnect();
-  }, [pages]);
   // The page in view, while scrolling
   const onScroll = () => {
     const box = boxRef.current;
@@ -277,17 +216,15 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
         <div ref={docRef}>
         <Document
           file={file}
-          onLoadSuccess={(pdf) => {
-            setPages(pdf.numPages);
-            // (the first page's shape stands for the pages not drawn yet, so the scroll bar is right from the start)
-            void pdf.getPage(1).then((p) => { const r = pageRatio(p); if (r) setFirstRatio(r); }).catch(() => {});
-          }}
+          onLoadSuccess={({ numPages }) => setPages(numPages)}
           onLoadError={() => setFailed(true)}
           loading={<Centered><Spinner className="size-5" /></Centered>}
           className="flex flex-col items-center gap-4 px-6 pt-6 pb-24"
         >
           {Array.from({ length: pages }, (_, i) => (
-            <PdfSheet key={i} index={i} drawn={near.has(i)} width={BASE * scale} ratio={ratios[i] ?? firstRatio} place={place} onRatio={onRatio} />
+            <div key={i} ref={(el) => { pageRefs.current[i] = el; }} className="shadow-md">
+              <Page pageNumber={i + 1} width={BASE * scale} renderAnnotationLayer={false} loading={<div style={{ width: BASE * scale, height: BASE * scale * 1.3 }} className="bg-white" />} />
+            </div>
           ))}
         </Document>
         </div>

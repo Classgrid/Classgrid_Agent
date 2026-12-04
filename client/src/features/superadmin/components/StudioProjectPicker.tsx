@@ -229,13 +229,6 @@ export function StudioProjectChooser({ picked, onDone }: { picked: string | null
   );
 }
 
-// A path or a repo name with a place to break after every slash, so a long one goes on to the next line at a slash
-// (owner, 2026-12-04: a path is never cut short and never shown with "…"; where a single part is longer than the
-// line, the line breaks inside it)
-function atSlashes(text: string) {
-  return text.split(/(?<=[\\/])/).map((part, i) => <Fragment key={i}>{i > 0 && <wbr />}{part}</Fragment>);
-}
-
 export function StudioProjectPicker() {
   const [projects, setProjects] = useState<Project[] | null>(readList);
   const [picked, setPicked] = useState<string | null>(readPick);
@@ -362,8 +355,8 @@ export function StudioProjectPicker() {
           </Fragment>
   );
   return (
-    // (min-w-0 / max-w-full: in a narrow chat the button stays inside the strip; it used to keep its full width, run
-    // out of the strip and get cut by the chat's edge; owner, 2026-12-04)
+    // (min-w-0 / max-w-full down to the two names: in a narrow chat the folder's path is shortened with "…" inside the
+    // strip; it used to keep its full width, run out of the strip and get cut by the chat's edge; owner, 2026-12-04)
     <div ref={boxRef} className="relative flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
       <button
         type="button"
@@ -383,34 +376,28 @@ export function StudioProjectPicker() {
           }
           setOpen((o) => !o);
         }}
-        // (the widest it gets is its box plus the 6px it hangs out on the left, -ml-1.5: with a plain "100%" the box,
-        // which is 6px narrower than the button because of that margin, cut the button by those 6px)
-        className="flex min-w-0 max-w-[calc(100%+0.375rem)] items-start gap-1.5 min-h-7 px-1.5 py-1 -ml-1.5 rounded-md text-left text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
+        className="flex min-w-0 max-w-full items-center gap-1.5 h-7 px-1.5 -ml-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
       >
-        {/* Nothing is cut and nothing is hidden (owner, 2026-12-04: no "…"; then "why put it on one line, add one more
-            line and it will not get cut"). With room, the name and the path or repo stand side by side. In a narrow
-            chat the path goes to a line of its own under the name, and a path longer than that line goes on over as
-            many lines as it needs, broken at its slashes. The button grows downwards with it; the icon and the arrow
-            stay level with the first line. (Until that day the name was cut at 14rem and the path at 20rem with "…",
-            also in a wide chat.) */}
-        <span className="flex h-5 shrink-0 items-center">
-          {current ? <Folder className="size-[15px]" /> : <FolderOpen className="size-4" strokeWidth={1.75} />}
-        </span>
-        <span className="flex min-w-0 flex-wrap items-start gap-x-1.5 leading-5">
-          {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
-          <span className="min-w-0 [overflow-wrap:anywhere]">{current ? current.name : "Choose project"}</span>
-          {current && (shownPath ? (
-            <span className="min-w-0 opacity-70 [overflow-wrap:anywhere]">{atSlashes(shownPath)}</span>
-          ) : shownRepo ? (
-            <span className="flex min-w-0 items-start gap-1 opacity-70">
-              <span className="flex h-5 shrink-0 items-center"><img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-3.5 dark:invert" /></span>
-              <span className="min-w-0 [overflow-wrap:anywhere]">{atSlashes(shownRepo)}</span>
-            </span>
-          ) : (
-            <span className="opacity-70">No repo</span>
-          ))}
-        </span>
-        <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ duration: reduce ? 0 : 0.2, ease: EASE }} className="flex h-5 shrink-0 items-center">
+        {current ? <Folder className="size-[15px] shrink-0" /> : <FolderOpen className="size-4 shrink-0" strokeWidth={1.75} />}
+        {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
+        {/* (the name gives way last: the path or the repo after it is shortened first) */}
+        <span className="min-w-0 max-w-[14rem] truncate">{current ? current.name : "Choose project"}</span>
+        {current && (
+          <>
+            <span className="shrink-0 text-muted-foreground/50">·</span>
+            {shownPath ? (
+              <span className="min-w-0 max-w-[20rem] truncate [flex-shrink:8]" title={shownPath}>{shownPath}</span>
+            ) : shownRepo ? (
+              <span className="flex items-center gap-1 min-w-0 [flex-shrink:8]" title={shownRepo}>
+                <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-3.5 shrink-0 opacity-70 dark:invert" />
+                <span className="min-w-0 max-w-[16rem] truncate">{shownRepo}</span>
+              </span>
+            ) : (
+              <span className="shrink-0 text-muted-foreground/70">No repo</span>
+            )}
+          </>
+        )}
+        <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ duration: reduce ? 0 : 0.2, ease: EASE }} className="flex shrink-0">
           <ChevronDown className="size-3.5" />
         </motion.span>
       </button>
