@@ -1,7 +1,7 @@
 // Studio's file tab in the desktop app: a file on this computer that the agent worked on (or the user clicked), shown
 // like a code editor's agent shows it: PDF pages with a page and zoom bar, Excel and CSV sheets, Word pages,
 // pictures, video, sound and text. The app hands the file to these screens only (see desktop/main.js).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs } from "react-pdf";
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -127,6 +127,60 @@ function OpenOutside({ path, url, name, size }: { path?: string; url: string; na
 // ── PDF: the pages one under another, with a page and zoom bar at the bottom ─────────────────────────────────
 const ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
+// One page's place in the PDF. Only the pages near the view are drawn; the others are white sheets of the same
+// size, so the scroll bar and the page numbers stay right. Until 2026-12-04 every page of the PDF was drawn at once:
+// a long or heavy PDF held a full picture of each page in memory, and the pane's drag and full screen hung the
+// computer (owner: "only when I open a heavy PDF it hangs").
+/** A page's height for a width of 1, the way it is shown (a page turned on its side counts turned) */
+function pageRatio(p: { view: number[]; rotate: number }): number {
+  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = p.view;
+  const w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
+  if (!(w > 0 && h > 0)) return 0;
+  return p.rotate % 180 !== 0 ? w / h : h / w;
+}
+
+const PdfSheet = memo(function PdfSheet({ index, drawn, width, ratio, place, onRatio }: {
+  index: number;
+  drawn: boolean;
+  width: number;
+  ratio: number; // the page's height for a width of 1
+  place: (index: number, el: HTMLDivElement | null) => void;
+  onRatio: (index: number, ratio: number) => void;
+}) {
+  const height = Math.round(width * ratio);
+  // The page is never white while it is drawn again at a new width (owner, 2026-12-04: "it shows a flash", "the PDF
+  // shows blank pages"). The drawing already on screen stays, scaled to the new width, and the new drawing is made
+  // out of sight on top of it; it takes the old one's place the moment it is ready. `shown` is the width of the
+  // drawing on screen, `width` the width asked for.
+  const [shown, setShown] = useState(width);
+  if (!drawn && shown !== width) setShown(width); // (nothing is on screen for this page: no old drawing to keep)
+  const widths = !drawn ? [] : shown === width ? [width] : [shown, width];
+  const waiting = widths.length > 1;
+  return (
+    <div ref={(el) => place(index, el)} data-page={index} className="relative overflow-hidden bg-white shadow-md" style={{ width, minHeight: height }}>
+      {widths.map((w) => (
+        // (one box per drawing, named by its width: when the new drawing takes over, its box stays and only its
+        // styles change, so it is not drawn a second time)
+        <div
+          key={w}
+          style={w !== shown
+            ? { position: "absolute", left: 0, top: 0, visibility: "hidden" }
+            : waiting ? { position: "absolute", left: 0, top: 0, transformOrigin: "0 0", transform: `scale(${width / w})` } : undefined}
+        >
+          <Page
+            pageNumber={index + 1}
+            width={w}
+            renderAnnotationLayer={false}
+            onLoadSuccess={(p) => { const r = pageRatio(p); if (r) onRatio(index, r); }}
+            onRenderSuccess={w !== shown ? () => setShown(w) : undefined}
+            loading={<div style={{ width: w, height: Math.round(w * ratio) }} className="bg-white" />}
+          />
+        </div>
+      ))}
+    </div>
+  );
+});
+
 // (also Classgrid Code's file preview, with the PDF's bytes: its panel can't load the file itself, and its pdf.js
 // worker is started from a copy of the worker's code, the panel's files being on another address)
 export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Array; workerSrc?: string }) {
@@ -137,7 +191,8 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
   const [pages, setPages] = useState(0);
   const [page, setPage] = useState(1);
   const [typed, setTyped] = useState<string | null>(null);
-  const [width, setWidth] = useState(600);
+  const [width, setWidth] = useState(600); // the width the pages are drawn at, when they fit the viewer
+  const [live, setLive] = useState(600); // the room for a page, once it has stopped changing (the % shown)
   const [zoom, setZoom] = useState<number | null>(null); // null = fit the width
   const [failed, setFailed] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -153,47 +208,111 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     rootRef.current?.requestFullscreen?.().catch(() => {});
   };
 
-  // The pages are drawn again only once the viewer's width has stopped changing. While it changes (full screen coming
-  // or going, the pane's edge dragged, the window resized) the pages already drawn are stretched to the new width,
-  // which costs nothing; until 2026-12-04 every page was drawn again at every step, so full screen and the drag
-  // lagged badly (owner: "this button lags too much ... minimising is not possible with it").
+  // The pages follow the viewer's width without being drawn again. They are drawn once, and when the width changes
+  // (the chat list sliding in or out, the pane's edge dragged, the window resized, full screen) the drawn pages are
+  // scaled to the new width, which the browser does without laying anything out again. They are drawn again only
+  // when they would be shown blown up (which blurs them) or at under half their size, once the width has stopped
+  // changing.
+  // Until 2026-12-04 the pages were drawn again after every change of width: each time the chat list opened or
+  // closed the PDF went white and its text was laid out again, which held the whole page up (owner: "lagging is
+  // 100 percent", "the left panel comes in and it lags").
+  const PAD = 48; // (the room left and right of the pages: px-6 on both sides)
+  const holdRef = useRef<HTMLDivElement>(null); // takes the pages' SHOWN height in the scroll box
   const docRef = useRef<HTMLDivElement>(null);
-  const liveWidth = useRef(600); // the viewer's width right now
+  const liveWidth = useRef(600); // the room for a page right now
   const drawnWidth = useRef(600); // the width the pages are drawn at
   drawnWidth.current = width;
-  const fitting = useRef(true); // (a zoom the reader picked does not follow the width, so nothing is stretched)
+  const fitting = useRef(true); // (a zoom the reader picked does not follow the width, so nothing is scaled)
   fitting.current = zoom === null;
+  const by = useRef(1); // how much the drawn pages are scaled right now
+  const byFor = useRef(600); // (the drawn width that scale was worked out for)
   const stretch = () => {
-    const doc = docRef.current;
-    if (!doc) return;
-    const by = fitting.current && drawnWidth.current ? liveWidth.current / drawnWidth.current : 1;
-    doc.style.setProperty("zoom", Math.abs(by - 1) < 0.002 ? "" : String(by));
+    const box = boxRef.current, hold = holdRef.current, doc = docRef.current;
+    if (!box || !hold || !doc) return;
+    const next = fitting.current && drawnWidth.current ? (liveWidth.current + PAD) / (drawnWidth.current + PAD) : 1;
+    const was = by.current;
+    const sameDrawing = byFor.current === drawnWidth.current;
+    by.current = next;
+    byFor.current = drawnWidth.current;
+    if (Math.abs(next - 1) < 0.002) {
+      doc.style.width = "";
+      doc.style.transform = "";
+      hold.style.height = "";
+    } else {
+      doc.style.width = `${drawnWidth.current + PAD}px`;
+      doc.style.transformOrigin = "0 0";
+      doc.style.transform = `scale(${next})`;
+      hold.style.height = `${Math.ceil(doc.offsetHeight * next)}px`;
+    }
+    // (the same place in the PDF stays in view while the pages get smaller or larger)
+    if (sameDrawing && was > 0 && Math.abs(next - was) > 0.002) box.scrollTop = box.scrollTop * (next / was);
   };
   useEffect(() => {
-    const box = boxRef.current;
-    if (!box) return;
+    const box = boxRef.current, doc = docRef.current;
+    if (!box || !doc) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let first = true;
     const ro = new ResizeObserver(() => {
-      const now = Math.max(200, box.clientWidth - 48);
+      const now = Math.max(200, box.clientWidth - PAD);
       liveWidth.current = now;
       if (timer) clearTimeout(timer);
-      if (first) { first = false; setWidth(now); return; }
+      if (first) { first = false; setWidth(now); setLive(now); return; }
       stretch();
-      timer = setTimeout(() => setWidth(now), 180);
+      timer = setTimeout(() => {
+        setLive(now);
+        setWidth((drawn) => (now > drawn * 1.04 || now < drawn * 0.5 ? now : drawn));
+      }, 180);
     });
     ro.observe(box);
-    return () => { ro.disconnect(); if (timer) clearTimeout(timer); };
+    // (a page was drawn or its shape became known: the pages' height changed, the shown height follows)
+    const grown = new ResizeObserver(() => {
+      const hold = holdRef.current;
+      if (hold && hold.style.height) hold.style.height = `${Math.ceil(doc.offsetHeight * by.current)}px`;
+    });
+    grown.observe(doc);
+    return () => { ro.disconnect(); grown.disconnect(); if (timer) clearTimeout(timer); };
   }, []);
-  // (the pages were just drawn at a new width, or the zoom changed: the stretch is worked out again, before the paint)
+  // (the pages were just drawn at a new width, or the zoom changed: the scale is worked out again, before the paint)
   useLayoutEffect(stretch);
+  // Which pages are near the view (the view and one and a half views above and under it): only these are drawn
+  const [near, setNear] = useState<ReadonlySet<number>>(() => new Set([0, 1]));
+  const [ratios, setRatios] = useState<Record<number, number>>({}); // each page's own shape, once it is known
+  const [firstRatio, setFirstRatio] = useState(1.294); // (A4 and Letter are close to this until the PDF says)
+  const place = useCallback((index: number, el: HTMLDivElement | null) => { pageRefs.current[index] = el; }, []);
+  const onRatio = useCallback((index: number, ratio: number) => {
+    setRatios((was) => (Math.abs((was[index] ?? 0) - ratio) < 0.001 ? was : { ...was, [index]: ratio }));
+  }, []);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !pages) return;
+    const io = new IntersectionObserver((entries) => {
+      setNear((was) => {
+        const next = new Set(was);
+        for (const entry of entries) {
+          const index = Number((entry.target as HTMLElement).dataset.page);
+          if (entry.isIntersecting) next.add(index); else next.delete(index);
+        }
+        if (next.size === was.size && [...next].every((n) => was.has(n))) return was;
+        return next;
+      });
+    }, { root: box, rootMargin: "150% 0px" });
+    pageRefs.current.slice(0, pages).forEach((el) => { if (el) io.observe(el); });
+    return () => io.disconnect();
+  }, [pages]);
   // The page in view, while scrolling
   const onScroll = () => {
     const box = boxRef.current;
     if (!box) return;
-    const mid = box.scrollTop + box.clientHeight / 3;
+    // (measured on screen: the pages may be scaled, and then their own positions are not the shown ones)
+    const line = box.getBoundingClientRect().top + box.clientHeight / 3;
     let at = 1;
-    pageRefs.current.forEach((el, i) => { if (el && el.offsetTop <= mid) at = i + 1; });
+    const sheets = pageRefs.current;
+    for (let i = 0; i < sheets.length; i++) {
+      const el = sheets[i];
+      if (!el) continue;
+      if (el.getBoundingClientRect().top > line) break;
+      at = i + 1;
+    }
     setPage(at);
   };
   const go = (n: number) => {
@@ -202,8 +321,8 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     setPage(to);
   };
   const BASE = 612; // a page's width in PDF points
-  const fit = width / BASE;
-  const scale = zoom ?? fit;
+  const scale = zoom ?? live / BASE; // what the reader sees
+  const sheetWidth = zoom ? BASE * zoom : width; // what the pages are drawn at
   const step = (dir: 1 | -1) => {
     const next = dir > 0 ? ZOOMS.find((z) => z > scale + 0.001) : [...ZOOMS].reverse().find((z) => z < scale - 0.001);
     if (next) setZoom(next);
@@ -212,21 +331,26 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
   if (failed) return <Centered><p className="text-sm text-muted-foreground">This PDF couldn't be shown. Open it with your computer's app instead.</p></Centered>;
   return (
     <div ref={rootRef} className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900">
-      <div ref={boxRef} onScroll={onScroll} className="absolute inset-0 overflow-auto">
+      {/* (the scroll bar's strip is always kept, so the room for a page does not change when the bar comes or goes) */}
+      <div ref={boxRef} onScroll={onScroll} className="absolute inset-0 overflow-auto [scrollbar-gutter:stable]">
+        <div ref={holdRef}>
         <div ref={docRef}>
         <Document
           file={file}
-          onLoadSuccess={({ numPages }) => setPages(numPages)}
+          onLoadSuccess={(pdf) => {
+            setPages(pdf.numPages);
+            // (the first page's shape stands for the pages not drawn yet, so the scroll bar is right from the start)
+            void pdf.getPage(1).then((p) => { const r = pageRatio(p); if (r) setFirstRatio(r); }).catch(() => {});
+          }}
           onLoadError={() => setFailed(true)}
           loading={<Centered><Spinner className="size-5" /></Centered>}
           className="flex flex-col items-center gap-4 px-6 pt-6 pb-24"
         >
           {Array.from({ length: pages }, (_, i) => (
-            <div key={i} ref={(el) => { pageRefs.current[i] = el; }} className="shadow-md">
-              <Page pageNumber={i + 1} width={BASE * scale} renderAnnotationLayer={false} loading={<div style={{ width: BASE * scale, height: BASE * scale * 1.3 }} className="bg-white" />} />
-            </div>
+            <PdfSheet key={i} index={i} drawn={near.has(i)} width={sheetWidth} ratio={ratios[i] ?? firstRatio} place={place} onRatio={onRatio} />
           ))}
         </Document>
+        </div>
         </div>
       </div>
       {pages > 0 && (
