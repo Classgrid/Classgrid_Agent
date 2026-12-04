@@ -19,6 +19,8 @@ const made = [];
 mock.module("../src/services/r2.service.js", {
     namedExports: { generateR2UploadUrl: async (fileName, fileType) => { made.push({ fileName, fileType }); return { uploadUrl: `https://storage.example/put/${fileName}`, publicUrl: `https://files.example/${fileName}` }; } },
 });
+// (storage is not reached: the real size of a saved picture has its own test, account-picture.test.mjs)
+mock.module("../src/config/r2Client.js", { namedExports: { r2KeyOfUrl: () => null, r2ObjectSize: async () => 0, deleteFromR2: async () => {} } });
 mock.module("../src/config/awsS3Client.js", { namedExports: { getAwsS3PresignedUploadUrl: async () => ({ uploadUrl: "", publicUrl: "" }) } });
 mock.module("../src/models/User.js", { defaultExport: {} });
 mock.module("../src/models/Organization.js", { defaultExport: {} });

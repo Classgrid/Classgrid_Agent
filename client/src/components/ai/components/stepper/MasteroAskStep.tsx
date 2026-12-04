@@ -100,7 +100,7 @@ export function MasteroAskStep({ stepId, args, result, status, active, className
     setBusy(true);
     try {
       const ext = blob.type === "image/png" ? "png" : "jpg";
-      const { data } = await apiClient.post("/api/user/upload-url", { fileName: `project-logo-${Date.now()}.${ext}`, fileType: blob.type });
+      const { data } = await apiClient.post("/api/user/upload-url", { fileName: `project-logo-${Date.now()}.${ext}`, fileType: blob.type, fileSize: blob.size });
       const put = await fetch(data.uploadUrl, { method: "PUT", body: blob, headers: { "Content-Type": blob.type } });
       if (!put.ok) throw new Error("Couldn't upload the photo. Try again.");
       await saveProject(info.project_id!, { logo: data.publicUrl });

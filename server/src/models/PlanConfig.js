@@ -134,7 +134,7 @@ export const DEFAULT_PLANS = [
         projects_max: 25, sandbox_hours_per_month: 30, sandbox_sessions: 1,
         uploads_per_window: 150, upload_max_mb: 150, files_per_message: 12, library_storage_mb: 5120, devices_max: 15,
         priority: false, support_level: "email",
-        features_text: ["2,000 new chats every 5 hours, no limit inside a chat", "Claude Sonnet, Opus and Haiku, and a share of Fable", "100 images and photo edits a month", "150 free WhatsApp call minutes a month, 10 calls a day, 10 tasks a call", "25 cloud projects", "128K context window, deep thinking"],
+        features_text: ["2,000 new chats every 5 hours, no limit inside a chat", "Claude Sonnet, Opus and Haiku, and a share of Fable", "100 images and photo edits a month", "150 free WhatsApp call minutes a month, 10 calls a day, 10 tasks a call", "25 cloud projects", "Deep thinking"],
     },
     {
         key: "max", name: "Max", tagline: "Five times Pro, with Claude Fable", sort: 2,
@@ -151,7 +151,7 @@ export const DEFAULT_PLANS = [
         projects_max: -1, sandbox_hours_per_month: 100, sandbox_sessions: 2,
         uploads_per_window: 500, upload_max_mb: 150, files_per_message: 15, library_storage_mb: 20480, devices_max: 20,
         priority: true, support_level: "priority email",
-        features_text: ["Unlimited chats, no limit inside a chat", "Claude models: 5x the usage of Pro", "Claude Fable up to half of your Claude credits", "300 images and photo edits a month", "400 free WhatsApp call minutes a month, 15-minute calls, 25 tasks a call", "Unlimited cloud projects", "400K context window, priority at peak"],
+        features_text: ["Unlimited chats, no limit inside a chat", "Claude models: 5x the usage of Pro", "Claude Fable up to half of your Claude credits", "300 images and photo edits a month", "400 free WhatsApp call minutes a month, 15-minute calls, 25 tasks a call", "Unlimited cloud projects", "Priority at peak"],
     },
     {
         key: "enterprise", name: "Enterprise", tagline: "Classgrid AI for your whole company", sort: 3, coming_soon: true,
@@ -173,6 +173,33 @@ export const DEFAULT_PLANS = [
 ];
 
 const PlanConfig = mongoose.models.PlanConfig || mongoose.model("PlanConfig", planConfigSchema);
+
+// Card lines that are no longer shown, and what stands in their place (owner, 2026-12-04, after the plans audit: "just
+// remove it" from the app and the website). The Pro and Max cards said "128K context window" and "400K context
+// window". Every plan gives the AI the whole chat (the latest messages word for word, the older ones as a summary), and
+// those numbers are only the most text the latest messages may hold, a size no chat reaches on Pro or Max: the cards
+// promised more memory than a plan gives. The first fill above no longer has them. The live rows were filled before
+// that, so the same two lines are changed there too, once, when the server starts (retireCardLines, called by
+// api/index.js after the database is connected). Only a line that still reads exactly as it was filled is changed:
+// one the super admin has rewritten since is theirs and is left alone.
+export const RETIRED_CARD_LINES = [
+    { key: "pro", was: "128K context window, deep thinking", now: "Deep thinking" },
+    { key: "max", was: "400K context window, priority at peak", now: "Priority at peak" },
+];
+
+/**
+ * Changes the retired card lines in the live plan rows. Safe to run any number of times: a row that no longer has the
+ * old line is not matched. Resolves how many lines were changed. The model is passed in by the test.
+ */
+export async function retireCardLines(Model = PlanConfig) {
+    let changed = 0;
+    for (const line of RETIRED_CARD_LINES) {
+        // (features_text is a list: the line that matches is the one that is set, the others stay as they are)
+        const done = await Model.updateOne({ key: line.key, features_text: line.was }, { $set: { "features_text.$": line.now } });
+        changed += done?.modifiedCount || 0;
+    }
+    return changed;
+}
 
 /** Makes sure every plan has its row (a missing one gets the first fill above; existing rows are never changed) */
 export async function ensurePlanRows() {

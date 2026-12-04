@@ -41,6 +41,7 @@ import { callLocal, runnerOnline } from "../services/local-runner.service.js";
 import { isWebsite } from "../utils/client-app.js";
 import { makeCloneProgress } from "../utils/clone-progress.js";
 import { cloudProjectRoom, confirmCloudProject, cloudProjectRefusal } from "../services/plan-limits.service.js";
+import { accountPictureAllowed } from "../services/account-picture.service.js";
 import mongoose from "mongoose";
 import connectDB from "../../config/db.js";
 import redis from "../config/redis.js";
@@ -393,6 +394,9 @@ router.post("/projects", isAuthenticated, async (req, res) => {
   if (!room.ok) return refuseCloudProject(res, room.plan);
   const logo = req.body?.logo !== undefined ? projectLogo(req.body.logo, req.user._id) : null;
   if (logo === undefined) return res.status(400).json({ error: "Could not use this logo. Upload it again." });
+  // (the logo's real size, asked of storage: 5 MB, like every account picture; services/account-picture.service.js)
+  const logoSize = await accountPictureAllowed(logo, req.user._id);
+  if (!logoSize.ok) return res.status(logoSize.status).json({ error: logoSize.message });
   const project = await IdeProject.create({ owner: req.user._id, name, logo });
   // Two "new project" requests sent in the same moment both passed the count above (each counted before the other
   // saved). So it is counted again with this one in, and this one is removed when the person is now over the limit.
@@ -481,6 +485,9 @@ router.patch("/projects/:id", isAuthenticated, async (req, res) => {
   if (req.body?.logo !== undefined) {
     const logo = projectLogo(req.body.logo, req.user._id);
     if (logo === undefined) return res.status(400).json({ error: "Could not use this logo. Upload it again." });
+    // (the logo's real size, asked of storage: 5 MB, like every account picture; services/account-picture.service.js)
+    const logoSize = await accountPictureAllowed(logo, req.user._id);
+    if (!logoSize.ok) return res.status(logoSize.status).json({ error: logoSize.message });
     project.logo = logo;
   }
   await project.save();

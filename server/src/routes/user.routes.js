@@ -81,6 +81,7 @@ import { listAccountEmails, addAccountEmail, confirmAccountEmail, removeAccountE
 import { attachInstitutionProfile } from "../middleware/institution-profile.middleware.js";
 import { getChatSb } from "../config/supabaseClient.js";
 import { generateR2UploadUrl } from "../services/r2.service.js";
+import { accountPictureAllowed, ACCOUNT_PICTURE_MAX_BYTES } from "../services/account-picture.service.js";
 import { getAwsS3PresignedUploadUrl } from "../config/awsS3Client.js";
 import redis from "../config/redis.js";
 import { normalizeWhatsappNumber } from "../services/ai-feature-limits.js";
@@ -419,6 +420,12 @@ router.put("/update", isAuthenticated, attachInstitutionProfile({ required: fals
     if (platformLogo !== undefined) updateData.platformLogo = platformLogo;
 
     if (profileBanner !== undefined) updateData.profileBanner = profileBanner;
+    // A picture uploaded through the upload link is asked its real size before its link is saved: 5 MB, the limit
+    // of every screen that uploads one, now holds on the server (services/account-picture.service.js)
+    for (const link of [updateData.profilePicture, updateData.platformLogo, updateData.profileBanner]) {
+      const picture = await accountPictureAllowed(link, req.user._id);
+      if (!picture.ok) return res.status(picture.status).json({ message: picture.message });
+    }
     if (qualification !== undefined) updateData.qualification = qualification;
     if (bio !== undefined) updateData.bio = (bio || '').substring(0, 300);
     if (address !== undefined) updateData.address = (address || '').substring(0, 200);
@@ -734,9 +741,11 @@ router.put("/update", isAuthenticated, attachInstitutionProfile({ required: fals
 // file of any type with no check, so it was a way to store files outside the plan's upload limits (owner,
 // 2026-12-04). Now only those two picture types get a link, and a picture over 5 MB (the limit every screen that
 // uses it already has) is refused. The size is the one the request states (fileSize, in bytes): a request that
-// states none is still given a link, because the apps in use today do not send it.
+// states none is still given a link, because the apps installed before 2026-12-04 do not send it. That is not the
+// last word: the picture's real size is asked of storage when its link is saved on the profile or a project
+// (services/account-picture.service.js), so the 5 MB holds whatever a request states.
 export const PICTURE_LINK_TYPES = ["image/jpeg", "image/png"];
-export const PICTURE_LINK_MAX_BYTES = 5 * 1024 * 1024;
+export const PICTURE_LINK_MAX_BYTES = ACCOUNT_PICTURE_MAX_BYTES;
 /** What is wrong with a request for a picture upload link: null when it is fine, else { status, message } */
 export function pictureLinkProblem({ fileName, fileType, fileSize } = {}) {
   if (!fileName || !fileType || typeof fileName !== "string" || typeof fileType !== "string") {

@@ -515,7 +515,7 @@ export function ProjectModePage() {
     setLogoBusy(target);
     try {
       const ext = blob.type === "image/png" ? "png" : "jpg";
-      const { data } = await apiClient.post("/api/user/upload-url", { fileName: `project-logo-${Date.now()}.${ext}`, fileType: blob.type });
+      const { data } = await apiClient.post("/api/user/upload-url", { fileName: `project-logo-${Date.now()}.${ext}`, fileType: blob.type, fileSize: blob.size });
       const put = await fetch(data.uploadUrl, { method: "PUT", body: blob, headers: { "Content-Type": blob.type } });
       if (!put.ok) throw new Error("upload failed");
       if (target === "new") setNewLogo(data.publicUrl);

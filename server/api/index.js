@@ -155,7 +155,20 @@ console.log("SMTP USER:", process.env.BREVO_SMTP_USER);
 console.log("SMTP SENDER:", process.env.BREVO_SENDER_EMAIL);
 
 /* ---------- DB ---------- */
-connectDB().catch(err => console.error("Initial DB connect error:", err));
+const dbReady = connectDB();
+dbReady.catch(err => console.error("Initial DB connect error:", err));
+// Once the database is there: the plan card lines that are no longer shown are changed in the live plan rows
+// (src/models/PlanConfig.js RETIRED_CARD_LINES; owner, 2026-12-04). It runs at every start and changes nothing once
+// the lines are gone. It never holds the server back, and a failure only leaves the old lines until the next start.
+dbReady
+    .then(() => import("../src/models/PlanConfig.js"))
+    .then((plans) => plans.retireCardLines())
+    .then(async (changed) => {
+        if (!changed) return;
+        console.log(`[plans] ${changed} card line(s) taken off the live plans (RETIRED_CARD_LINES)`);
+        (await import("../src/services/plan-limits.service.js")).forgetPlans(); // (the table kept in memory is read again)
+    })
+    .catch((err) => console.warn("[plans] the retired card lines could not be changed:", err?.message || err));
 startMetricsFlush(); // Start buffered metrics flush loop (60s interval)
 
 /* ---------- CONFIG ---------- */

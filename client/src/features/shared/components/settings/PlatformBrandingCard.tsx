@@ -112,7 +112,8 @@ export function PlatformBrandingCard() {
       
       const { data } = await apiClient.post("/api/user/upload-url", {
         fileName,
-        fileType: blob.type
+        fileType: blob.type,
+        fileSize: blob.size, // (the server refuses a picture over 5 MB before it is uploaded)
       });
 
       const response = await fetch(data.uploadUrl, {
