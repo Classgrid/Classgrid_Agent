@@ -603,11 +603,18 @@ export function StudioModePage() {
 
   // A file opened on the right side (from the chat): the left sidebar folds away completely, so the chat and its box
   // keep their room (owner, 2026-11-30). The sidebar button brings it back.
-  // Not on the website any more (owner, 2026-12-03: "don't hide the chat sidebar for no reason"): there the pane makes
-  // itself narrower when the chat needs room, and the sidebar closes only when nothing else helps (the rule above).
+  // On the website and in the desktop app this was switched off on 2026-12-03 ("don't hide the chat sidebar for no
+  // reason") and put back the next day at the owner's word: with the list left open there were three columns side by
+  // side, and every time the list opened or closed the pane was squeezed and the document in it drawn again, which
+  // lagged ("in our old setup when we send a PDF or the AI makes one we hide the left side panel").
   useEffect(() => {
-    if (isMobile || import.meta.env.VITE_EDITOR !== "1") return; // (off on the website and in the desktop app)
-    const onFile = () => { setSidebarOpen(false); setSidebarHidden(true); };
+    if (isMobile) return;
+    const onFile = () => {
+      setSidebarOpen(false);
+      // (Classgrid Code keeps a narrow column of icons when its sidebar is closed: that goes too. The website and the
+      // desktop app have no such column, and there this would make the sidebar button need two clicks to open the list.)
+      if (import.meta.env.VITE_EDITOR === "1") setSidebarHidden(true);
+    };
     window.addEventListener(OPEN_FILE_VIEW_EVENT, onFile);
     return () => window.removeEventListener(OPEN_FILE_VIEW_EVENT, onFile);
   }, [isMobile, setSidebarOpen]);
