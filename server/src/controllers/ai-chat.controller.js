@@ -112,6 +112,7 @@ import { notStartedNote } from "../utils/helper-room.js";
 import { makeUserNotes, earlierMessages, turnWithEarlier } from "../utils/user-notes.js";
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
+import { askedThenShown } from "../utils/computer-file-steps.js";
 import { comesBackText, limitStopNote, libraryFullNote, paidFromCreditsNote, notTranscribedText, helperLimitReport, READER_LIMIT_ERROR, usageUsedUpText, helpersBusyText, helpersNotInPlanText, helperModelWhy, helperModelNote, thinkingNotInPlanNote, contextCutNote } from "../utils/plan-words.js";
 import { parseHTML } from "linkedom";
 import { Readability } from "@mozilla/readability";
@@ -7422,6 +7423,13 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // The desktop app, a chat that isn't a project: the terminal runs on the user's computer (each command asks them first)
         const chatProject = body.clientApp === "desktop" && !body.taskOrigin ? await projectForChat(sessionId).catch(() => null) : null;
         const onComputer = body.clientApp === "desktop" && !body.taskOrigin && !chatProject;
+        // A file tool on the computer (full path) asks the user first unless they chose Turbo: null when it may run,
+        // or the text for the AI when it may not (askAs: computer_write, computer_edit, computer_search, computer_list)
+        const askComputerFile = async (askAs, args) => {
+            if (body.permissionMode === "turbo") return null;
+            const p = await askPermission({ ...permissionCtx, mode: PERMISSION_MODES.has(body.permissionMode) ? body.permissionMode : "review", tool: askAs, args });
+            return p.allowed ? null : p.message;
+        };
         // Desktop app, on the user's computer: using any app with the real mouse and keyboard (each step asked first)
         if (onComputer || chatProject?.location === "local") {
             if (!fullToolList.some((t) => t.function.name === "computer")) {
@@ -7530,19 +7538,21 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             for (const [name, askAs] of Object.entries(COMPUTER_FILE_TOOLS)) {
                 const inProject = llmConfig.toolHandlers[name];
                 if (!inProject) continue;
+                // Both ways show their step in the chat ("Created", "Edited", what was searched). The way outside the
+                // folder ran on the computer with no step wrapper around it, and notebook_edit is set above, after the
+                // wrapper's first pass: a file made or changed outside the project folder showed nothing in the chat
+                // (utils/computer-file-steps.js)
+                const inFolder = stepWrapped.has(inProject) ? inProject : showStep(name, inProject);
+                const outsideFolder = askedThenShown(name, { show: showStep, ask: (args) => askComputerFile(askAs, args), run: (args) => runOnComputer(projectUser, name, args, sessionId) });
                 llmConfig.toolHandlers[name] = async (args, ...rest) => {
                     if (!outside(args?.path)) {
                         // A full path inside the project folder becomes the project-relative path the project tools take
                         const given = String(args?.path || "").trim().replace(/^["']+|["']+$/g, "");
                         const full = given.replace(/\//g, "\\");
                         if (/^[a-z]:\\/i.test(full) && full.toLowerCase().startsWith(root)) args = { ...args, path: full.slice(root.length).replace(/^[\\]+/, "").replace(/\\/g, "/") || "." };
-                        return inProject(args, ...rest);
+                        return inFolder(args, ...rest);
                     }
-                    if (body.permissionMode !== "turbo") {
-                        const p = await askPermission({ ...permissionCtx, mode: PERMISSION_MODES.has(body.permissionMode) ? body.permissionMode : "review", tool: askAs, args });
-                        if (!p.allowed) return p.message;
-                    }
-                    return runOnComputer(projectUser, name, args, sessionId);
+                    return outsideFolder(args, ...rest);
                 };
             }
         }
@@ -7614,14 +7624,13 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 }
                 return runOnComputer(computerUser, "run_code", args, sessionId);
             };
-            // Files anywhere on the computer: asks first unless the user chose Turbo ("always allow" is remembered)
-            for (const [name, askAs] of Object.entries(COMPUTER_FILE_TOOLS)) llmConfig.toolHandlers[name] = async (args) => {
-                if (body.permissionMode !== "turbo") {
-                    const p = await askPermission({ ...permissionCtx, mode: PERMISSION_MODES.has(body.permissionMode) ? body.permissionMode : "review", tool: askAs, args });
-                    if (!p.allowed) return p.message;
-                }
-                return runOnComputer(computerUser, name, args, sessionId);
-            };
+            // Files anywhere on the computer: asks first unless the user chose Turbo ("always allow" is remembered).
+            // Each one shows its step in the chat like in a project ("Created", "Edited", what was searched): these
+            // handlers replace the ones the step wrapper's first pass wrapped, and were not wrapped again, so the AI made
+            // and changed files here with nothing shown, only its commands (owner, 2026-12-04; utils/computer-file-steps.js)
+            for (const [name, askAs] of Object.entries(COMPUTER_FILE_TOOLS)) {
+                llmConfig.toolHandlers[name] = askedThenShown(name, { show: showStep, ask: (args) => askComputerFile(askAs, args), run: (args) => runOnComputer(computerUser, name, args, sessionId) });
+            }
         }
         // Helper types go with the helpers
         if (activeToolList.some(t => t.function.name === "run_project_helpers")) {
