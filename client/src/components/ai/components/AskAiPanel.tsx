@@ -7278,8 +7278,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   )}
 
                   {/* Attached file chips and Pasted Text Chip */}
+                  {/* (many files: the chips scroll inside the box and the box stops growing. With the 15 files a message may carry, a narrow chat stacked them one under another and the box grew past the top of the chat, where the first ones could not be reached; owner, 2026-12-04) */}
                   {(attachedFiles.length > 0 || pastedTexts.length > 0) && (
-                    <div className="px-3 pt-3 pb-0 flex flex-wrap gap-1.5">
+                    <div className="px-3 pt-3 pb-0 flex flex-wrap gap-1.5 max-h-[min(16.5rem,40vh)] overflow-y-auto chat-scrollbar">
                       {pastedTexts.map((pt, idx) => (
                         <div
                           key={`pasted-${idx}`}
@@ -8130,7 +8131,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               </div>
                             )}
                             {(attachedFiles.length > 0 || pastedTexts.length > 0) && (
-                              <div className="px-3 pt-3 pb-0 flex flex-wrap gap-1.5">
+                              <div className="px-3 pt-3 pb-0 flex flex-wrap gap-1.5 max-h-[min(16.5rem,40vh)] overflow-y-auto chat-scrollbar">
                                 {pastedTexts.map((pt, idx) => (
                                   <div
                                     key={`pasted-inline-${idx}`}

@@ -459,7 +459,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
 
   if (failed) return <Centered><p className="text-sm text-muted-foreground">This PDF couldn't be shown. Open it with your computer's app instead.</p></Centered>;
   return (
-    <div ref={rootRef} className="absolute inset-0 bg-zinc-100 dark:bg-zinc-900">
+    <div ref={rootRef} className="@container absolute inset-0 bg-zinc-100 dark:bg-zinc-900">
       {/* (the scroll bar's strip is always kept, so the room for a page does not change when the bar comes or goes) */}
       <div ref={boxRef} onScroll={onScroll} className="absolute inset-0 overflow-auto [scrollbar-gutter:stable]">
         <div ref={holdRef}>
@@ -483,8 +483,11 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
         </div>
       </div>
       {pages > 0 && (
-        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 whitespace-nowrap rounded-xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur [&>*]:shrink-0">
-          <button className={iconBtn} disabled={page <= 1} onClick={() => go(page - 1)} title="Previous page" aria-label="Previous page"><ChevronLeft className="size-4" /></button>
+        // The bar always fits the viewer (owner's screenshot, 2026-12-04: in a narrow pane its two ends were cut off).
+        // In a viewer under 25rem wide the two page arrows and the line between the halves are left out and the rest
+        // sits closer: the page box still takes a page number, and the pages scroll.
+        <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-10 flex max-w-[calc(100%-1rem)] items-center gap-1 whitespace-nowrap rounded-xl border border-border bg-background/95 px-2 py-1.5 shadow-lg backdrop-blur [&>*]:shrink-0 @max-[25rem]:gap-0.5 @max-[25rem]:px-1.5">
+          <button className={`${iconBtn} @max-[25rem]:hidden`} disabled={page <= 1} onClick={() => go(page - 1)} title="Previous page" aria-label="Previous page"><ChevronLeft className="size-4" /></button>
           <input
             data-no-ring
             value={typed ?? String(page)}
@@ -495,10 +498,10 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
             aria-label="Page"
           />
           <span className="px-1 text-sm text-muted-foreground whitespace-nowrap select-none">/ {pages}</span>
-          <button className={iconBtn} disabled={page >= pages} onClick={() => go(page + 1)} title="Next page" aria-label="Next page"><ChevronRight className="size-4" /></button>
-          <span className="mx-1 h-5 w-px bg-border" />
+          <button className={`${iconBtn} @max-[25rem]:hidden`} disabled={page >= pages} onClick={() => go(page + 1)} title="Next page" aria-label="Next page"><ChevronRight className="size-4" /></button>
+          <span className="mx-1 h-5 w-px bg-border @max-[25rem]:hidden" />
           <button className={iconBtn} onClick={() => step(-1)} title="Zoom out" aria-label="Zoom out"><ZoomOut className="size-4" /></button>
-          <span className="w-12 text-center text-sm tabular-nums">{Math.round(scale * 100)}%</span>
+          <span className="w-12 text-center text-sm tabular-nums @max-[25rem]:w-10">{Math.round(scale * 100)}%</span>
           <button className={iconBtn} onClick={() => step(1)} title="Zoom in" aria-label="Zoom in"><ZoomIn className="size-4" /></button>
           <button className={iconBtn} onClick={toggleFull} title={isFull ? "Leave full screen (Esc)" : "Full screen"} aria-label={isFull ? "Leave full screen" : "Full screen"}><Maximize className="size-4" /></button>
         </div>
