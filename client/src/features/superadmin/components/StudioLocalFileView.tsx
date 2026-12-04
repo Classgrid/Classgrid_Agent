@@ -252,16 +252,37 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     if (!box || !doc) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let first = true;
+    // While a mouse button (or a finger) is down, nothing is drawn again: the pages are only scaled, and the
+    // drawing waits until it is let go. A drag of the pane's edge that paused for a moment on its way wider drew
+    // the pages again at each pause, and that is what still lagged (owner, 2026-12-04: "when I drag to make it big
+    // it lags, when I make it small it does not").
+    let held = false;
+    let owed = false; // (a drawing is waiting for the button to be let go)
+    const settle = (ms: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        const now = liveWidth.current;
+        setLive(now);
+        if (held) { owed = true; return; }
+        owed = false;
+        setWidth((drawn) => (now > drawn * 1.04 || now < drawn * 0.5 ? now : drawn));
+      }, ms);
+    };
+    const down = () => { held = true; };
+    const up = () => { if (!held) return; held = false; if (owed) settle(120); };
+    // (a button let go outside the window sends no "up": the next move without a button down says so)
+    const move = (e: PointerEvent) => { if (held && e.buttons === 0) up(); };
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    window.addEventListener("pointermove", move, true);
+    window.addEventListener("blur", up);
     const ro = new ResizeObserver(() => {
       const now = Math.max(200, box.clientWidth - PAD);
       liveWidth.current = now;
-      if (timer) clearTimeout(timer);
       if (first) { first = false; setWidth(now); setLive(now); return; }
       stretch();
-      timer = setTimeout(() => {
-        setLive(now);
-        setWidth((drawn) => (now > drawn * 1.04 || now < drawn * 0.5 ? now : drawn));
-      }, 180);
+      settle(180);
     });
     ro.observe(box);
     // (a page was drawn or its shape became known: the pages' height changed, the shown height follows)
@@ -270,7 +291,14 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
       if (hold && hold.style.height) hold.style.height = `${Math.ceil(doc.offsetHeight * by.current)}px`;
     });
     grown.observe(doc);
-    return () => { ro.disconnect(); grown.disconnect(); if (timer) clearTimeout(timer); };
+    return () => {
+      ro.disconnect(); grown.disconnect(); if (timer) clearTimeout(timer);
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      window.removeEventListener("pointermove", move, true);
+      window.removeEventListener("blur", up);
+    };
   }, []);
   // (the pages were just drawn at a new width, or the zoom changed: the scale is worked out again, before the paint)
   useLayoutEffect(stretch);
