@@ -355,8 +355,8 @@ export function StudioProjectPicker() {
           </Fragment>
   );
   return (
-    // (min-w-0 / max-w-full down to the two names: in a narrow chat the folder's path is shortened with "…" inside the
-    // strip; it used to keep its full width, run out of the strip and get cut by the chat's edge; owner, 2026-12-04)
+    // (min-w-0 / max-w-full: in a narrow chat the button stays inside the strip; it used to keep its full width, run
+    // out of the strip and get cut by the chat's edge; owner, 2026-12-04)
     <div ref={boxRef} className="relative flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
       <button
         type="button"
@@ -376,27 +376,40 @@ export function StudioProjectPicker() {
           }
           setOpen((o) => !o);
         }}
-        className="flex min-w-0 max-w-full items-center gap-1.5 h-7 px-1.5 -ml-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
+        // (hovering shows everything, also what a narrow chat has no room for)
+        title={current ? [current.name, shownPath || shownRepo || "No repo"].join(" · ") : "Choose project"}
+        // (the widest it gets is its box plus the 6px it hangs out on the left, -ml-1.5: with a plain "100%" the box,
+        // which is 6px narrower than the button because of that margin, cut the button by those 6px)
+        className="flex min-w-0 max-w-[calc(100%+0.375rem)] items-center gap-1.5 h-7 px-1.5 -ml-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
       >
-        {current ? <Folder className="size-[15px] shrink-0" /> : <FolderOpen className="size-4 shrink-0" strokeWidth={1.75} />}
-        {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
-        {/* (the name gives way last: the path or the repo after it is shortened first) */}
-        <span className="min-w-0 max-w-[14rem] truncate">{current ? current.name : "Choose project"}</span>
-        {current && (
-          <>
-            <span className="shrink-0 text-muted-foreground/50">·</span>
-            {shownPath ? (
-              <span className="min-w-0 max-w-[20rem] truncate [flex-shrink:8]" title={shownPath}>{shownPath}</span>
-            ) : shownRepo ? (
-              <span className="flex items-center gap-1 min-w-0 [flex-shrink:8]" title={shownRepo}>
-                <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-3.5 shrink-0 opacity-70 dark:invert" />
-                <span className="min-w-0 max-w-[16rem] truncate">{shownRepo}</span>
-              </span>
-            ) : (
-              <span className="shrink-0 text-muted-foreground/70">No repo</span>
-            )}
-          </>
-        )}
+        {/* No "…" anywhere (owner, 2026-12-04: "do anything, hide it or add an icon, but don't show .."). Words are
+            shown whole or not at all, never cut short. The three parts sit in a one-line box that wraps: a part that
+            does not fit on the line drops to the next one, which the box does not show. The path or repo goes first,
+            then the name, and the folder icon alone is left with the arrow; with room, all of it shows in full
+            however long it is. (Until that day the name was cut at 14rem and the path at 20rem with "…", so "…"
+            showed even in a wide chat.) */}
+        <span className="flex h-5 min-w-0 flex-wrap content-start items-center gap-x-1.5 overflow-hidden">
+          <span className="flex h-5 shrink-0 items-center">
+            {current ? <Folder className="size-[15px]" /> : <FolderOpen className="size-4" strokeWidth={1.75} />}
+          </span>
+          {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
+          <span className="h-5 shrink-0 whitespace-nowrap leading-5">{current ? current.name : "Choose project"}</span>
+          {current && (
+            <span className="flex h-5 shrink-0 items-center gap-1.5 whitespace-nowrap leading-5">
+              <span className="text-muted-foreground/50">·</span>
+              {shownPath ? (
+                <span>{shownPath}</span>
+              ) : shownRepo ? (
+                <span className="flex items-center gap-1">
+                  <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-3.5 shrink-0 opacity-70 dark:invert" />
+                  <span>{shownRepo}</span>
+                </span>
+              ) : (
+                <span className="text-muted-foreground/70">No repo</span>
+              )}
+            </span>
+          )}
+        </span>
         <motion.span animate={{ rotate: open ? 180 : 0 }} transition={{ duration: reduce ? 0 : 0.2, ease: EASE }} className="flex shrink-0">
           <ChevronDown className="size-3.5" />
         </motion.span>
