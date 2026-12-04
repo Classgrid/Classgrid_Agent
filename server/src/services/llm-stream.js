@@ -74,11 +74,13 @@ export function shrinkConversation(conversation) {
 }
 
 export class StreamChatError extends Error {
-    constructor(message, { status, rateLimited = false } = {}) {
+    constructor(message, { status, rateLimited = false, silent = false } = {}) {
         super(message);
         this.name = "StreamChatError";
         this.status = status;
         this.rateLimited = rateLimited;
+        // (the provider sent nothing at all within its silenceMs: streamOneRound)
+        this.silent = silent;
     }
 }
 
@@ -236,6 +238,14 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
     provider = cfSwapProvider(provider);
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+    // A provider that says how long a round may stay silent (provider.silenceMs; Gemini, services/gemini.service.js):
+    // with not one byte from it in that time the round is given up, so the loop asks again instead of waiting out the
+    // whole timeout on a request the provider never started answering. The first bytes end the watch.
+    const silenceMs = Number(provider.silenceMs) > 0 ? Number(provider.silenceMs) : 0;
+    let silence = silenceMs
+        ? setTimeout(() => controller.abort(new StreamChatError(`No reply started in ${Math.round(silenceMs / 1000)}s`, { silent: true })), silenceMs)
+        : null;
+    const heard = () => { if (silence) { clearTimeout(silence); silence = null; } };
     const onOuterAbort = () => controller.abort(signal.reason);
     signal?.addEventListener("abort", onOuterAbort, { once: true });
 
@@ -316,6 +326,7 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
             }
             const { done, value } = piece;
             if (done) break;
+            if (value?.length) heard();
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split("\n");
             buffer = lines.pop();
@@ -396,6 +407,7 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
         return { text: text.trim(), rawText: text, finishReason, reasoning, usage, toolCalls: toolCalls.filter(Boolean) };
     } finally {
         clearTimeout(timeout);
+        heard();
         signal?.removeEventListener("abort", onOuterAbort);
     }
 }
@@ -572,6 +584,26 @@ async function streamChatLoop({
     // The model's name as Classgrid knows it ("google/gemini-4-hydrogen", what Google's address takes, is
     // "gemini-4-hydrogen" in the price list)
     const ownName = (p) => (p?.name === "gemini" ? String(p.model || "").replace(/^google\//, "") : p?.model);
+    // A Gemini model that started no reply twice in a row (e.silent: not one byte within provider.silenceMs,
+    // streamOneRound; owner, 2026-12-04, after Gemini 4 Hydrogen sat silent for 90 seconds on a message Gemini 3.8
+    // Flash then answered at once): Gemini 3.8 Flash goes on with the answer from this very round, with the same
+    // thinking level. It takes the other Gemini model's tool calls as they are (tested live that day: a call Gemini 4
+    // Hydrogen made, with its thought signature, was answered by 3.8 Flash and by 3.5 Flash-Lite). state.gemini says
+    // so in the shape of every stand-in, so each part is counted at its own model's rate. Not for an answer that is
+    // already on that model or already a stand-in's, nor when the super admin turned the model off: the caller then
+    // goes on as before (the next backup, or the Claude stand-in).
+    const moveToSilentStandIn = async (e) => {
+        if (!e?.silent || provider?.name !== "gemini" || state.gemini || signal?.aborted) return false;
+        const { geminiStreamProvider, GEMINI_SILENT_STAND_IN } = await import("./gemini.service.js");
+        if (ownName(provider) === GEMINI_SILENT_STAND_IN) return false;
+        let off = [];
+        try { off = await (await import("./model-access.service.js")).disabledModels(); } catch { off = []; }
+        if (Array.isArray(off) && off.includes(GEMINI_SILENT_STAND_IN)) return false;
+        console.warn(`[AI-STREAM] ${provider.model}: ${e.message}, twice (toolsRun=${toolsRun}); ${GEMINI_SILENT_STAND_IN} goes on with the answer`);
+        state.gemini = { model: GEMINI_SILENT_STAND_IN, provider: "gemini", before: { model: ownName(provider), usage: { ...usage } } };
+        provider = { ...geminiStreamProvider(GEMINI_SILENT_STAND_IN), body: provider.body };
+        return true;
+    };
     const finishWithClaude = async (stand, saved = null) => {
         // (what the models before Claude used: the Cloudflare model's rounds, or, after a Gemini stand-in, Gemini's
         // rounds with the Cloudflare model's kept in their own `before`)
@@ -727,6 +759,12 @@ async function streamChatLoop({
                         at = 0; tryNo = -1;
                         continue;
                     }
+                    // (a Gemini model silent twice: Gemini 3.8 Flash first, moveToSilentStandIn above)
+                    if (tryNo >= 1 && await moveToSilentStandIn(e)) {
+                        roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model));
+                        at = 0; tryNo = -1;
+                        continue;
+                    }
                     if (capStandIn && tryNo >= 1 && (onCloudflare || roundProviders[at]?.name === "gemini")) {
                         e.cfFailed = true;
                         throw e;
@@ -795,7 +833,8 @@ async function streamChatLoop({
                     if (leftNow !== undefined && leftNow !== null && leftNow <= 0) return budgetStop("nothing left");
                     const lastMax = roundMaxTokens();
                     if (lastMax < 1) return budgetStop("nothing left to write with");
-                    const last = await streamOneRound({ provider, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
+                    // (this one round is not asked again when it fails, so it keeps the whole timeout: no silence watch)
+                    const last = await streamOneRound({ provider: { ...provider, silenceMs: 0 }, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
                     if (last.usage) {
                         usage.prompt_tokens += last.usage.prompt_tokens || 0;
                         usage.completion_tokens += last.usage.completion_tokens || 0;
@@ -978,7 +1017,8 @@ async function streamChatLoop({
                 if (leftNow !== undefined && leftNow !== null && leftNow <= 0) return budgetStop("nothing left");
                 const lastMax = roundMaxTokens();
                 if (lastMax < 1) return budgetStop("nothing left to write with");
-                const last = await streamOneRound({ provider, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
+                // (this one round is not asked again when it fails, so it keeps the whole timeout: no silence watch)
+                const last = await streamOneRound({ provider: { ...provider, silenceMs: 0 }, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
                 if (last.usage) {
                     usage.prompt_tokens += last.usage.prompt_tokens || 0;
                     usage.completion_tokens += last.usage.completion_tokens || 0;

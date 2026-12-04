@@ -55,6 +55,15 @@ export const isGeminiModel = (model) => typeof model === "string" && GEMINI_CHAT
  * supported for this model"), so High is Gemini's top level and Extra high and Max go as high.
  */
 export const GEMINI_THINKING_LEVEL = { low: "low", high: "high", xhigh: "high", max: "high" };
+// A round Google never starts answering (owner, 2026-12-04: Gemini 4 Hydrogen showed "Thinking 71s" and the log had
+// not one byte from Google in 90 seconds; the same message on Gemini 3.8 Flash ran its first tool 4 seconds later).
+// How long a round may stay silent before the loop gives it up and asks again (provider.silenceMs, llm-stream.js).
+// Measured that day on a request of 96,000 input tokens with 41 tools: the first bytes came after 3 to 7 seconds
+// (Flash-Lite, Hydrogen at medium and high, 3.8 Flash) and after 14 seconds from Gemini 3.1 Pro at high, which gets
+// twice the time. A round silent twice is finished by GEMINI_SILENT_STAND_IN, in the same answer.
+const SILENCE_MS = 30000;
+const SLOW_START_MS = { "gemini-3.1-pro-preview": 60000 };
+export const GEMINI_SILENT_STAND_IN = "gemini-3.8-flash";
 export function geminiStreamProvider(model, { effort } = {}) {
     const thinkingLevel = GEMINI_THINKING_LEVEL[effort];
     return {
@@ -64,6 +73,7 @@ export function geminiStreamProvider(model, { effort } = {}) {
         // (the model's name as Google's OpenAI-shaped address takes it; the loop sends provider.model)
         model: `google/${model}`,
         timeoutMs: 300000,
+        silenceMs: SLOW_START_MS[model] || SILENCE_MS,
         headers: { "x-goog-api-key": apiKey() },
         // The thinking, streamed live as Claude's is (owner, 2026-12-03: "Gemini has no live thinking like Claude"):
         // Google then sends it as content marked extra_content.google.thought, which the loop shows as thinking. Google
