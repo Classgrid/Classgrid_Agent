@@ -52,14 +52,18 @@ const LOGOS = {
   mistral: { src: `${ICON_BASE}/mistral-ai-icon.svg` },
   // (the owner's upload, 2026-12-03)
   gemini: { src: "https://cdn.classgrid.in/google-gemini-icon.svg" },
+  // (the owner's upload, 2026-12-05: Amazon's own models, Nova and Ergo)
+  amazon: { src: "https://cdn.classgrid.in/amazon-tile.svg" },
 } satisfies Record<string, ModelLogo>;
 
 export type ChatModelOption = {
   id: string;
   name: string;
   description: string;
-  provider: "anthropic" | "cloudflare" | "google";
+  provider: "anthropic" | "cloudflare" | "google" | "bedrock";
   logo: ModelLogo;
+  /** The Effort levels the model has; the menu blocks the others while it is picked. Not given: every level. */
+  efforts?: ThinkingLevel[];
   /** Day the model was added (YYYY-MM-DD). It shows a "New" badge for NEW_BADGE_DAYS after this date. */
   addedAt?: string;
 };
@@ -90,6 +94,20 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
       { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", description: "Fast and low cost, sees images", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
       { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", description: "Lower cost, for quick answers", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
       { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite", description: "Lowest cost Gemini", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+    ],
+  },
+  {
+    // Models on Amazon Bedrock (owner, 2026-12-05; server services/bedrock.service.js BEDROCK_CHAT_MODELS, the same
+    // ids). `efforts`: the thinking levels each one really has, tested one by one that day; the Effort menu blocks
+    // the others while the model is picked (owner: "which levels are not there you can block"). Ergo 1.0 has none
+    // and reads no pictures (owner: "mention in the dropdown that it does not support vision").
+    label: "Kimi, Qwen and Amazon",
+    models: [
+      { id: "kimi-k3", name: "Kimi K3", description: "Moonshot's strongest model, sees images", provider: "bedrock", logo: LOGOS.kimi, addedAt: "2026-12-05", efforts: ["fast", "normal", "deep"] },
+      { id: "qwen3-vl-235b", name: "Qwen3 VL 235B", description: "Large Qwen model, sees images", provider: "bedrock", logo: LOGOS.qwen, addedAt: "2026-12-05", efforts: ["normal", "deep"] },
+      { id: "kimi-k2.5", name: "Kimi K2.5", description: "Lower cost Kimi, sees images", provider: "bedrock", logo: LOGOS.kimi, addedAt: "2026-12-05", efforts: ["normal", "deep"] },
+      { id: "nova-2-lite", name: "Nova 2 Lite", description: "Amazon's fast, low cost model, sees images", provider: "bedrock", logo: LOGOS.amazon, addedAt: "2026-12-05", efforts: ["fast", "normal", "deep"] },
+      { id: "ergo-1.0", name: "Ergo 1.0", description: "Amazon's text model. Does not see images", provider: "bedrock", logo: LOGOS.amazon, addedAt: "2026-12-05", efforts: ["normal"] },
     ],
   },
   {
@@ -249,6 +267,12 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
   React.useEffect(() => {
     if (planModes && planModes.length && !planModes.includes(planModeOf(thinking))) setThinking("normal");
   }, [planModes, thinking]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The picked model's own levels (a model that lists them, `efforts`): a level it does not have goes back to Medium,
+  // which every model has, and cannot be picked in the Effort menu while that model is picked
+  const modelEfforts = selected?.efforts;
+  React.useEffect(() => {
+    if (modelEfforts && !modelEfforts.includes(thinking)) setThinking("normal");
+  }, [modelEfforts, thinking]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The menu's two parts (owner, 2026-12-03): Claude in the menu itself, every other group under "More models"
   const visibleGroups = MODEL_GROUPS.map((g) => ({ ...g, models: g.models.filter((m) => !offModels.has(m.id)) })).filter((g) => g.models.length > 0);
@@ -356,13 +380,16 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
             <div className="px-2 pt-1.5 pb-2 text-xs leading-5 text-muted-foreground">Higher effort means more thorough answers, but takes longer and uses your limits faster.</div>
             {THINKING_LEVELS.map((t) => {
               // Plans on: a level outside the plan (Deep on Free) can't be picked
-              const locked = !!planModes && planModes.length > 0 && !planModes.includes(planModeOf(t.id));
+              const planLocked = !!planModes && planModes.length > 0 && !planModes.includes(planModeOf(t.id));
+              // (a level the picked model does not have can't be picked either)
+              const modelLacks = !!modelEfforts && !modelEfforts.includes(t.id);
+              const locked = planLocked || modelLacks;
               return (
                 <DropdownMenuItem
                   key={t.id}
                   closeOnClick={!locked}
                   onClick={() => { if (!locked) setThinking(t.id); }}
-                  title={locked ? `${t.label} is not in your ${access?.plan?.name || "current"} plan. Upgrade your plan for it.` : t.hint}
+                  title={modelLacks ? `${selected?.name || "This model"} does not have the ${t.label} level.` : locked ? `${t.label} is not in your ${access?.plan?.name || "current"} plan. Upgrade your plan for it.` : t.hint}
                   className={cn("gap-2 py-2 px-2", locked ? "cursor-not-allowed text-muted-foreground/60" : "cursor-pointer")}
                 >
                   <span className="flex-1 flex items-center gap-2">
