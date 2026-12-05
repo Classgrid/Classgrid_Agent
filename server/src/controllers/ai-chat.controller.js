@@ -10323,7 +10323,10 @@ export const generateImage = async (req, res) => {
                     references = fetched; // (only a whole set: a fetch that failed half-way is tried again by the next maker)
                 }
                 const made = maker === "gemini"
-                    ? await generateGeminiImage(prompt, { references, aspectRatio: imageShape, resolution: imageSize, timeoutMs })
+                    // (busyWaitMs: Google refuses the pictures after the first two in a row for a while, 32 to 47 seconds
+                    // measured on 2026-12-05; the same request is asked again for up to a minute before the backup
+                    // makes the picture. gemini.service.js)
+                    ? await generateGeminiImage(prompt, { references, aspectRatio: imageShape, resolution: imageSize, timeoutMs, busyWaitMs: 60000 })
                     // The quality goes by the plan (owner, 2026-11-18: "Free normal, Pro and Max get better"): a new
                     // picture on Free at medium, on Pro, Max and Enterprise at high; an edit at high on every plan.
                     : await eleven.generateImage(prompt, { references, quality: eleven.imageQuality(imagePlanKey, references.length > 0), aspectRatio: imageShape, resolution: imageSize, timeoutMs });

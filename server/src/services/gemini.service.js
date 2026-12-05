@@ -125,12 +125,23 @@ export class GeminiError extends Error {
     }
 }
 
+// How often a picture refused with 429 is asked for again (generateGeminiImage, busyWaitMs)
+const BUSY_RETRY_MS = 5000;
+
 /**
  * A picture from Nano Banana 2.1. `references`: pictures to edit or work from ({ buffer, mimeType }), at most 10.
  * `aspectRatio` "auto" leaves the shape to the model (an edit keeps the given picture's shape). Returns
  * { buffer, mimeType, model, usage } (usage: Google's usageMetadata, for the cost log).
+ *
+ * `busyWaitMs`: how long to go on asking while Google answers 429 "Resource exhausted" (0: not at all, the refusal
+ * is thrown at once). Google makes about two pictures in a row for the project and refuses the next ones for a
+ * while. Measured on 2026-12-05, pictures asked one after another: the first two were made (16 s each), then the
+ * third, fourth and fifth were each refused for 32, 42 and 47 seconds before they were made. The quota page has no
+ * limit of the project's to raise for it (only a system limit of 34,000,000 a minute). The same request is asked
+ * again every BUSY_RETRY_MS; a refusal that outlasts `busyWaitMs` is thrown, and the caller's next picture maker
+ * takes over as before (owner, that day, on 8 of a person's 15 pictures made by the backup: "do it").
  */
-export async function generateGeminiImage(prompt, { aspectRatio = "1:1", resolution = "1K", references = [], timeoutMs = 120000 } = {}) {
+export async function generateGeminiImage(prompt, { aspectRatio = "1:1", resolution = "1K", references = [], timeoutMs = 120000, busyWaitMs = 0, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
     const text = String(prompt || "").trim();
     if (!text) throw new GeminiError("image: no prompt", { code: "no_prompt" });
     if (!geminiEnabled()) throw new GeminiError("image: GEMINI_CLOUD_API_KEY is not set", { code: "no_key" });
@@ -142,12 +153,20 @@ export async function generateGeminiImage(prompt, { aspectRatio = "1:1", resolut
     ];
     const shape = aspectRatio === "auto" ? null : GEMINI_SHAPES.includes(aspectRatio) ? aspectRatio : NEAREST_SHAPE[aspectRatio] || "1:1";
     const imageConfig = { ...(shape ? { aspectRatio: shape } : {}), imageSize: SIZES.has(resolution) ? resolution : "1K" };
-    const res = await fetch(`https://${host()}/v1/projects/${project()}/locations/${location()}/publishers/google/models/${GEMINI_IMAGE_MODEL}:generateContent`, {
+    const body = JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseModalities: ["IMAGE"], imageConfig } });
+    const ask = () => fetch(`https://${host()}/v1/projects/${project()}/locations/${location()}/publishers/google/models/${GEMINI_IMAGE_MODEL}:generateContent`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey() },
-        body: JSON.stringify({ contents: [{ role: "user", parts }], generationConfig: { responseModalities: ["IMAGE"], imageConfig } }),
+        body,
         signal: AbortSignal.timeout(timeoutMs),
     });
+    let res = await ask();
+    // (busy: the same request again every few seconds, for as long as the caller allows)
+    for (let waited = 0; res.status === 429 && waited + BUSY_RETRY_MS <= busyWaitMs; waited += BUSY_RETRY_MS) {
+        await res.arrayBuffer().catch(() => {}); // (the refusal's body is read to its end, so its connection is freed)
+        await sleep(BUSY_RETRY_MS);
+        res = await ask();
+    }
     const json = await res.json().catch(() => ({}));
     if (!res.ok) throw new GeminiError(`image: ${res.status} ${String(json?.error?.message || "").slice(0, 200)}`.trim(), { status: res.status });
     const candidate = json?.candidates?.[0];

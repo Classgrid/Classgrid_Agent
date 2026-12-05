@@ -108,8 +108,11 @@ const planConfigSchema = new mongoose.Schema(
 // Max's, its Claude credits a fifth). The 5-hour session (tokens_per_window) was reduced the same evening, with the
 // owner's yes, so that one session is a quarter of the week again, as it was before (left as it was, one session was
 // as large as the whole week): Max 70,00,000 -> 17,50,000, Pro 40,00,000 -> 10,00,000, Free 10,00,000 (not changed).
-// To raise them again: the super admin's plan page, or these three fields of the plan's row. The first-fill numbers
-// below are older than both and were not touched.
+// Pictures made (images_per_period, images_reset_value, images_reset_unit), the same evening (owner: "make it 10 image
+// for week right now"): Max 300 a month -> 10 a week, Pro 100 a month -> 10 a week. Free stays 4 a week (it was set
+// to 10 with the other two for a few minutes, an increase the owner had not asked for, and put back).
+// To raise them again: the super admin's plan page, or these fields of the plan's row. The first-fill numbers below
+// are older than both and were not touched.
 // (2026-12-05, owner: the models that read no pictures are taken out, but Ergo, and so are the Qwen models: GLM 5.3,
 // GLM 5.3 Flash, GLM 4.7 Flash, GPT-OSS 120B and 20B, Qwen 3.8 27B and Qwen3 VL 235B are no longer in this fill.
 // Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 were taken out the same evening and are no longer in it. DeepSeek
