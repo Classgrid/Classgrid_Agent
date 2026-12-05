@@ -1,6 +1,9 @@
 // DeepSeek V4.1 Flash on Google Cloud (owner, 2026-12-05: "when the 10 thousand Neurons are ended, transfer it to GCP
 // DeepSeek, keep the same model", and of Google's two DeepSeek models: "add both"). Paid from Classgrid's Google Cloud
 // project, the one Gemini runs on (services/gemini.service.js: the same key and project).
+// The same evening both rows were taken out of the model picker (owner: "keep one only, all three are same"): a user
+// picks the one "DeepSeek V4.1 Flash", and these two are no longer picked by name (pickedDeepseek below). The 1017
+// one stays what the picked model goes on with when the day's Neurons are ended.
 //
 // - Google serves both models on its OpenAI-shaped chat address, so they run in the same chat loop as every other
 //   model (services/llm-stream.js). Read live on 2026-12-05 with Classgrid's key, both models: a stream with the usage
@@ -44,6 +47,12 @@ export const CLOUDFLARE_DEEPSEEK = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const SAME_ON_GOOGLE = { [CLOUDFLARE_DEEPSEEK]: "deepseek-v4.1-flash-1017" };
 /** Classgrid's id of the same model on Google Cloud for a Cloudflare model, or null when Google has no such model */
 export const googleDeepseekFor = (cloudflareModel) => SAME_ON_GOOGLE[String(cloudflareModel || "")] || null;
+/**
+ * The model a request's pick means: there is one DeepSeek V4.1 Flash to pick (owner, 2026-12-05: "keep one only, all
+ * three are same"), so a pick of either Google Cloud id (an app released while they had rows of their own, a saved
+ * pick) is the one DeepSeek V4.1 Flash. Any other pick is itself.
+ */
+export const pickedDeepseek = (model) => (isGoogleDeepseekModel(model) ? CLOUDFLARE_DEEPSEEK : model);
 
 // The Effort picked, as the model's own reasoning_effort (the levels Cloudflare's DeepSeek V4.1 Flash takes; all
 // answered on Google the same day). Medium is "high", the level Cloudflare's thinks at when none is sent.

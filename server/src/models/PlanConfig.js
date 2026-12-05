@@ -97,9 +97,10 @@ const planConfigSchema = new mongoose.Schema(
 // (These are the first fill only: the live plans are rows in the database, changed in the super admin dashboard.)
 // (2026-12-05, owner: the models that read no pictures are taken out, but Ergo, and so are the Qwen models: GLM 5.3,
 // GLM 5.3 Flash, GLM 4.7 Flash, GPT-OSS 120B and 20B, Qwen 3.8 27B and Qwen3 VL 235B are no longer in this fill.
-// DeepSeek V4.1 Flash on Google Cloud, both, is in it: services/google-deepseek.service.js. A saved plan needs no
-// change for those two: a plan that has Cloudflare's DeepSeek V4.1 Flash has them, model-access.service.js.)
-const FREE_MODELS = ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "claude-haiku-5-5", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct",
+// Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 were taken out the same evening and are no longer in it. DeepSeek
+// V4.1 Flash is one model to pick: the same model on Google Cloud is not listed, a plan that has DeepSeek V4.1 Flash
+// has it, model-access.service.js.)
+const FREE_MODELS = ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "claude-haiku-5-5",
     "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
     // (Amazon Bedrock, 2026-12-05: the lower-cost three)
     "kimi-k2.5", "nova-2-lite", "ergo-1.0"];

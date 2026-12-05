@@ -86,7 +86,7 @@ import { spokenText, voiceReplyGate, countVoiceReply, chargeSpeech } from "./ai-
 import { generateSessionTitle, touchChat, TITLE_REFRESH_EVERY, CF_PICKER_MODELS, MODEL_DISPLAY_NAMES } from "./ai-chat.controller.js";
 import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
 import { isGeminiModel } from "../services/gemini.service.js";
-import { isGoogleDeepseekModel } from "../services/google-deepseek.service.js";
+import { isGoogleDeepseekModel, pickedDeepseek } from "../services/google-deepseek.service.js";
 import { isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
 import { CLAUDE_CHAT_MODELS } from "../services/llm-stream-anthropic.js";
 import { disabledModels, fableAccess, isFableModel } from "../services/model-access.service.js";
@@ -262,7 +262,8 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
     let sessionId = body.sessionId ? String(body.sessionId).trim() : "";
     const isNew = !sessionId;
     const wantsVoice = body.speak !== false;
-    const askedModel = typeof body.model === "string" ? body.model.trim() : "";
+    // (there is one DeepSeek V4.1 Flash to pick: a pick of its Google Cloud id is that one)
+    const askedModel = pickedDeepseek(typeof body.model === "string" ? body.model.trim() : "");
 
     // ── Before the answer: the same checks as a typed message, all at the same time (each is a database read) ──
     let check, session, gate, chatsRefusal, history, grid, offModels, plan;

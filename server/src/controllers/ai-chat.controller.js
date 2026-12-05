@@ -88,7 +88,7 @@ import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens,
 import * as eleven from "../services/elevenlabs.service.js";
 import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
 import { BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel, bedrockStreamProvider } from "../services/bedrock.service.js";
-import { GOOGLE_DEEPSEEK_MODELS, isGoogleDeepseekModel, googleDeepseekStreamProvider, googleDeepseekFor } from "../services/google-deepseek.service.js";
+import { GOOGLE_DEEPSEEK_MODELS, isGoogleDeepseekModel, googleDeepseekStreamProvider, googleDeepseekFor, pickedDeepseek } from "../services/google-deepseek.service.js";
 import { NO_ANALYZE_IMAGE, notAnalyzeImage, seeingModelTools, namesForModel } from "../utils/image-tools.js";
 import { planOf, isUnlimited, filesPerMessage, messageFiles, libraryRoomFor, newChatAllowed, checkUploadAllowed, uploadsLeft, countUploads } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
@@ -175,9 +175,9 @@ FORMATTING
 - Compact, continuous prose: keep comma-separated items on one line ("policy, tutorial, faq", "word-spacing / letter-spacing") and each parenthetical inside its sentence; never put punctuation alone on a line; no extra blank lines; paragraph breaks only between paragraphs.
 - Never wrap code blocks, tool outputs, repository names or multi-line content in parentheses like \`( \`\`\`code\`\`\` )\`; it breaks the UI.
 - Code blocks only for real code and terminal commands; single backticks (\`) for specific keywords or filenames. Links as plain text or [text](url), never in code blocks.
-- Copyable text (email draft, SMS, birthday wish, social post, proposal, anything to paste elsewhere): code block with language \`copy\` (e.g., \`\`\`copy
+- Copyable text (email draft, SMS, birthday wish, social post, proposal, any other words to paste elsewhere): code block with language \`copy\` (e.g., \`\`\`copy
 Happy Birthday...
-\`\`\`) for a 1-click copy button. If the user asks you to stop ("don't write inside that"), use plain text for the rest of the chat.
+\`\`\`) for a 1-click copy button. If the user asks you to stop ("don't write inside that"), use plain text for the rest of the chat. Never for code: a program, a script or a command is code even when the user will paste it somewhere (an assignment, a file, a terminal), so it goes in a code block with its own language (\`\`\`cpp, \`\`\`python, \`\`\`bash), which colours it. A \`copy\` block shows plain words with no colours.
 - Math: LaTeX with raw $$ signs, inline (\`$x^2$\`) or block (\`$$\\nE=mc^2\\n$$\`).
 - Diagrams: code block with language \`mermaid\`, labels with spaces in quotes. Never write the word "Mermaid"; say "Here is a flowchart/diagram". If the user explicitly asks for a flowchart, diagram or graph and gives the context, output only the valid mermaid block, no preamble.
 - Carousels (tutorials, flashcards): code block with language \`carousel\`, slides separated by \`---\`. Flashcards: put the question first and the answer on its own line starting with "**Answer:**" (e.g. "### 🃏 Card 1\n**Q: What is the boiling point of water?**\n\n**Answer:** 100°C at sea level."); the app hides everything from that line behind a Show answer button, so the user can test themselves. Tutorial slides without an Answer line show in full.
@@ -1406,20 +1406,23 @@ const stopHelpers = (sessionId) => {
 // GPT-OSS 120B, GPT-OSS 20B, GLM 5.3 and GLM 4.7 Flash (each answered HTTP 400 to a picture that day: text only),
 // Qwen 3.8 27B, and Qwen3 VL 235B on Bedrock. A request that still names one (an older app, a saved pick) is answered
 // by Auto, and their names and prices stay below for old chats and the usage history.
+// Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 followed the same evening (owner, with a picture of the three in the
+// picker: "I do not need these models, they are of no use, remove them"): DeepSeek V4.1 Flash is the one Cloudflare
+// model left in the picker.
 export const CF_PICKER_MODELS = new Map([
     ["@cf/deepseek-ai/deepseek-v4.1-flash-1017", "native"],
-    ["@cf/google/gemma-4-26b-a4b-it", "native"],
-    ["@cf/meta/llama-4-scout-17b-16e-instruct", "native"],
-    ["@cf/mistralai/mistral-small-3.1-24b-instruct", "openai"],
     // Gemini on Google Cloud (owner, 2026-12-03): picked in the same dropdown, answered through the same chat loop on
     // Google's own address (cloudflareStreamProvider hands them to services/gemini.service.js)
     ...[...GEMINI_CHAT_MODELS.keys()].map((id) => [id, "gemini"]),
     // Models on Amazon Bedrock (owner, 2026-12-05): picked in the same dropdown, answered through the same chat loop
     // (cloudflareStreamProvider hands them to services/bedrock.service.js)
     ...[...BEDROCK_CHAT_MODELS.keys()].map((id) => [id, "bedrock"]),
-    // DeepSeek V4.1 Flash on Google Cloud, both of Google's (owner, 2026-12-05: "add both"): picked in the same
-    // dropdown, answered through the same chat loop on Google's address (cloudflareStreamProvider hands them to
-    // services/google-deepseek.service.js)
+    // DeepSeek V4.1 Flash on Google Cloud, both of Google's (owner, 2026-12-05: "add both"): answered through the
+    // same chat loop on Google's address (cloudflareStreamProvider hands them to services/google-deepseek.service.js).
+    // They have no row in the dropdown since the same evening (owner: "keep one only, all three are same"): a
+    // request's pick of one is the one DeepSeek V4.1 Flash (pickedDeepseek, where the request comes in). They stay in
+    // this list because the server itself names the 1017 one, when the day's Neurons are ended and the picked model
+    // goes on there.
     ...[...GOOGLE_DEEPSEEK_MODELS.keys()].map((id) => [id, "google-deepseek"]),
 ]);
 
@@ -1460,12 +1463,12 @@ function chatFeatureOff(body, off) {
 // (and DeepSeek V4.1 Flash on Google Cloud, both: each answered "Red" to the picture test on 2026-12-05)
 // Since 2026-12-05 every model in the picker sees images but Ergo 1.0 (owner: "don't keep any single open model
 // without vision"), and only a model that can't see gets analyze_image (owner: "only and only Ergo will get
-// analyze_image"). So the three other Cloudflare models are in the list from the start too, not only once
-// detectVisionModels has tested them: Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 each answered "Red" to the
-// same picture test that day. A model left out of this list for the first seconds after a restart would be given
-// analyze_image, against that rule.
+// analyze_image"). So every model that sees is in the list from the start, not only once detectVisionModels has
+// tested it: a model left out of this list for the first seconds after a restart would be given analyze_image,
+// against that rule. (Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 were here until they were taken out of
+// Classgrid the same day.)
 const CF_VISION_MODELS = new Set([
-    "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
     ...GEMINI_CHAT_MODELS.keys(), ...BEDROCK_VISION_MODELS, ...GOOGLE_DEEPSEEK_MODELS.keys(),
 ]);
 // 64x64 solid red PNG for the picture test (some models refuse very small images)
@@ -1910,8 +1913,7 @@ const isHighEffort = (effort) => effort === "high" || effort === "xhigh" || effo
 // read their docs"). Levels from each model's page on developers.cloudflare.com/workers-ai/models/, and every one sent
 // once to the model the same day (all answered, more thinking at the higher levels):
 //   DeepSeek V4.1 Flash: none, low, high (its default), max
-// Keyed by the Effort (null = Medium: nothing is sent, the model's own default). Gemma 4 thinks but has no level
-// setting, Llama 4 Scout and Mistral Small do not think: the loop's own thinking rule (isHighEffort) is all they get.
+// Keyed by the Effort (null = Medium: nothing is sent, the model's own default).
 // (GLM 5.3, Qwen 3.8 27B and GPT-OSS 120B / 20B had rows here until they were taken out on 2026-12-05.)
 const CF_REASONING_EFFORT = {
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { low: "low", high: "high", xhigh: "max", max: "max" },
@@ -2193,6 +2195,8 @@ export const streamAskAi = async (req, res) => {
     };
     // A model Cloudflare removed (an older app, a saved chat) goes to its replacement (services/cf-retired-models.js)
     if (typeof body.selectedModel === "string") body.selectedModel = cfModel(body.selectedModel);
+    // There is one DeepSeek V4.1 Flash to pick: a pick of the same model's Google Cloud id is that one
+    if (typeof body.selectedModel === "string") body.selectedModel = pickedDeepseek(body.selectedModel);
     // Feature flags (super admin > Feature flags): the whole chat is closed in front of this route (api/index.js); here
     // the parts only the request body tells: the model family picked, Studio and Project Mode. Off means off for
     // everyone, so the message is refused before anything is saved or charged.

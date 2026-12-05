@@ -63,13 +63,14 @@ mock.module("../src/services/llm-stream-anthropic.js", {
 });
 
 const { streamChat } = await import("../src/services/llm-stream.js");
-const { GOOGLE_DEEPSEEK_MODELS, isGoogleDeepseekModel, googleDeepseekFor, googleDeepseekStreamProvider, googleDeepseekEnabled, CLOUDFLARE_DEEPSEEK } = await import("../src/services/google-deepseek.service.js");
+const { GOOGLE_DEEPSEEK_MODELS, isGoogleDeepseekModel, googleDeepseekFor, googleDeepseekStreamProvider, googleDeepseekEnabled, CLOUDFLARE_DEEPSEEK, pickedDeepseek } = await import("../src/services/google-deepseek.service.js");
 const { usageParts, standInProvider, standInBeforeTokens, sameModelOnGoogle, sameModelWhenCapped, forgetCapState } = await import("../src/services/cap-fallback.service.js");
 const { chargeableTokens, pricesFor } = await import("../src/services/ai-token-pricing.js");
 
 const CF = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const SAME = "deepseek-v4.1-flash-1017";
-const GEMMA = "@cf/google/gemma-4-26b-a4b-it";
+// (a Cloudflare model with no twin on Google Cloud: the picture reader behind analyze_image)
+const GEMMA = "@cf/meta/llama-3.2-11b-vision-instruct";
 // (a Cloudflare provider as the chat makes it: the native address, and the Effort's level in its body)
 const cfProvider = (model = CF, reasoningEffort) => ({ name: "cloudflare", url: `https://api.cloudflare.com/client/v4/accounts/acc/ai/run/${model}`, apiKey: "k", model, ...(reasoningEffort ? { body: { reasoning_effort: reasoningEffort } } : {}) });
 const tools = [{ type: "function", function: { name: "lookup", description: "look something up", parameters: { type: "object", properties: { q: { type: "string" } } } } }];
@@ -98,6 +99,13 @@ test("the two models, and which Cloudflare model each is the same as", () => {
     assert.equal(googleDeepseekEnabled(), true);
     // (no name says where a model runs, and none is the name the picker has for Cloudflare's)
     for (const m of GOOGLE_DEEPSEEK_MODELS.values()) { assert.doesNotMatch(m.name, /google|cloud/i); assert.notEqual(m.name, "DeepSeek V4.1 Flash"); }
+});
+
+test("one DeepSeek V4.1 Flash is picked: a pick of either Google Cloud id is that one", () => {
+    assert.equal(pickedDeepseek("deepseek-v4.1-flash-1017"), CF);
+    assert.equal(pickedDeepseek("deepseek-v4.1-flash"), CF);
+    // (every other pick is itself)
+    for (const other of [CF, "auto", "gemini-4-hydrogen", "claude-haiku-5-5", "", undefined]) assert.equal(pickedDeepseek(other), other);
 });
 
 test("the provider: Google's address on global, the key as x-goog-api-key, the thinking level always sent", () => {

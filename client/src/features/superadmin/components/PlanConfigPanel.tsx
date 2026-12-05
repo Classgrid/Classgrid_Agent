@@ -40,7 +40,7 @@ const inr = (n: any) => (Number(n) < 0 ? "Contact us" : Number(n) === 0 ? "Free"
 const readable = (n: any) => (Number.isFinite(Number(n)) ? Number(n).toLocaleString("en-IN") : "");
 
 const SECTIONS: Section[] = [
-  { title: "Credits for everyday models", icon: Cpu, note: "DeepSeek, Gemini, Kimi, Nova, Ergo, Gemma, Llama, Mistral and Auto share these credits. Claude has its own credits below.", fields: [
+  { title: "Credits for everyday models", icon: Cpu, note: "DeepSeek, Gemini, Kimi, Nova, Ergo and Auto share these credits. Claude has its own credits below.", fields: [
     { key: "tokens_per_window", label: "Credits per session", type: "number", unlimited: true },
     { key: "window_reset_value", label: "A session lasts", type: "period", unitKey: "window_reset_unit" },
     { key: "tokens_per_week", label: "Credits per week (the most in 7 days)", type: "number", unlimited: true },

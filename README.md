@@ -90,7 +90,7 @@ Ask in plain words and the agent works it out step by step. You can watch each s
 
 **Models you can choose**
 
-<p><img src="https://cdn.classgrid.in/classgrid_intgration/Claude_AI_symbol.svg" alt="Claude" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/DeepSeek_logo.svg" alt="DeepSeek" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/google-gemini-icon.svg" alt="Gemini" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/kimi-ai-icon.svg" alt="Kimi" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/amazon-tile.svg" alt="Amazon Nova and Ergo" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/google.svg" alt="Gemma" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/Meta_Platforms_logo.svg" alt="Llama" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/mistral-ai-icon.svg" alt="Mistral" height="28" /></p>
+<p><img src="https://cdn.classgrid.in/classgrid_intgration/Claude_AI_symbol.svg" alt="Claude" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/DeepSeek_logo.svg" alt="DeepSeek" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/google-gemini-icon.svg" alt="Gemini" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/classgrid_intgration/kimi-ai-icon.svg" alt="Kimi" height="28" /> &nbsp; <img src="https://cdn.classgrid.in/amazon-tile.svg" alt="Amazon Nova and Ergo" height="28" /></p>
 
 ## Project Mode
 
@@ -136,7 +136,7 @@ classgrid_platform/
 
 - **Frontend:** React 19, Vite, TypeScript, Tailwind CSS, Framer Motion, React Markdown, KaTeX, Mermaid
 - **Backend:** Node.js, Express, MongoDB, Supabase, Redis, BullMQ, Socket.IO
-- **Agent:** streaming tool-use loop across Claude, Gemini, DeepSeek, Kimi, Nova, Mistral and other models; Docker sandbox for code; Cloudflare R2 CDN for files
+- **Agent:** streaming tool-use loop across Claude, Gemini, DeepSeek, Kimi and Nova; Docker sandbox for code; Cloudflare R2 CDN for files
 - **Hosting:** frontend on Vercel, backend on AWS EC2 with PM2 and Nginx
 
 ## Local Development

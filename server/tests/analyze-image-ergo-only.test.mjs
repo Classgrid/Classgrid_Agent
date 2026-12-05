@@ -158,9 +158,10 @@ test("the prompt: a model that sees never reads the word analyze_image; a model 
 });
 
 test("the models taken out: a request that still names one is answered by DeepSeek V4.1 Flash", () => {
-    for (const old of ["@cf/zai-org/glm-5.3", "@cf/zai-org/glm-4.7-flash", "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/qwen/qwen3.8-27b", "@cf/zai-org/glm-5.3-flash", "@cf/qwen/qwq-32b"]) assert.equal(cfModel(old), DEEPSEEK, old);
-    // (the models that stay are asked as they are)
-    for (const kept of [DEEPSEEK, "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct"]) assert.equal(cfModel(kept), kept);
+    for (const old of ["@cf/zai-org/glm-5.3", "@cf/zai-org/glm-4.7-flash", "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/qwen/qwen3.8-27b", "@cf/zai-org/glm-5.3-flash", "@cf/qwen/qwq-32b",
+        "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct", "@cf/meta/llama-3.2-3b-instruct"]) assert.equal(cfModel(old), DEEPSEEK, old);
+    // (the models that stay are asked as they are: DeepSeek V4.1 Flash, and the picture reader behind analyze_image)
+    for (const kept of [DEEPSEEK, "@cf/meta/llama-3.2-11b-vision-instruct"]) assert.equal(cfModel(kept), kept);
     const swapped = cfSwapProvider(cf("@cf/zai-org/glm-5.3"));
     assert.equal(swapped.model, DEEPSEEK);
     assert.equal(swapped.url, `https://api.cloudflare.com/client/v4/accounts/acc/ai/run/${DEEPSEEK}`);

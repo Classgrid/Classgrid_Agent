@@ -6,7 +6,6 @@ import GlobalAiConfig from "../models/GlobalAiConfig.js";
 import Organization from "../models/Organization.js";
 import { resolveResetPeriod } from "./ai-feature-limits.js";
 import { planAllowsModel, isFableModel, shownPlanModels } from "./model-access.service.js";
-import { GOOGLE_DEEPSEEK_MODELS } from "./google-deepseek.service.js";
 import { TOPUP_MIN_INR, TOPUP_MAX_INR } from "../controllers/ai-credits-topup.controller.js";
 import { CREDIT_PACKS_INR } from "./google-play-rules.js";
 import { CHAT_PUBLIC_ORG_ID } from "../utils/chat-onboarding.js";
@@ -65,8 +64,7 @@ export async function aiPricingData() {
     // weekly Claude credits are not 0, and Claude Fable only when the plan gives Fable a share. The model
     // pickers on the website, the desktop app and the phone draw their "Pro, Max or Ultra" tags from this.
     const pickable = Object.values(plansNow.plans || {}).filter((p) => p.is_public !== false && !p.coming_soon).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
-    // (DeepSeek V4.1 Flash on Google Cloud is in every plan that has Cloudflare's, listed or not: planAllowsModel)
-    const everyModel = [...new Set([...pickable.flatMap((p) => shownPlanModels(p.models_allowed)), "claude-fable-5-1", "claude-fable-5-2", ...GOOGLE_DEEPSEEK_MODELS.keys()])].filter((m) => m !== "auto");
+    const everyModel = [...new Set([...pickable.flatMap((p) => shownPlanModels(p.models_allowed)), "claude-fable-5-1", "claude-fable-5-2"])].filter((m) => m !== "auto");
     const modelPlans = {};
     for (const model of everyModel) {
       modelPlans[model] = pickable.filter((p) => {

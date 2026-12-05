@@ -146,7 +146,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "model_open",
         name: "Other models",
         group: "chat",
-        description: "DeepSeek, Gemini, Kimi, Nova, Ergo, Gemma, Llama and Mistral when picked by name.",
+        description: "DeepSeek, Gemini, Kimi, Nova and Ergo when picked by name.",
         message: "This model is turned off for now. Please pick another model, or try again later.",
     },
     {

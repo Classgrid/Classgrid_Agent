@@ -111,27 +111,18 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
     ],
   },
   {
-    // The two under the first one are the same DeepSeek V4.1 Flash from Classgrid's second source (owner,
-    // 2026-12-05: "add both"; server services/google-deepseek.service.js GOOGLE_DEEPSEEK_MODELS, the same ids and
-    // names). The names say nothing of where a model runs.
+    // One DeepSeek V4.1 Flash (owner, 2026-12-05: "keep one only, all three are same"). For a few hours that day the
+    // same model from Classgrid's second source had two rows of its own here ("DeepSeek V4.1 Flash 1017" and
+    // "DeepSeek V4.1 Flash Preview"); the server still goes on with it when the first source is used up for the day.
     label: "DeepSeek",
     models: [
       { id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash", description: "Newest DeepSeek: fast, low cost and sees images", provider: "cloudflare", logo: LOGOS.deepseek, addedAt: "2026-10-29" },
-      { id: "deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash 1017", description: "The same DeepSeek V4.1 Flash, its 1017 release: sees images", provider: "google", logo: LOGOS.deepseek, addedAt: "2026-12-05" },
-      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash Preview", description: "DeepSeek V4.1 Flash, the preview release: sees images", provider: "google", logo: LOGOS.deepseek, addedAt: "2026-12-05" },
     ],
   },
-  {
-    // Every model here sees images (each answered a picture test on 2026-12-05). GPT-OSS 120B and 20B, GLM 5.3,
-    // GLM 4.7 Flash and Qwen 3.8 27B were in this group until that day (owner: "remove all text models right now,
-    // keep Ergo only", "remove all Qwen models"); their names stay in RETIRED_MODEL_NAMES for the usage history.
-    label: "More models",
-    models: [
-      { id: "@cf/google/gemma-4-26b-a4b-it", name: "Gemma 4 26B", description: "Google open model, sees images", provider: "cloudflare", logo: LOGOS.google },
-      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout", description: "Meta open model, sees images", provider: "cloudflare", logo: LOGOS.meta },
-      { id: "@cf/mistralai/mistral-small-3.1-24b-instruct", name: "Mistral Small 3.1", description: "Mistral open model, sees images", provider: "cloudflare", logo: LOGOS.mistral },
-    ],
-  },
+  // The group "More models" ended on 2026-12-05. GPT-OSS 120B and 20B, GLM 5.3, GLM 4.7 Flash and Qwen 3.8 27B went
+  // first (owner: "remove all text models right now, keep Ergo only", "remove all Qwen models"), then Gemma 4 26B,
+  // Llama 4 Scout and Mistral Small 3.1 the same evening (owner: "I do not need these models, they are of no use,
+  // remove them"). Their names stay in RETIRED_MODEL_NAMES for the usage history.
 ];
 
 // Models that were in the picker once: their names, for the usage history and the plans saved with them
@@ -144,6 +135,11 @@ export const RETIRED_MODEL_NAMES: Record<string, string> = {
   "@cf/zai-org/glm-4.7-flash": "GLM 4.7 Flash",
   "@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B",
   "qwen3-vl-235b": "Qwen3 VL 235B",
+  "@cf/google/gemma-4-26b-a4b-it": "Gemma 4 26B",
+  "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout",
+  "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",
+  "deepseek-v4.1-flash-1017": "DeepSeek V4.1 Flash 1017",
+  "deepseek-v4.1-flash": "DeepSeek V4.1 Flash Preview",
 };
 
 const ALL_MODELS = MODEL_GROUPS.flatMap((g) => g.models);
@@ -418,7 +414,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
           </DropdownMenuSubContent>
         </DropdownMenuSub>
 
-        {/* More models: Gemini, DeepSeek and the open models */}
+        {/* More models: Gemini, Kimi and Amazon, DeepSeek */}
         {moreGroups.length > 0 && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger className="py-2 px-2 cursor-pointer">

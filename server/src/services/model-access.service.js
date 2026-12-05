@@ -71,6 +71,11 @@ export function planAllowsModel(modelsAllowed, model) {
 export const REMOVED_MODELS = new Set([
     "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-5.3", "@cf/zai-org/glm-5.3-flash", "@cf/zai-org/glm-5.2",
     "@cf/zai-org/glm-4.7-flash", "@cf/qwen/qwen3.8-27b", "qwen3-vl-235b",
+    // (Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1: taken out the same evening)
+    "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    // (DeepSeek V4.1 Flash on Google Cloud, both: rows of their own in the picker for a few hours that day, then one
+    // DeepSeek V4.1 Flash only. Still used by the server itself, never shown in a plan.)
+    "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash",
 ]);
 /**
  * A plan's models_allowed as it is shown: without the models that are no longer in Classgrid. An empty list means
