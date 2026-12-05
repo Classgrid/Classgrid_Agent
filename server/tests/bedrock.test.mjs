@@ -12,6 +12,10 @@
 //   - Qwen's thinking, written in front of its answer and closed with "</think>", is sent as thinking, also when the
 //     tag arrives in pieces; a round with no tag is all answer
 //   - bedrockFetch: Bedrock's own refusal comes back with its status; the usage is counted once
+//   - the prompt cache: a model that takes cache markers gets one after the fixed front of the system prompt and one
+//     after the whole of it, Nova also at the end of the newest message a person wrote (never after a tool's
+//     result); Kimi K3 and the models without a cache get none; a request refused over a marker is sent again
+//     without them; what was written to the cache is added up by the chat loop, so it is charged at its own price
 //   services/bedrock-spend.service.js
 //   - a round's cost at AWS's prices; the month's count is the highest of Redis, memory and the database's copy
 //   - at the limit nothing is sent; "off" means no limit; Redis away: the count goes on in memory
@@ -48,7 +52,7 @@ mock.module("../src/services/cf-neuron-cap.service.js", {
     namedExports: { isCfNeuronCapError: () => false, cfAiFetch: async () => { throw new Error("a Bedrock model must not be sent to the Cloudflare gate"); } },
 });
 
-const { toConverseBody, thinkingFields, bedrockToolId, eventStreamMessages, openAiLines, usageFromBedrock, bedrockFetch, bedrockStreamProvider, BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel } = await import("../src/services/bedrock.service.js");
+const { toConverseBody, thinkingFields, bedrockToolId, eventStreamMessages, openAiLines, usageFromBedrock, bedrockFetch, bedrockStreamProvider, withoutCacheMarkers, BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel } = await import("../src/services/bedrock.service.js");
 const spend = await import("../src/services/bedrock-spend.service.js");
 const { streamChat, noThinkingFor } = await import("../src/services/llm-stream.js");
 const { pricesFor } = await import("../src/services/ai-token-pricing.js");
@@ -286,6 +290,24 @@ test("Qwen's thinking: up to a lone </think> it is thinking, after it the answer
     assert.equal(plain.map((c) => c.choices[0]?.delta?.content || "").join(""), "x</think>y");
 });
 
+test("Nova's thinking: AWS sends \"[REDACTED].\" in its place, and that is not shown as thinking", async () => {
+    const bytes = Buffer.concat([
+        event("messageStart", { role: "assistant" }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { reasoningContent: { text: "[REDACTED]" } } }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { reasoningContent: { text: "." } } }),
+        event("contentBlockDelta", { contentBlockIndex: 1, delta: { text: "391" } }),
+        event("messageStop", { stopReason: "end_turn" }),
+    ]);
+    const read = async (opts) => {
+        const chunks = chunksOf(await collect(openAiLines(eventStreamMessages(bodyOf(bytes)), opts)));
+        return { thought: chunks.map((c) => c.choices[0]?.delta?.reasoning_content || "").join(""), text: chunks.map((c) => c.choices[0]?.delta?.content || "").join("") };
+    };
+    assert.deepEqual(await read({ hideThinking: true }), { thought: "", text: "391" });
+    assert.deepEqual(await read({}), { thought: "[REDACTED].", text: "391" });
+    assert.equal(BEDROCK_CHAT_MODELS.get("nova-2-lite").hiddenThinking, true);
+    assert.ok([...BEDROCK_CHAT_MODELS].filter(([id]) => id !== "nova-2-lite").every(([, m]) => !m.hiddenThinking));
+});
+
 // ── bedrockFetch, the month's count and the limit ──
 const realFetch = globalThis.fetch;
 let upstream = []; // what Bedrock answers, one entry per request
@@ -391,6 +413,118 @@ test("the limit: 150 dollars unless set, off means none, and at the limit nothin
     assert.equal(await spend.bedrockCapReached("2099-01"), false);
     process.env.BEDROCK_MONTHLY_USD_CAP = "off";
     assert.equal(await spend.bedrockCapReached(month), false);
+});
+
+// ── The prompt cache ──
+const CP = { cachePoint: { type: "default" } };
+const marksIn = (body) => [...(body.system || []), ...body.messages.flatMap((m) => m.content)].filter((b) => b.cachePoint).length;
+
+test("the cache markers: after the fixed front and after the whole system prompt; none when the model takes none", async () => {
+    const fixed = "FIXED RULES. ".repeat(20);
+    const personal = "\n--- USER CONTEXT ---\nVerified Name: Asha";
+    const req = { system_cache_boundary: fixed.length, messages: [{ role: "system", content: fixed + personal }, { role: "user", content: "hi" }] };
+    const marked = await toConverseBody(req, { cacheMarkers: true });
+    assert.deepEqual(marked.system, [{ text: fixed }, CP, { text: personal }, CP]);
+    assert.deepEqual(marked.messages, [{ role: "user", content: [{ text: "hi" }] }]);
+    // (no fixed front given, or one that is not inside the text: the system prompt is one part)
+    for (const boundary of [undefined, 0, -5, fixed.length + personal.length, 99999, "x"]) {
+        const one = await toConverseBody({ ...req, system_cache_boundary: boundary }, { cacheMarkers: true });
+        assert.deepEqual(one.system, [{ text: fixed + personal }, CP], `boundary ${boundary}`);
+    }
+    // (a second system message stays behind the split one, and the marker is after everything)
+    const two = await toConverseBody({ ...req, messages: [req.messages[0], { role: "system", content: "Today is Saturday." }, req.messages[1]] }, { cacheMarkers: true });
+    assert.deepEqual(two.system, [{ text: fixed }, CP, { text: personal }, { text: "Today is Saturday." }, CP]);
+    // (a model that takes no markers gets the request as before, the boundary ignored)
+    const plain = await toConverseBody(req);
+    assert.deepEqual(plain.system, [{ text: fixed + personal }]);
+    assert.equal(marksIn(plain), 0);
+    // (no system prompt: no marker)
+    assert.equal(marksIn(await toConverseBody({ messages: [{ role: "user", content: "hi" }] }, { cacheMarkers: true })), 0);
+});
+
+test("the cache markers: Nova's one at the end of the newest message a person wrote, never after a tool's result", async () => {
+    const tools = [{ type: "function", function: { name: "lookup", parameters: {} } }];
+    const first = await toConverseBody({ tools, messages: [{ role: "system", content: "S" }, { role: "user", content: "What is the code?" }] }, { cacheMarkers: true, newestMarker: true });
+    assert.deepEqual(first.messages[0].content, [{ text: "What is the code?" }, CP]);
+    // (a tool round: the marker stays on the person's message, the tool's result has none)
+    const round = await toConverseBody({ tools, messages: [
+        { role: "system", content: "S" },
+        { role: "user", content: "What is the code?" },
+        { role: "assistant", content: "Let me look.", tool_calls: [{ id: "t1", function: { name: "lookup", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "t1", content: "4417" },
+    ] }, { cacheMarkers: true, newestMarker: true });
+    assert.deepEqual(round.messages[0].content, [{ text: "What is the code?" }, CP]);
+    assert.deepEqual(round.messages[2].content, [{ toolResult: { toolUseId: "t1", content: [{ text: "4417" }] } }]);
+    assert.equal(marksIn(round), 2, "one after the system prompt, one on the newest message: under Nova's four");
+    // (a later turn: only the newest of the person's messages has it)
+    const later = await toConverseBody({ messages: [{ role: "system", content: "S" }, { role: "user", content: "one" }, { role: "assistant", content: "ok" }, { role: "user", content: "two" }] }, { cacheMarkers: true, newestMarker: true });
+    assert.deepEqual(later.messages.map((m) => m.content.filter((b) => b.cachePoint).length), [0, 0, 1]);
+    // (a message that ends in a picture gets none: a marker goes after text)
+    const picture = await toConverseBody({ messages: [{ role: "user", content: [{ type: "text", text: "look" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }] }, { cacheMarkers: true, newestMarker: true });
+    assert.equal(marksIn(picture), 0);
+    // (Ergo: system markers only)
+    const ergo = await toConverseBody({ messages: [{ role: "system", content: "S" }, { role: "user", content: "hi" }] }, { cacheMarkers: true });
+    assert.deepEqual(ergo.messages[0].content, [{ text: "hi" }]);
+    // (taking the markers out again)
+    const bare = withoutCacheMarkers(round);
+    assert.equal(marksIn(bare), 0);
+    assert.deepEqual(bare.system, [{ text: "S" }]);
+    assert.deepEqual(bare.toolConfig, round.toolConfig);
+});
+
+test("the cache: which models get markers, a refused marker is sent again without, the provider carries the fixed front", async (t) => {
+    t.after(() => { globalThis.fetch = realFetch; });
+    reset();
+    const fixed = "FIXED RULES. ".repeat(20);
+    const ask = (model) => ({ method: "POST", body: JSON.stringify({ model, system_cache_boundary: fixed.length, max_tokens: 100, stream: true, messages: [{ role: "system", content: fixed + "personal" }, { role: "user", content: "hi" }] }) });
+    upstream = [textAnswer("a"), textAnswer("b"), textAnswer("c"), textAnswer("d"), textAnswer("e")];
+    for (const model of ["ergo-1.0", "nova-2-lite", "kimi-k3", "kimi-k2.5", "qwen3-vl-235b"]) await (await bedrockFetch("", ask(model))).text();
+    assert.deepEqual(sentToBedrock.map((s) => marksIn(s.body)), [2, 3, 0, 0, 0], "Ergo: the system prompt's two; Nova: and the newest message; the others none");
+    assert.deepEqual(sentToBedrock[0].body.system, [{ text: fixed }, CP, { text: "personal" }, CP]);
+    assert.ok(sentToBedrock.every((s) => !("system_cache_boundary" in s.body)), "the boundary itself is not sent to Bedrock");
+
+    // (Bedrock refuses a marker: the same request goes again without any, and the answer comes)
+    sentToBedrock.length = 0;
+    upstream = [{ status: 400, message: "There is nothing available to cache. Please remove the invalid cache point and try again." }, textAnswer("answered without the cache")];
+    const res = await bedrockFetch("", ask("nova-2-lite"));
+    assert.equal(res.status, 200);
+    assert.match(await res.text(), /answered without the cache/);
+    assert.deepEqual(sentToBedrock.map((s) => marksIn(s.body)), [3, 0]);
+    // (any other refusal is not tried again, and one of a model without markers neither)
+    sentToBedrock.length = 0;
+    upstream = [{ status: 400, message: "The input is too long." }, { status: 400, message: "This model doesn't support the cachePoint field." }];
+    assert.equal((await bedrockFetch("", ask("nova-2-lite"))).status, 400);
+    assert.equal((await bedrockFetch("", ask("kimi-k3"))).status, 400);
+    assert.equal(sentToBedrock.length, 2);
+
+    assert.deepEqual(bedrockStreamProvider("ergo-1.0", { effort: "high", systemBoundary: 1234.9 }).body, { reasoning_effort: "high", system_cache_boundary: 1234 });
+    assert.deepEqual(bedrockStreamProvider("ergo-1.0", { systemBoundary: 500 }).body, { system_cache_boundary: 500 });
+    assert.equal(bedrockStreamProvider("ergo-1.0", { systemBoundary: 0 }).body, undefined);
+});
+
+test("the cache: what was read and written is added up over an answer's rounds, and costs the cache prices", async (t) => {
+    t.after(() => { globalThis.fetch = realFetch; });
+    reset();
+    const toolRound = Buffer.concat([
+        event("messageStart", { role: "assistant" }),
+        event("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: { toolUseId: "tooluse_1", name: "lookup" } } }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: "{}" } } }),
+        event("messageStop", { stopReason: "tool_use" }),
+        event("metadata", { usage: { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 0, cacheWriteInputTokens: 9000, totalTokens: 9030 } }),
+    ]);
+    upstream = [toolRound, textAnswer("4417", { inputTokens: 10, outputTokens: 5, cacheReadInputTokens: 9000, cacheWriteInputTokens: 40, totalTokens: 9055 })];
+    const r = await streamChat({ provider: bedrockStreamProvider("ergo-1.0"), messages: [{ role: "system", content: "S" }, { role: "user", content: "the code?" }], tools: [{ type: "function", function: { name: "lookup", description: "Looks up", parameters: { type: "object", properties: {} } } }], toolHandlers: { lookup: async () => "4417" }, maxTokens: 100, maxToolDepth: 3, timeoutMs: 5000 });
+    assert.equal(r.answer, "4417");
+    assert.equal(r.usage.prompt_tokens, 9010 + 9050);
+    assert.equal(r.usage.cache_read_input_tokens, 9000);
+    assert.equal(r.usage.cache_creation_input_tokens, 9040);
+    // (Ergo 1.0 a million tokens: input 1.00, cache read 0.03, cache write 1.25, output 3.00)
+    const usd = spend.bedrockUsd("ergo-1.0", r.usage);
+    const expected = (20 * 1 + 9000 * 0.03 + 9040 * 1.25 + 25 * 3) / 1e6;
+    assert.ok(Math.abs(usd - expected) < 1e-12, `${usd} vs ${expected}`);
+    const { chargeableTokens } = await import("../src/services/ai-token-pricing.js");
+    const flat = chargeableTokens({ prompt_tokens: r.usage.prompt_tokens, completion_tokens: r.usage.completion_tokens }, "ergo-1.0");
+    assert.ok(chargeableTokens(r.usage, "ergo-1.0") < flat, "an answer that read its cache is charged less than the same tokens uncached");
 });
 
 // ── The chat loop ──

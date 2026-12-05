@@ -9,6 +9,9 @@
 //   4. a conversation another model started: its tool call (an id in another model's shape) and result, then this
 //      model goes on (what happens when a person changes the model in the middle of a chat)
 //   5. each thinking level the model has: how long it thought, and that the thinking is not in the answer
+//   6. the prompt cache, with a long system prompt (a fixed front and a personal part) and a per-message note on the
+//      newest message only, as the chat sends them: a first message, the same chat's second message, and another
+//      person's first message. What each read from and wrote to the cache, and what it cost against no cache.
 // The month's count (bedrock-spend.service.js) goes to whatever Redis the environment names; with none it stays in
 // this process's memory. Nothing is written to the database (it is not connected here).
 import zlib from "node:zlib";
@@ -73,24 +76,24 @@ for (const model of models) {
 
     try {
         let ran = 0;
-        const r = await ask({ tools: LOOKUP, maxToolDepth: 6, messages: [{ role: "system", content: "Use the lookup tool for facts you do not have; call it once per fact." }, { role: "user", content: "Look up the door code of storeroom 7B, then look up the name of its keeper, then tell me both." }],
+        const r = await ask({ tools: LOOKUP, maxToolDepth: 6, messages: [{ role: "system", content: "Use the lookup tool for facts you do not have; call it once per fact." }, { role: "user", content: "Look up the opening time of the Tamarind Lane library, then look up the name of its librarian, then tell me both." }],
             // (facts no model can know by itself: only the tool has them)
-            toolHandlers: { lookup: async ({ q }) => { ran++; return /keeper|name|who/i.test(String(q)) ? "Asha Kulkarni" : "4417"; } } });
+            toolHandlers: { lookup: async ({ q }) => { ran++; return /librarian|name|who/i.test(String(q)) ? "Asha Kulkarni" : "7:35 in the morning"; } } });
         show("3. tool calls", `${short(r.answer)} | tool ran ${ran}x | tokens ${tokens(r.usage)}`);
-        if (ran < 1 || !/4417/.test(r.answer)) fail("3. tool calls", `the tool ran ${ran} times and the answer has ${/4417/.test(r.answer) ? "" : "not "}the fact`);
+        if (ran < 1 || !/7:35/.test(r.answer)) fail("3. tool calls", `the tool ran ${ran} times and the answer has ${/7:35/.test(r.answer) ? "" : "not "}the fact`);
     } catch (e) { fail("3. tool calls", e); }
 
     try {
         let ran = 0;
         const r = await ask({ tools: LOOKUP, maxToolDepth: 4, toolHandlers: { lookup: async () => { ran++; return "Asha Kulkarni"; } }, messages: [
             { role: "system", content: "Use the lookup tool for facts you do not have; call it once per fact." },
-            { role: "user", content: "Look up the door code of storeroom 7B and the name of its keeper, then tell me both." },
+            { role: "user", content: "Look up the opening time of the Tamarind Lane library and the name of its librarian, then tell me both." },
             // (what another model did before this one: an id no Bedrock model would make)
-            { role: "assistant", content: "Let me look.", tool_calls: [{ id: "chatcmpl-tool-9f3a:01.x", type: "function", function: { name: "lookup", arguments: "{\"q\":\"door code of storeroom 7B\"}" } }] },
-            { role: "tool", tool_call_id: "chatcmpl-tool-9f3a:01.x", content: "4417" },
+            { role: "assistant", content: "Let me look.", tool_calls: [{ id: "chatcmpl-tool-9f3a:01.x", type: "function", function: { name: "lookup", arguments: "{\"q\":\"opening time of the Tamarind Lane library\"}" } }] },
+            { role: "tool", tool_call_id: "chatcmpl-tool-9f3a:01.x", content: "7:35 in the morning" },
         ] });
         show("4. taken over in the middle", `${short(r.answer)} | its own tool calls: ${ran} | tokens ${tokens(r.usage)}`);
-        if (!/4417/.test(r.answer)) fail("4. taken over in the middle", "the answer lost the earlier tool's result");
+        if (!/7:35/.test(r.answer)) fail("4. taken over in the middle", "the answer lost the earlier tool's result");
     } catch (e) { fail("4. taken over in the middle", e); }
 
     for (const effort of LEVELS[model] || [undefined]) {
@@ -100,6 +103,33 @@ for (const model of models) {
             show(name, `${short(r.answer, 40)} | thinking ${r.thought.length} chars | done ${r.ms} ms | tokens ${tokens(r.usage)}`);
             if (/<\/?think>/.test(r.answer)) fail(name, "the thinking tag is in the answer");
         } catch (e) { fail(name, e); }
+    }
+}
+if (process.env.BEDROCK_CHECK_CACHE !== "off") {
+    console.log("\n# The prompt cache (read / written, of the input)");
+    const stamp = Date.now();
+    const fixed = Array.from({ length: 150 }, (_, i) => `Rule ${i + 1} (${stamp}): answer clearly, keep to what the user asked, use a tool only when it is needed, never invent facts, and check your work before you answer.`).join("\n");
+    const personal = (who) => `\n--- USER CONTEXT ---\nVerified Name: ${who}. ${`A saved note about ${who}. `.repeat(60)}`;
+    const note = (n) => `\n\n[Notes from Classgrid for this message. They are not from the user.]\nThe time is 10:4${n} am.\n[End of the notes. The user's message is above.]`;
+    for (const model of models) {
+        const entry = BEDROCK_CHAT_MODELS.get(model);
+        if (!entry) continue;
+        const ask = async (who, messages) => {
+            const r = await streamChat({ provider: bedrockStreamProvider(model, { systemBoundary: fixed.length }), messages: [{ role: "system", content: fixed + personal(who) }, ...messages], tools: [], maxTokens: 300, maxToolDepth: 0, timeoutMs: 120000 });
+            const u = r.usage;
+            const flat = bedrockUsd(model, { prompt_tokens: u.prompt_tokens, completion_tokens: u.completion_tokens });
+            spent += bedrockUsd(model, u);
+            return `${String(u.cache_read_input_tokens || 0).padStart(6)} / ${String(u.cache_creation_input_tokens || 0).padStart(6)} of ${String(u.prompt_tokens).padStart(6)} | $${bedrockUsd(model, u).toFixed(5)} (no cache: $${flat.toFixed(5)})`;
+        };
+        try {
+            console.log(`  ${entry.name}`);
+            console.log(`    first message              ${await ask("Asha", [{ role: "user", content: "Say hi in three words." + note(1) }])}`);
+            // (a moment for the cache to be readable everywhere)
+            await new Promise((res) => setTimeout(res, 3000));
+            console.log(`    the chat's second message  ${await ask("Asha", [{ role: "user", content: "Say hi in three words." }, { role: "assistant", content: "Hi there, friend." }, { role: "user", content: "Now say bye in two words." + note(2) }])}`);
+            await new Promise((res) => setTimeout(res, 3000));
+            console.log(`    another person's first     ${await ask("Ravi", [{ role: "user", content: "Say hi in three words." + note(3) }])}`);
+        } catch (e) { fail(`6. cache (${model})`, e); }
     }
 }
 console.log(`\nThis run cost about $${spent.toFixed(4)} at AWS's prices. The month's count now: $${(await bedrockSpentUsd(undefined, { fresh: true })).toFixed(4)}`);

@@ -12,6 +12,19 @@
 //   cost at AWS's prices is added to the month's count, and once the count reaches the limit nothing more is sent to
 //   Bedrock that month; the chat loop moves on to its next model at once (services/bedrock-spend.service.js).
 //
+// - The prompt cache (owner, same day: "add it all so there is max caching"). Read live that day, model by model:
+//   Kimi K3 and Ergo 1.0 cache by themselves, but only a request that goes on exactly from the one before (the rounds
+//   of one answer): a new message of the same chat read nothing, because the per-message note is on the newest
+//   message only, and with the system prompt alone unchanged nothing was read either. Ergo 1.0 and Nova 2 Lite take
+//   cache markers (Bedrock's cachePoint; Kimi K3 refuses them): one after the fixed front of the system prompt (the
+//   same for everyone with those tools: another person's first message read it) and one after the whole system
+//   prompt (the next message of the chat reads it). Nova 2 Lite caches nothing by itself, so it also gets one at the
+//   end of the newest message a person wrote (the rounds of that answer read up to it; a marker after a tool's result
+//   is refused). Kimi K2.5 and Qwen3 VL 235B have no cache. A marker in front of a small part does nothing and is
+//   no error; Nova takes four at most (three are set); a request refused over a marker is sent again without them.
+//   What was read from and written to the cache is in the usage (cache_read_input_tokens,
+//   cache_creation_input_tokens), so the person's credits and the month's count use the cache prices.
+//
 // Settings (server/.env, and the GitHub secret PRODUCTION_ENV for the live server):
 //   BEDROCK_API_KEY           the Bedrock API key (sent as a Bearer token)
 //   BEDROCK_REGION            "us-east-1" by default: the region every model below was tested in
@@ -36,6 +49,10 @@ export const bedrockEnabled = () => !!apiKey();
  *  thinking   how the model's thinking is set (thinkingFields, below)
  *  shortIds   for a model that takes tool call ids of exactly 9 letters and digits (Mistral's; none of the four)
  *  noTemperature  AWS refuses a temperature for the model ("This model doesn't support the temperature field")
+ *  cache      "markers": the model takes cache markers (see the top of this file); newestMarker: one more at the
+ *              end of the newest message a person wrote, for a model that caches nothing by itself
+ *  hiddenThinking  the model thinks, but AWS sends the word "[REDACTED]." in place of what it thought (Nova 2 Lite,
+ *              read live 2026-12-05): that placeholder is not shown as the model's thinking
  * Tested and left out:
  *  - Mistral Large 3, Pixtral Large, Nova Pro, Nemotron Nano 12B: pictures and tools, but no thinking level
  *  - Magistral Small, Gemma 3 27B, Palmyra Vision 7B: pictures, but no tool calls on Bedrock (the call comes back as
@@ -46,11 +63,11 @@ export const BEDROCK_CHAT_MODELS = new Map([
     ["kimi-k3", { name: "Kimi K3", callId: "global.moonshotai.kimi-k3", maxOutput: 100000, thinking: "kimi-k3", noTemperature: true }],
     ["qwen3-vl-235b", { name: "Qwen3 VL 235B", callId: "qwen.qwen3-vl-235b-a22b", thinking: "qwen" }],
     ["kimi-k2.5", { name: "Kimi K2.5", callId: "moonshotai.kimi-k2.5", thinking: "on-off" }],
-    ["nova-2-lite", { name: "Nova 2 Lite", callId: "global.amazon.nova-2-lite-v1:0", maxOutput: 60000, thinking: "nova" }],
+    ["nova-2-lite", { name: "Nova 2 Lite", callId: "global.amazon.nova-2-lite-v1:0", maxOutput: 60000, thinking: "nova", hiddenThinking: true, cache: "markers", newestMarker: true }],
     // Ergo 1.0 (owner, same day: "add Ergo too, but mention in the dropdown that it does not support vision"): text
     // only (blind: a picture in the conversation is left out with a note), tool calls work, AWS refuses a temperature
     // for it (noTemperature), and none of the thinking settings changed what it did, so it has no thinking level
-    ["ergo-1.0", { name: "Ergo 1.0", callId: "global.amazon.ergo-1.0", maxOutput: 100000, noTemperature: true, blind: true }],
+    ["ergo-1.0", { name: "Ergo 1.0", callId: "global.amazon.ergo-1.0", maxOutput: 100000, noTemperature: true, blind: true, cache: "markers" }],
 ]);
 
 export const isBedrockModel = (model) => typeof model === "string" && BEDROCK_CHAT_MODELS.has(model);
@@ -66,8 +83,15 @@ const SILENCE_MS = 90000;
  * `effort`: the Effort picked in the model menu (low | high | xhigh | max; anything else: the model's usual level).
  * It travels in every round's body as reasoning_effort (provider.body) and bedrockFetch sets the model's own thinking
  * setting from it (thinkingFields).
+ * `systemBoundary`: how many characters at the front of the system prompt are its fixed part, the same for everyone
+ * with the same tools (the chat's dynamicSystemPrompt); a model that takes cache markers gets one there
+ * (system_cache_boundary in the body, read by bedrockFetch). 0 or not given: the system prompt is one part.
  */
-export function bedrockStreamProvider(model, { effort } = {}) {
+export function bedrockStreamProvider(model, { effort, systemBoundary } = {}) {
+    const body = {
+        ...(["low", "high", "xhigh", "max"].includes(effort) ? { reasoning_effort: effort } : {}),
+        ...(Number(systemBoundary) > 0 ? { system_cache_boundary: Math.floor(Number(systemBoundary)) } : {}),
+    };
     return {
         name: "bedrock",
         url: converseUrl(model),
@@ -76,7 +100,7 @@ export function bedrockStreamProvider(model, { effort } = {}) {
         timeoutMs: 300000,
         silenceMs: SILENCE_MS,
         fetch: bedrockFetch,
-        ...(["low", "high", "xhigh", "max"].includes(effort) ? { body: { reasoning_effort: effort } } : {}),
+        ...(Object.keys(body).length ? { body } : {}),
     };
 }
 
@@ -113,6 +137,12 @@ const MAX_IMAGE_BYTES = 3.75 * 1024 * 1024; // (and for one picture)
 const IMAGE_FORMATS = { "image/png": "png", "image/jpeg": "jpeg", "image/jpg": "jpeg", "image/gif": "gif", "image/webp": "webp" };
 const OLD_IMAGE_NOTE = "(an older picture was taken out to save room; take a new one if you need it)";
 const LOST_IMAGE_NOTE = "(a picture could not be read and was left out)";
+const CACHE_POINT = Object.freeze({ cachePoint: { type: "default" } });
+/** The same request with no cache marker in it (for a request Bedrock refused over a marker). */
+export function withoutCacheMarkers(body) {
+    const clean = (blocks) => (Array.isArray(blocks) ? blocks.filter((b) => !b?.cachePoint) : blocks);
+    return { ...body, ...(body.system ? { system: clean(body.system) } : {}), messages: (body.messages || []).map((m) => ({ ...m, content: clean(m.content) })) };
+}
 const BLIND_IMAGE_NOTE = "(a picture was here; you cannot see pictures, so it was left out. Use analyze_image on its link if you need to know what it shows)";
 
 const textOf = (content) => {
@@ -165,7 +195,7 @@ async function imageBlock(url, signal) {
  *  - no empty text; pictures are sent as the picture itself (at most 20, the newest)
  *  - with no tools in the request, earlier tool calls and results are given as text (Bedrock refuses them otherwise)
  */
-export async function toConverseBody(req, { signal, shortIds = false, maxOutput = 0, thinking = null, blind = false, noTemperature = false } = {}) {
+export async function toConverseBody(req, { signal, shortIds = false, maxOutput = 0, thinking = null, blind = false, noTemperature = false, cacheMarkers = false, newestMarker = false } = {}) {
     const tools = (Array.isArray(req?.tools) ? req.tools : []).filter((t) => t?.function?.name);
     const hasTools = tools.length > 0;
     const idOf = (id) => bedrockToolId(id, shortIds);
@@ -196,8 +226,12 @@ export async function toConverseBody(req, { signal, shortIds = false, maxOutput 
         if (m.role === "system" || m.role === "developer") {
             const t = textOf(m.content);
             if (!t.trim()) continue;
-            if (!turns) system.push({ text: t });
-            else push("user", [{ text: `[System note]\n${t}` }]);
+            if (turns) { push("user", [{ text: `[System note]\n${t}` }]); continue; }
+            // (a model that takes cache markers: the fixed front of the first system message is a part of its own,
+            // with a marker after it)
+            const cut = cacheMarkers && !system.length ? Math.floor(Number(req?.system_cache_boundary) || 0) : 0;
+            if (cut > 0 && cut < t.length && t.slice(0, cut).trim() && t.slice(cut).trim()) system.push({ text: t.slice(0, cut) }, CACHE_POINT, { text: t.slice(cut) });
+            else system.push({ text: t });
             continue;
         }
         turns = true;
@@ -266,6 +300,17 @@ export async function toConverseBody(req, { signal, shortIds = false, maxOutput 
     // (a conversation starts with the user and ends with the user)
     if (out[0]?.role !== "user") out.unshift({ role: "user", content: [{ text: "(continue)" }] });
     if (out[out.length - 1]?.role !== "user") out.push({ role: "user", content: [{ text: "(continue)" }] });
+
+    if (cacheMarkers) {
+        // (a marker after the whole system prompt: the chat's next message reads it)
+        if (system.length) system.push(CACHE_POINT);
+        // (and, for a model that caches nothing by itself, at the end of the newest message a person wrote, when it
+        // ends in text: the rounds of this answer read up to it)
+        if (newestMarker) {
+            const newest = out.map((m, i) => (m.role === "user" && !m.content.some((b) => b.toolResult) ? i : -1)).filter((i) => i >= 0).pop();
+            if (newest !== undefined && out[newest].content[out[newest].content.length - 1]?.text) out[newest].content.push(CACHE_POINT);
+        }
+    }
 
     const body = { messages: out };
     if (system.length) body.system = system;
@@ -362,7 +407,7 @@ export function usageFromBedrock(u) {
  * Bedrock's stream messages as the lines of an OpenAI chat stream ("data: {...}\n\n"). `onUsage(usage)`: called once
  * with the round's usage (OpenAI shape) when Bedrock reports it. A failure Bedrock reports inside the stream is thrown.
  */
-export async function* openAiLines(messages, { model = "", onUsage, thinkingTail = false } = {}) {
+export async function* openAiLines(messages, { model = "", onUsage, thinkingTail = false, hideThinking = false } = {}) {
     const line = (delta, extra = {}) => `data: ${JSON.stringify({ object: "chat.completion.chunk", model, choices: [{ index: 0, delta, ...extra }] })}\n\n`;
     const toolIndex = new Map(); // (Bedrock's block number -> the call's place in tool_calls)
     // thinkingTail (Qwen with its thinking on): the text is the model's thinking up to a lone "</think>", and the
@@ -419,7 +464,7 @@ export async function* openAiLines(messages, { model = "", onUsage, thinkingTail
         } else if (type === "contentBlockDelta") {
             const d = data.delta || {};
             if (typeof d.text === "string" && d.text) yield* textLines(d.text);
-            else if (typeof d.reasoningContent?.text === "string" && d.reasoningContent.text) yield line({ reasoning_content: d.reasoningContent.text });
+            else if (typeof d.reasoningContent?.text === "string" && d.reasoningContent.text) { if (!hideThinking) yield line({ reasoning_content: d.reasoningContent.text }); }
             else if (d.toolUse && typeof d.toolUse.input === "string" && d.toolUse.input && toolIndex.has(data.contentBlockIndex)) yield line({ tool_calls: [{ index: toolIndex.get(data.contentBlockIndex), function: { arguments: d.toolUse.input } }] });
         } else if (type === "messageStop") {
             yield* endOfText();
@@ -451,18 +496,25 @@ export async function bedrockFetch(_url, init = {}) {
     // (a quick round asks for no thinking: reasoning_effort "none", or the older chat_template_kwargs switch)
     const level = req.reasoning_effort === "none" || req.chat_template_kwargs?.thinking === false ? "none" : String(req.reasoning_effort || "");
     const thinking = thinkingFields(entry.thinking, level);
-    const body = await toConverseBody(req, { signal: init.signal, shortIds: !!entry.shortIds, maxOutput: entry.maxOutput || 0, thinking, blind: !!entry.blind, noTemperature: !!entry.noTemperature });
-    const upstream = await fetch(converseUrl(model), {
+    const body = await toConverseBody(req, { signal: init.signal, shortIds: !!entry.shortIds, maxOutput: entry.maxOutput || 0, thinking, blind: !!entry.blind, noTemperature: !!entry.noTemperature, cacheMarkers: entry.cache === "markers", newestMarker: !!entry.newestMarker });
+    const send = (what) => fetch(converseUrl(model), {
         method: "POST",
         signal: init.signal,
         headers: { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", Accept: "application/vnd.amazon.eventstream" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(what),
     });
+    let upstream = await send(body);
     if (!upstream.ok || !upstream.body) {
-        const said = await upstream.text().catch(() => "");
-        return new Response(said, { status: upstream.status || 502, headers: { "Content-Type": "application/json" } });
+        let said = await upstream.text().catch(() => "");
+        // (a request refused over a cache marker is sent once more without any: the answer matters more than the cache)
+        if (upstream.status === 400 && entry.cache === "markers" && /cache ?point|nothing available to cache/i.test(said)) {
+            console.warn(`[bedrock] ${model}: a cache marker was refused (${said.replace(/\s+/g, " ").slice(0, 160)}); sent again without markers`);
+            upstream = await send(withoutCacheMarkers(body));
+            if (!upstream.ok || !upstream.body) said = await upstream.text().catch(() => "");
+        }
+        if (!upstream.ok || !upstream.body) return new Response(said, { status: upstream.status || 502, headers: { "Content-Type": "application/json" } });
     }
-    const lines = openAiLines(eventStreamMessages(upstream.body), { model, thinkingTail: !!thinking.tail, onUsage: (usage) => countBedrockUsage(model, usage) });
+    const lines = openAiLines(eventStreamMessages(upstream.body), { model, thinkingTail: !!thinking.tail, hideThinking: !!entry.hiddenThinking, onUsage: (usage) => countBedrockUsage(model, usage) });
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
         async pull(controller) {

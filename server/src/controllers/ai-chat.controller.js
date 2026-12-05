@@ -1875,7 +1875,8 @@ const cfReasoningEffort = (model, effort) => CF_REASONING_EFFORT[model]?.[effort
 // model's provider gets Google's for it, services/gemini.service.js; `effort` is the Effort picked: Google's
 // thinking_level for Gemini, the model's own reasoning_effort for a Cloudflare model that has one)
 // (a model on Amazon Bedrock the same way: services/bedrock.service.js, with the Effort as the model's own thinking level)
-const cloudflareStreamProvider = (model, affinity, effort) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : isBedrockModel(model) ? bedrockStreamProvider(model, { effort }) : ({
+// (systemBoundary: the length of the system prompt's fixed front, for a Bedrock model that takes cache markers)
+const cloudflareStreamProvider = (model, affinity, effort, systemBoundary) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : isBedrockModel(model) ? bedrockStreamProvider(model, { effort, systemBoundary }) : ({
     ...(effort !== undefined && cfReasoningEffort(model, effort) ? { body: { reasoning_effort: cfReasoningEffort(model, effort) } } : {}),
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
@@ -8282,9 +8283,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 for (const t of studioTools) if (!llmConfig.tools.includes(t)) llmConfig.tools.push(t);
                                 if (body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser")) modelMessages = withStudioBrowser(modelMessages, sees);
                             }
+                            // The system prompt's fixed front (the rules for the loaded tools, the same for everyone):
+                            // a Bedrock model that takes cache markers keeps it in its cache apart from the personal
+                            // part behind it (services/bedrock.service.js)
+                            const fixedFront = filterPromptBlocks(dynamicSystemPrompt, promptCtx);
+                            const systemBoundary = typeof modelMessages[0]?.content === "string" && modelMessages[0].content.startsWith(fixedFront) ? fixedFront.length : 0;
                             streamed = await streamChat({
                                 // (a Gemini model gets the effort picked: Google's thinking_level)
-                                provider: cloudflareStreamProvider(model, sessionId, thinking),
+                                provider: cloudflareStreamProvider(model, sessionId, thinking, systemBoundary),
                                 messages: modelMessages,
                                 seesImages: sees,
                                 // (analyze_image stays in the list on picture turns too: a tool list that differs from the last
@@ -8346,7 +8352,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                             countStandInBefore(streamed.standIn);
                             usedModel = streamed.standIn ? streamed.servedModel || streamed.standIn.model : model;
                             if (streamed.usage.total_tokens > 0) usageStore.usage = streamed.usage;
-                            console.log(`[AI-STREAM] ${model} streamed answer in ${((Date.now() - generateStartTime) / 1000).toFixed(1)}s, toolsRun=${streamed.toolsRun}, input=${streamed.usage.prompt_tokens}, cacheRead=${streamed.usage.cached_tokens || 0}`);
+                            console.log(`[AI-STREAM] ${model} streamed answer in ${((Date.now() - generateStartTime) / 1000).toFixed(1)}s, toolsRun=${streamed.toolsRun}, input=${streamed.usage.prompt_tokens}, cacheRead=${streamed.usage.cache_read_input_tokens || streamed.usage.cached_tokens || 0}, cacheWrite=${streamed.usage.cache_creation_input_tokens || 0}`);
                             break;
                         } catch (streamErr) {
                             // (a Claude stand-in was finishing the answer when it failed or was stopped: the error's usage

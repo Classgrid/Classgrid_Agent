@@ -800,6 +800,8 @@ async function streamChatLoop({
                 usage.cached_tokens += round.usage.prompt_tokens_details?.cached_tokens || round.usage.cached_tokens || 0;
                 // (a provider whose cache reads are billed lower, Gemini: added up so the whole answer is charged at that price)
                 if (round.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + round.usage.cache_read_input_tokens;
+                // (and what a provider wrote to its cache at a price of its own, Amazon Bedrock: bedrock.service.js)
+                if (round.usage.cache_creation_input_tokens) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens || 0) + round.usage.cache_creation_input_tokens;
                 onRoundUsage?.(round.usage, { cut: !!round.budgetCut });
             }
             if (round.budgetCut) return budgetStop("this round's input alone used up the tokens left");
