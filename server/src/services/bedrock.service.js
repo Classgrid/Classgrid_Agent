@@ -1,0 +1,482 @@
+// Models on Amazon Bedrock (owner, 2026-12-05, with the AWS Activate credits): the picture-reading models he picked
+// from the ones Bedrock opens to Classgrid's account, in the model picker beside the others.
+//
+// - Bedrock's own chat address (".../model/<id>/converse-stream") is not OpenAI-shaped: the request has its own
+//   shape and the answer is a binary event stream. The chat loop (services/llm-stream.js) speaks the OpenAI shape, so
+//   this file stands between the two: bedrockFetch() takes the loop's request, sends Bedrock's, and hands back the
+//   answer as the OpenAI stream the loop reads (text, thinking, tool calls, usage). The loop itself is unchanged; it
+//   calls provider.fetch where a provider gives one.
+//   (Bedrock also has an OpenAI-shaped address, bedrock-mantle.<region>.api.aws; on 2026-12-05 it listed only four of
+//   these models, so one way that covers all of them is used.)
+// - The monthly limit (owner, same day: "yes", after learning that an AWS budget only sends an email): every answer's
+//   cost at AWS's prices is added to the month's count, and once the count reaches the limit nothing more is sent to
+//   Bedrock that month; the chat loop moves on to its next model at once (services/bedrock-spend.service.js).
+//
+// Settings (server/.env, and the GitHub secret PRODUCTION_ENV for the live server):
+//   BEDROCK_API_KEY           the Bedrock API key (sent as a Bearer token)
+//   BEDROCK_REGION            "us-east-1" by default: the region every model below was tested in
+//   BEDROCK_MONTHLY_USD_CAP   the month's limit in dollars, 150 by default (bedrock-spend.service.js)
+// Without a key a request fails and the loop's fallback models answer.
+
+import { createHash } from "node:crypto";
+import { bedrockCapReached, countBedrockUsage, BedrockCapError } from "./bedrock-spend.service.js";
+
+const region = () => String(process.env.BEDROCK_REGION || "us-east-1").trim();
+const apiKey = () => String(process.env.BEDROCK_API_KEY || "").trim();
+
+export const bedrockEnabled = () => !!apiKey();
+
+/**
+ * The Bedrock chat models Classgrid offers (owner, 2026-12-05: "give me the best 4 ... they must support effort too").
+ * Of the models Bedrock opens to the account, these four read pictures, call tools, take a thinking level and have a
+ * price in AWS's price list. Each was tested with Classgrid's key that day the way the chat uses a model: a stream, a
+ * picture, a tool call and its result, and each thinking level.
+ *  callId     what Bedrock's address takes (the "global." ids are AWS's cheaper cross-region price: a tenth less)
+ *  maxOutput  the most Bedrock lets the model write in one round; a bigger max_tokens is refused, so it is lowered
+ *  thinking   how the model's thinking is set (thinkingFields, below)
+ *  shortIds   for a model that takes tool call ids of exactly 9 letters and digits (Mistral's; none of the four)
+ *  noTemperature  AWS refuses a temperature for the model ("This model doesn't support the temperature field")
+ * Tested and left out:
+ *  - Mistral Large 3, Pixtral Large, Nova Pro, Nemotron Nano 12B: pictures and tools, but no thinking level
+ *  - Magistral Small, Gemma 3 27B, Palmyra Vision 7B: pictures, but no tool calls on Bedrock (the call comes back as
+ *    plain text, or the request is refused), and every chat message carries Classgrid's tools
+ *  - Kimi K3.1: pictures, tools and thinking, but AWS's price list had no price for it, so it could not be charged
+ */
+export const BEDROCK_CHAT_MODELS = new Map([
+    ["kimi-k3", { name: "Kimi K3", callId: "global.moonshotai.kimi-k3", maxOutput: 100000, thinking: "kimi-k3", noTemperature: true }],
+    ["qwen3-vl-235b", { name: "Qwen3 VL 235B", callId: "qwen.qwen3-vl-235b-a22b", thinking: "qwen" }],
+    ["kimi-k2.5", { name: "Kimi K2.5", callId: "moonshotai.kimi-k2.5", thinking: "on-off" }],
+    ["nova-2-lite", { name: "Nova 2 Lite", callId: "global.amazon.nova-2-lite-v1:0", maxOutput: 60000, thinking: "nova" }],
+    // Ergo 1.0 (owner, same day: "add Ergo too, but mention in the dropdown that it does not support vision"): text
+    // only (blind: a picture in the conversation is left out with a note), tool calls work, AWS refuses a temperature
+    // for it (noTemperature), and none of the thinking settings changed what it did, so it has no thinking level
+    ["ergo-1.0", { name: "Ergo 1.0", callId: "global.amazon.ergo-1.0", maxOutput: 100000, noTemperature: true, blind: true }],
+]);
+
+export const isBedrockModel = (model) => typeof model === "string" && BEDROCK_CHAT_MODELS.has(model);
+/** The Bedrock models that read pictures (every one but the text-only ones). */
+export const BEDROCK_VISION_MODELS = [...BEDROCK_CHAT_MODELS].filter(([, m]) => !m.blind).map(([id]) => id);
+
+// How long a round may stay silent before the loop gives it up and asks again (provider.silenceMs, llm-stream.js)
+const SILENCE_MS = 90000;
+
+/**
+ * The chat loop's provider for a Bedrock model. `model` stays Classgrid's own id (the loop logs it, prices it and
+ * reports it as the model that answered); bedrockFetch looks up what Bedrock's address takes.
+ * `effort`: the Effort picked in the model menu (low | high | xhigh | max; anything else: the model's usual level).
+ * It travels in every round's body as reasoning_effort (provider.body) and bedrockFetch sets the model's own thinking
+ * setting from it (thinkingFields).
+ */
+export function bedrockStreamProvider(model, { effort } = {}) {
+    return {
+        name: "bedrock",
+        url: converseUrl(model),
+        apiKey: apiKey(),
+        model,
+        timeoutMs: 300000,
+        silenceMs: SILENCE_MS,
+        fetch: bedrockFetch,
+        ...(["low", "high", "xhigh", "max"].includes(effort) ? { body: { reasoning_effort: effort } } : {}),
+    };
+}
+
+/**
+ * The model's own thinking setting for a level. `level`: "none" (a quick round: no thinking, llm-stream.js
+ * noThinkingFor), "low", "" (the usual level), "high", "xhigh" or "max". Read live on 2026-12-05, one model at a time:
+ *  - Kimi K3 thinks by itself; reasoning_effort "none" stops it, "low" and "high" are taken
+ *  - Kimi K2.5 and Qwen3 VL 235B answer without thinking unless reasoning_effort is "high" ("low" and "medium" change
+ *    nothing); Qwen then writes its thinking in front of the answer and closes it with "</think>" (tail: true)
+ *  - Nova 2 Lite takes reasoningConfig low / medium / high, the menu's Low, Medium and High. Its high is slow and long
+ *    (a three-word answer took 50 s and 11,000 thinking tokens), and AWS refuses maxTokens and temperature beside it
+ *    (bare: true)
+ * The model menu offers each model only the levels it has (client ModelPicker.tsx, `efforts`; owner, same day: "which
+ * levels are not there you can block"); a level a model lacks that still arrives (an older app) goes as its nearest.
+ * Returns { fields, tail, bare }: `fields` goes into the request as additionalModelRequestFields.
+ */
+export function thinkingFields(style, level) {
+    const top = level === "high" || level === "xhigh" || level === "max";
+    if (style === "kimi-k3") return { fields: level === "none" ? { reasoning_effort: "none" } : level === "low" ? { reasoning_effort: "low" } : top ? { reasoning_effort: "high" } : null };
+    if (style === "on-off") return { fields: top ? { reasoning_effort: "high" } : null };
+    if (style === "qwen") return { fields: top ? { reasoning_effort: "high" } : null, tail: top };
+    if (style === "nova") {
+        if (level === "none") return { fields: null };
+        return { fields: { reasoningConfig: { type: "enabled", maxReasoningEffort: top ? "high" : level === "low" ? "low" : "medium" } }, bare: top };
+    }
+    return { fields: null };
+}
+
+const converseUrl = (model) => `https://bedrock-runtime.${region()}.amazonaws.com/model/${encodeURIComponent(BEDROCK_CHAT_MODELS.get(model)?.callId || model)}/converse-stream`;
+
+// ── The request: OpenAI shape -> Bedrock's ────────────────────────────────────────────────────────────────────────────
+const MAX_IMAGES = 20; // (Bedrock's limit for one request)
+const MAX_IMAGE_BYTES = 3.75 * 1024 * 1024; // (and for one picture)
+const IMAGE_FORMATS = { "image/png": "png", "image/jpeg": "jpeg", "image/jpg": "jpeg", "image/gif": "gif", "image/webp": "webp" };
+const OLD_IMAGE_NOTE = "(an older picture was taken out to save room; take a new one if you need it)";
+const LOST_IMAGE_NOTE = "(a picture could not be read and was left out)";
+const BLIND_IMAGE_NOTE = "(a picture was here; you cannot see pictures, so it was left out. Use analyze_image on its link if you need to know what it shows)";
+
+const textOf = (content) => {
+    if (typeof content === "string") return content;
+    if (Array.isArray(content)) return content.map((p) => (typeof p === "string" ? p : p?.type === "text" ? String(p.text ?? "") : "")).filter(Boolean).join("\n");
+    return content === null || content === undefined ? "" : JSON.stringify(content);
+};
+
+// A tool call id as Bedrock takes it: letters, digits, "_" and "-", 64 at most. Mistral's models: exactly 9 letters
+// and digits (read live 2026-12-05: "Tool call id was call_1 but must be a-z, A-Z, 0-9, with a length of 9"). An id
+// that already fits is kept; any other becomes the same new id every time, so a call and its result still match.
+export function bedrockToolId(id, shortIds = false) {
+    const raw = String(id ?? "");
+    if (shortIds) return /^[a-zA-Z0-9]{9}$/.test(raw) ? raw : createHash("sha256").update(raw).digest("hex").slice(0, 9);
+    if (/^[a-zA-Z0-9_-]{1,64}$/.test(raw)) return raw;
+    return raw.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24) + "_" + createHash("sha256").update(raw).digest("hex").slice(0, 12);
+}
+
+const parseArgs = (args) => {
+    if (args && typeof args === "object") return args;
+    try { const v = JSON.parse(String(args || "{}")); return v && typeof v === "object" && !Array.isArray(v) ? v : { value: v }; } catch { return { input: String(args ?? "") }; }
+};
+
+async function imageBlock(url, signal) {
+    const s = String(url || "");
+    const inline = /^data:([^;,]+)(;base64)?,(.*)$/s.exec(s);
+    if (inline) {
+        const format = IMAGE_FORMATS[inline[1].toLowerCase()];
+        if (!format || !inline[2]) return null;
+        if (inline[3].length * 0.75 > MAX_IMAGE_BYTES) return null;
+        return { image: { format, source: { bytes: inline[3] } } };
+    }
+    if (!/^https?:\/\//i.test(s)) return null;
+    // (a picture given as a link: Bedrock takes the picture itself, so it is fetched here)
+    const res = await fetch(s, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000) });
+    if (!res.ok) return null;
+    const format = IMAGE_FORMATS[String(res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase()];
+    const bytes = Buffer.from(await res.arrayBuffer());
+    if (!format || bytes.length === 0 || bytes.length > MAX_IMAGE_BYTES) return null;
+    return { image: { format, source: { bytes: bytes.toString("base64") } } };
+}
+
+/**
+ * The loop's request body (OpenAI chat completions) as Bedrock's Converse request. What differs, and how it is bridged:
+ *  - one system prompt, in front: the system messages before the first turn are it; a system message later in the
+ *    conversation goes to the model as a note inside the conversation
+ *  - turns alternate user / assistant: neighbours with the same role become one message
+ *  - a tool's result is part of the user message that follows the call; a call with no result gets one that says so,
+ *    and a result with no call is given as text (Bedrock refuses a conversation where the two do not match)
+ *  - no empty text; pictures are sent as the picture itself (at most 20, the newest)
+ *  - with no tools in the request, earlier tool calls and results are given as text (Bedrock refuses them otherwise)
+ */
+export async function toConverseBody(req, { signal, shortIds = false, maxOutput = 0, thinking = null, blind = false, noTemperature = false } = {}) {
+    const tools = (Array.isArray(req?.tools) ? req.tools : []).filter((t) => t?.function?.name);
+    const hasTools = tools.length > 0;
+    const idOf = (id) => bedrockToolId(id, shortIds);
+    const system = [];
+    const out = [];
+    const push = (role, blocks) => {
+        const real = blocks.filter(Boolean);
+        if (!real.length) return;
+        const last = out[out.length - 1];
+        if (last && last.role === role) last.content.push(...real);
+        else out.push({ role, content: [...real] });
+    };
+    const text = (s) => (String(s ?? "").trim() ? { text: String(s) } : null);
+
+    // (which pictures stay: the newest MAX_IMAGES of the whole request)
+    const all = Array.isArray(req?.messages) ? req.messages : [];
+    let imagesSeen = 0;
+    const keepImage = new Set();
+    for (let i = all.length - 1; i >= 0; i--) {
+        const parts = Array.isArray(all[i]?.content) ? all[i].content : [];
+        for (let j = parts.length - 1; j >= 0; j--) if (parts[j]?.type === "image_url" && ++imagesSeen <= MAX_IMAGES) keepImage.add(`${i}:${j}`);
+    }
+
+    let turns = false;
+    for (let i = 0; i < all.length; i++) {
+        const m = all[i];
+        if (!m || typeof m !== "object") continue;
+        if (m.role === "system" || m.role === "developer") {
+            const t = textOf(m.content);
+            if (!t.trim()) continue;
+            if (!turns) system.push({ text: t });
+            else push("user", [{ text: `[System note]\n${t}` }]);
+            continue;
+        }
+        turns = true;
+        if (m.role === "tool") {
+            const t = textOf(m.content);
+            push("user", [hasTools
+                ? { toolResult: { toolUseId: idOf(m.tool_call_id), content: [{ text: t.trim() ? t : "(no output)" }] } }
+                : { text: `[Result of an earlier tool call]\n${t}` }]);
+            continue;
+        }
+        if (m.role === "assistant") {
+            const blocks = [text(textOf(m.content))];
+            for (const tc of Array.isArray(m.tool_calls) ? m.tool_calls : []) {
+                const name = String(tc?.function?.name || "");
+                if (!name) continue;
+                blocks.push(hasTools
+                    ? { toolUse: { toolUseId: idOf(tc.id), name, input: parseArgs(tc.function.arguments) } }
+                    : { text: `[Earlier tool call: ${name} ${typeof tc.function.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function.arguments ?? {})}]` });
+            }
+            push("assistant", blocks);
+            continue;
+        }
+        // (a user message)
+        if (!Array.isArray(m.content)) { push("user", [text(textOf(m.content))]); continue; }
+        const blocks = [];
+        for (let j = 0; j < m.content.length; j++) {
+            const part = m.content[j];
+            if (typeof part === "string") blocks.push(text(part));
+            else if (part?.type === "text") blocks.push(text(part.text));
+            else if (part?.type === "image_url") {
+                if (blind) { blocks.push({ text: BLIND_IMAGE_NOTE }); continue; }
+                if (!keepImage.has(`${i}:${j}`)) { blocks.push({ text: OLD_IMAGE_NOTE }); continue; }
+                let block = null;
+                try { block = await imageBlock(part.image_url?.url ?? part.image_url, signal); } catch (e) { if (signal?.aborted) throw e; }
+                blocks.push(block || { text: LOST_IMAGE_NOTE });
+            }
+        }
+        push("user", blocks);
+    }
+
+    // Calls and results have to match, message by message
+    for (let i = 0; i < out.length; i++) {
+        const m = out[i];
+        const prev = out[i - 1];
+        if (m.role === "user") {
+            const asked = new Set(prev?.role === "assistant" ? prev.content.filter((b) => b.toolUse).map((b) => b.toolUse.toolUseId) : []);
+            const given = new Set();
+            m.content = m.content.map((b) => {
+                if (!b.toolResult) return b;
+                const id = b.toolResult.toolUseId;
+                if (asked.has(id) && !given.has(id)) { given.add(id); return b; }
+                return { text: `[Result of an earlier tool call]\n${b.toolResult.content.map((c) => c.text).join("\n")}` };
+            });
+            // (the results come first in the message, then anything else: a note, a picture)
+            m.content = [...m.content.filter((b) => b.toolResult), ...m.content.filter((b) => !b.toolResult)];
+        }
+        if (m.role === "assistant") {
+            const calls = m.content.filter((b) => b.toolUse).map((b) => b.toolUse.toolUseId);
+            if (!calls.length) continue;
+            let next = out[i + 1];
+            if (!next || next.role !== "user") { next = { role: "user", content: [] }; out.splice(i + 1, 0, next); }
+            const answered = new Set(next.content.filter((b) => b.toolResult).map((b) => b.toolResult.toolUseId));
+            for (const id of calls) if (!answered.has(id)) next.content.unshift({ toolResult: { toolUseId: id, content: [{ text: "(no result was kept for this call)" }] } });
+        }
+    }
+    // (a conversation starts with the user and ends with the user)
+    if (out[0]?.role !== "user") out.unshift({ role: "user", content: [{ text: "(continue)" }] });
+    if (out[out.length - 1]?.role !== "user") out.push({ role: "user", content: [{ text: "(continue)" }] });
+
+    const body = { messages: out };
+    if (system.length) body.system = system;
+    const asked = Number(req?.max_tokens ?? req?.max_completion_tokens) || 0;
+    const maxTokens = asked > 0 && maxOutput > 0 ? Math.min(asked, maxOutput) : asked > 0 ? asked : maxOutput;
+    const inferenceConfig = {};
+    // (thinking.bare: a thinking level beside which AWS refuses maxTokens and temperature, thinkingFields)
+    if (maxTokens > 0 && !thinking?.bare) inferenceConfig.maxTokens = Math.floor(maxTokens);
+    if (typeof req?.temperature === "number" && !thinking?.bare && !noTemperature) inferenceConfig.temperature = Math.max(0, Math.min(1, req.temperature));
+    if (Object.keys(inferenceConfig).length) body.inferenceConfig = inferenceConfig;
+    if (thinking?.fields) body.additionalModelRequestFields = thinking.fields;
+    if (hasTools) {
+        body.toolConfig = {
+            tools: tools.map((t) => ({
+                toolSpec: {
+                    name: t.function.name,
+                    description: String(t.function.description || "").trim() || t.function.name,
+                    inputSchema: { json: t.function.parameters && typeof t.function.parameters === "object" ? t.function.parameters : { type: "object", properties: {} } },
+                },
+            })),
+        };
+    }
+    return body;
+}
+
+// ── The answer: Bedrock's event stream -> the OpenAI stream ───────────────────────────────────────────────────────────
+// AWS's event stream: each message is [total length 4][headers length 4][prelude CRC 4][headers][payload][message CRC 4].
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (bytes) => { let c = 0xffffffff; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+const MAX_MESSAGE_BYTES = 24 * 1024 * 1024;
+
+function readHeaders(bytes) {
+    const headers = {};
+    let at = 0;
+    while (at < bytes.length) {
+        const nameLen = bytes[at]; at += 1;
+        const name = bytes.toString("utf8", at, at + nameLen); at += nameLen;
+        const type = bytes[at]; at += 1;
+        if (type === 0 || type === 1) headers[name] = type === 0;
+        else if (type === 2) { headers[name] = bytes.readInt8(at); at += 1; }
+        else if (type === 3) { headers[name] = bytes.readInt16BE(at); at += 2; }
+        else if (type === 4) { headers[name] = bytes.readInt32BE(at); at += 4; }
+        else if (type === 5 || type === 8) { headers[name] = Number(bytes.readBigInt64BE(at)); at += 8; }
+        else if (type === 6 || type === 7) { const len = bytes.readUInt16BE(at); at += 2; headers[name] = type === 7 ? bytes.toString("utf8", at, at + len) : bytes.subarray(at, at + len); at += len; }
+        else if (type === 9) { headers[name] = bytes.toString("hex", at, at + 16); at += 16; }
+        else throw new Error(`Bedrock's stream has a header of an unknown kind (${type})`);
+    }
+    return headers;
+}
+
+/** Bedrock's binary stream as its messages: { headers, payload } (payload: the message's JSON text). */
+export async function* eventStreamMessages(body) {
+    const reader = body.getReader();
+    let buf = Buffer.alloc(0);
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value?.length) continue;
+            buf = buf.length ? Buffer.concat([buf, Buffer.from(value.buffer, value.byteOffset, value.byteLength)]) : Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+            while (buf.length >= 12) {
+                const total = buf.readUInt32BE(0);
+                const headersLen = buf.readUInt32BE(4);
+                if (total < 16 || total > MAX_MESSAGE_BYTES || headersLen > total - 16 || crc32(buf.subarray(0, 8)) !== buf.readUInt32BE(8)) throw new Error("Bedrock's stream could not be read (a broken message)");
+                if (buf.length < total) break;
+                yield { headers: readHeaders(buf.subarray(12, 12 + headersLen)), payload: buf.toString("utf8", 12 + headersLen, total - 4) };
+                buf = buf.subarray(total);
+            }
+        }
+        if (buf.length) throw new Error("Bedrock's stream ended in the middle of a message");
+    } finally {
+        reader.cancel().catch(() => {});
+    }
+}
+
+const FINISH = { end_turn: "stop", stop_sequence: "stop", tool_use: "tool_calls", max_tokens: "length", model_context_window_exceeded: "length", content_filtered: "content_filter", guardrail_intervened: "content_filter" };
+
+/** Bedrock's usage as the loop counts it: the input with what was read from and written to the cache inside it. */
+export function usageFromBedrock(u) {
+    const cacheRead = Number(u?.cacheReadInputTokens) || 0;
+    const cacheWrite = Number(u?.cacheWriteInputTokens) || 0;
+    const prompt = (Number(u?.inputTokens) || 0) + cacheRead + cacheWrite;
+    const completion = Number(u?.outputTokens) || 0;
+    return {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        total_tokens: prompt + completion,
+        ...(cacheRead ? { cache_read_input_tokens: cacheRead } : {}),
+        ...(cacheWrite ? { cache_creation_input_tokens: cacheWrite } : {}),
+    };
+}
+
+/**
+ * Bedrock's stream messages as the lines of an OpenAI chat stream ("data: {...}\n\n"). `onUsage(usage)`: called once
+ * with the round's usage (OpenAI shape) when Bedrock reports it. A failure Bedrock reports inside the stream is thrown.
+ */
+export async function* openAiLines(messages, { model = "", onUsage, thinkingTail = false } = {}) {
+    const line = (delta, extra = {}) => `data: ${JSON.stringify({ object: "chat.completion.chunk", model, choices: [{ index: 0, delta, ...extra }] })}\n\n`;
+    const toolIndex = new Map(); // (Bedrock's block number -> the call's place in tool_calls)
+    // thinkingTail (Qwen with its thinking on): the text is the model's thinking up to a lone "</think>", and the
+    // answer after it. The thinking is sent on as thinking while it comes; the closing tag may arrive in two pieces,
+    // so its possible start is held back. A round that never closes its thinking did not think: what it wrote is the
+    // answer, and is sent as the answer when the round ends.
+    const CLOSE = "</think>";
+    let tail = thinkingTail ? { open: true, held: "", all: "" } : null;
+    function* textLines(piece) {
+        if (tail && !tail.open && tail.lead) {
+            // (the blank lines between the closing tag and the answer are not part of the answer)
+            piece = piece.replace(/^\s+/, "");
+            if (!piece) return;
+            tail.lead = false;
+        }
+        if (!tail?.open) { if (piece) yield line({ content: piece }); return; }
+        tail.all += piece;
+        const pending = tail.held + piece;
+        const close = pending.indexOf(CLOSE);
+        if (close >= 0) {
+            if (close > 0) yield line({ reasoning_content: pending.slice(0, close) });
+            const rest = pending.slice(close + CLOSE.length).replace(/^\s+/, "");
+            tail = { open: false, held: "", all: "", lead: !rest };
+            if (rest) yield line({ content: rest });
+            return;
+        }
+        let keep = 0;
+        for (let len = Math.min(CLOSE.length - 1, pending.length); len > 0; len--) if (CLOSE.startsWith(pending.slice(-len))) { keep = len; break; }
+        const out = pending.slice(0, pending.length - keep);
+        tail.held = pending.slice(pending.length - keep);
+        if (out) yield line({ reasoning_content: out });
+    }
+    function* endOfText() {
+        if (!tail?.open) return;
+        const all = tail.all;
+        tail = { open: false, held: "", all: "" };
+        if (all.trim()) yield line({ content: all });
+    }
+    for await (const { headers, payload } of messages) {
+        let data = {};
+        try { data = payload ? JSON.parse(payload) : {}; } catch { data = {}; }
+        if (headers[":message-type"] === "exception" || headers[":message-type"] === "error") {
+            const kind = headers[":exception-type"] || headers[":error-code"] || "error";
+            const err = new Error(`Bedrock ${kind}: ${String(data?.message || data?.Message || headers[":error-message"] || payload || "").slice(0, 300)}`);
+            if (/throttl|toomanyrequests|serviceunavailable/i.test(kind)) err.rateLimited = true;
+            throw err;
+        }
+        const type = headers[":event-type"];
+        if (type === "messageStart") yield line({ role: "assistant" });
+        else if (type === "contentBlockStart" && data.start?.toolUse) {
+            const index = toolIndex.size;
+            toolIndex.set(data.contentBlockIndex, index);
+            yield line({ tool_calls: [{ index, id: data.start.toolUse.toolUseId, type: "function", function: { name: data.start.toolUse.name, arguments: "" } }] });
+        } else if (type === "contentBlockDelta") {
+            const d = data.delta || {};
+            if (typeof d.text === "string" && d.text) yield* textLines(d.text);
+            else if (typeof d.reasoningContent?.text === "string" && d.reasoningContent.text) yield line({ reasoning_content: d.reasoningContent.text });
+            else if (d.toolUse && typeof d.toolUse.input === "string" && d.toolUse.input && toolIndex.has(data.contentBlockIndex)) yield line({ tool_calls: [{ index: toolIndex.get(data.contentBlockIndex), function: { arguments: d.toolUse.input } }] });
+        } else if (type === "messageStop") {
+            yield* endOfText();
+            yield line({}, { finish_reason: FINISH[data.stopReason] || "stop" });
+        }
+        else if (type === "metadata" && data.usage) {
+            const usage = usageFromBedrock(data.usage);
+            try { onUsage?.(usage); } catch { /* the count is never in the answer's way */ }
+            yield `data: ${JSON.stringify({ object: "chat.completion.chunk", model, choices: [], usage })}\n\n`;
+        }
+    }
+    yield "data: [DONE]\n\n";
+}
+
+/**
+ * The chat loop's fetch for a Bedrock model (provider.fetch): takes the loop's OpenAI request, answers with an OpenAI
+ * stream. A request Bedrock refuses comes back as Bedrock's own status and message, which the loop handles as it does
+ * any provider's. When the month's limit is reached nothing is sent: BedrockCapError (the loop moves to its next model).
+ */
+export async function bedrockFetch(_url, init = {}) {
+    let req = {};
+    try { req = JSON.parse(String(init.body || "{}")); } catch { req = {}; }
+    const model = String(req.model || "");
+    const entry = BEDROCK_CHAT_MODELS.get(model);
+    if (!entry) return new Response(JSON.stringify({ message: `Unknown Bedrock model ${model}` }), { status: 404 });
+    if (!bedrockEnabled()) return new Response(JSON.stringify({ message: "BEDROCK_API_KEY is not set" }), { status: 401 });
+    if (await bedrockCapReached()) throw new BedrockCapError();
+
+    // (a quick round asks for no thinking: reasoning_effort "none", or the older chat_template_kwargs switch)
+    const level = req.reasoning_effort === "none" || req.chat_template_kwargs?.thinking === false ? "none" : String(req.reasoning_effort || "");
+    const thinking = thinkingFields(entry.thinking, level);
+    const body = await toConverseBody(req, { signal: init.signal, shortIds: !!entry.shortIds, maxOutput: entry.maxOutput || 0, thinking, blind: !!entry.blind, noTemperature: !!entry.noTemperature });
+    const upstream = await fetch(converseUrl(model), {
+        method: "POST",
+        signal: init.signal,
+        headers: { Authorization: `Bearer ${apiKey()}`, "Content-Type": "application/json", Accept: "application/vnd.amazon.eventstream" },
+        body: JSON.stringify(body),
+    });
+    if (!upstream.ok || !upstream.body) {
+        const said = await upstream.text().catch(() => "");
+        return new Response(said, { status: upstream.status || 502, headers: { "Content-Type": "application/json" } });
+    }
+    const lines = openAiLines(eventStreamMessages(upstream.body), { model, thinkingTail: !!thinking.tail, onUsage: (usage) => countBedrockUsage(model, usage) });
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+        async pull(controller) {
+            try {
+                const { done, value } = await lines.next();
+                if (done) controller.close();
+                else controller.enqueue(encoder.encode(value));
+            } catch (e) {
+                controller.error(e);
+            }
+        },
+        async cancel() {
+            try { await lines.return?.(); } catch { /* already closed */ }
+        },
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+}

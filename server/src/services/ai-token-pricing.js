@@ -72,6 +72,16 @@ const PRICES = {
     "gemini-3.1-flash-lite": { input: 0.25, output: 1.5, cacheRead: 0.025 },
     // Nano Banana 2.1, pictures: $30 per 1M picture tokens (1,120 tokens = $0.0336 at 1K), text and thinking $7.50
     "gemini-nano-banana-2.1": { input: 1.5, output: 7.5, imageOutput: 30 },
+    // Amazon Bedrock (services/bedrock.service.js), from AWS's own price list for us-east-1 (the public price file
+    // pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock, published 2026-12-04, standard on-demand). Kimi K3
+    // and Nova 2 Lite are called through their "global" ids, AWS's cross-region price (a tenth under the regional one:
+    // 3.30 / 16.50 and 0.33 / 2.75). The thinking is billed as output. The month's Bedrock limit counts with these
+    // same prices (bedrock-spend.service.js).
+    "kimi-k3": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+    "qwen3-vl-235b": { input: 0.53, output: 2.66 },
+    "kimi-k2.5": { input: 0.6, output: 3 },
+    "nova-2-lite": { input: 0.3, output: 2.5, cacheRead: 0.075 },
+    "ergo-1.0": { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 },
 };
 // Gemini 3.8 Flash's price changes on 2027-01-01 (Google's price page): read at the moment of each request
 function geminiFlash38() {

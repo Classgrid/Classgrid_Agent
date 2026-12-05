@@ -180,7 +180,9 @@ async function limitUsedText(user, backAt) {
 }
 
 // The models voice mode can answer with: the chat picker's (ai-chat.controller.js), Claude included
-export const isVoiceModel = (id) => typeof id === "string" && (CLAUDE_CHAT_MODELS.has(id) || CF_PICKER_MODELS.has(id));
+// (not the models on Amazon Bedrock: a voice turn asks its model directly, in the OpenAI shape, and Bedrock's address
+// speaks its own; a Bedrock model picked in the chat leaves voice mode on Auto's voice model)
+export const isVoiceModel = (id) => typeof id === "string" && (CLAUDE_CHAT_MODELS.has(id) || (CF_PICKER_MODELS.has(id) && CF_PICKER_MODELS.get(id) !== "bedrock"));
 
 
 // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit). The same

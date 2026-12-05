@@ -94,7 +94,7 @@ const aiUsageLogSchema = new mongoose.Schema(
         },
         provider: {
             type: String,
-            enum: ["openai", "groq", "cloudflare", "anthropic", "elevenlabs", "google"],
+            enum: ["openai", "groq", "cloudflare", "anthropic", "elevenlabs", "google", "bedrock"],
             required: true,
             index: true,
         },

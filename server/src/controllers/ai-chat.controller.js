@@ -87,6 +87,7 @@ import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from 
 import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
 import * as eleven from "../services/elevenlabs.service.js";
 import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
+import { BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel, bedrockStreamProvider } from "../services/bedrock.service.js";
 import { planOf, isUnlimited, filesPerMessage, messageFiles, libraryRoomFor, newChatAllowed, checkUploadAllowed, uploadsLeft, countUploads } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
 import { ensureBrowser } from "../services/studio-browser.service.js";
@@ -1396,6 +1397,9 @@ export const CF_PICKER_MODELS = new Map([
     // Gemini on Google Cloud (owner, 2026-12-03): picked in the same dropdown, answered through the same chat loop on
     // Google's own address (cloudflareStreamProvider hands them to services/gemini.service.js)
     ...[...GEMINI_CHAT_MODELS.keys()].map((id) => [id, "gemini"]),
+    // Models on Amazon Bedrock (owner, 2026-12-05): picked in the same dropdown, answered through the same chat loop
+    // (cloudflareStreamProvider hands them to services/bedrock.service.js)
+    ...[...BEDROCK_CHAT_MODELS.keys()].map((id) => [id, "bedrock"]),
 ]);
 
 // Feature flags: which flag covers a model (Claude Fable, the other Claude models, Auto, or any other model picked by name)
@@ -1430,7 +1434,8 @@ function chatFeatureOff(body, off) {
  * ─────────────────────────────────────────────────────────
  */
 // (every Gemini model sees images: added by hand, as the rule above says for a model from another provider)
-const CF_VISION_MODELS = new Set(["@cf/deepseek-ai/deepseek-v4.1-flash-1017", ...GEMINI_CHAT_MODELS.keys()]);
+// (and the Bedrock models that read pictures: each answered a picture test on 2026-12-05; Ergo 1.0 is text only)
+const CF_VISION_MODELS = new Set(["@cf/deepseek-ai/deepseek-v4.1-flash-1017", ...GEMINI_CHAT_MODELS.keys(), ...BEDROCK_VISION_MODELS]);
 // 64x64 solid red PNG for the picture test (some models refuse very small images)
 const VISION_TEST_PNG = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeUlEQVR4nO3PQQkAMAzAwCqpf1ETMxF7HINABFzm7H7dcEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFj13PLIEAOXyUUwAAAABJRU5ErkJggg==";
 async function detectVisionModels() {
@@ -1522,6 +1527,7 @@ export const MODEL_DISPLAY_NAMES = {
     "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout",
     "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",
     ...Object.fromEntries([...GEMINI_CHAT_MODELS].map(([id, m]) => [id, m.name])),
+    ...Object.fromEntries([...BEDROCK_CHAT_MODELS].map(([id, m]) => [id, m.name])),
 };
 const MODEL_IDENTITY_MARKER = "\n\nMODEL IN USE: ";
 
@@ -1868,7 +1874,8 @@ const cfReasoningEffort = (model, effort) => CF_REASONING_EFFORT[model]?.[effort
 // (a Gemini model picked in the dropdown runs on Google Cloud, in the same chat loop: every place that asks for a picker
 // model's provider gets Google's for it, services/gemini.service.js; `effort` is the Effort picked: Google's
 // thinking_level for Gemini, the model's own reasoning_effort for a Cloudflare model that has one)
-const cloudflareStreamProvider = (model, affinity, effort) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : ({
+// (a model on Amazon Bedrock the same way: services/bedrock.service.js, with the Effort as the model's own thinking level)
+const cloudflareStreamProvider = (model, affinity, effort) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : isBedrockModel(model) ? bedrockStreamProvider(model, { effort }) : ({
     ...(effort !== undefined && cfReasoningEffort(model, effort) ? { body: { reasoning_effort: cfReasoningEffort(model, effort) } } : {}),
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
@@ -2333,7 +2340,8 @@ export const streamAskAi = async (req, res) => {
     const resumesCloudflareRounds = typeof body.resumeTurn === "string" && body.resumeTurn
         ? keepsCloudflareRounds(await import("../services/turn-state.service.js").then((m) => m.loadTurnState(body.resumeTurn)).catch(() => null), userId)
         : false;
-    if (!CLAUDE_CHAT_MODELS.has(typeof body.selectedModel === "string" ? body.selectedModel : "") && !resumesCloudflareRounds) {
+    // (a model on Amazon Bedrock is not a Cloudflare model: Cloudflare's cap does not move it)
+    if (!CLAUDE_CHAT_MODELS.has(typeof body.selectedModel === "string" ? body.selectedModel : "") && !isBedrockModel(body.selectedModel) && !resumesCloudflareRounds) {
         try {
             const { claudeWhenCapped, claudeFor } = await import("../services/cap-fallback.service.js");
             const { disabledModels } = await import("../services/model-access.service.js");
@@ -5123,7 +5131,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             const pickedFirst = h.browser && !CLAUDE_CHAT_MODELS.has(h.model) && !CF_VISION_MODELS.has(h.model) ? "@cf/deepseek-ai/deepseek-v4.1-flash-1017" : h.model;
                             // Cloudflare's free Neurons of the day are used up: a helper on a Cloudflare model works on Claude
                             // Haiku instead (services/cap-fallback.service.js; asked per helper, the cap can be reached mid-answer)
-                            const helperStand = CLAUDE_CHAT_MODELS.has(pickedFirst) ? null
+                            const helperStand = CLAUDE_CHAT_MODELS.has(pickedFirst) || isBedrockModel(pickedFirst) ? null
                                 : await import("../services/cap-fallback.service.js").then((m) => m.claudeWhenCapped("helper", { claudeOff: familyOff.has(modelFlagKey("claude-sonnet-5-5")), disabled: offModels })).catch(() => null);
                             const firstModel = helperStand || pickedFirst;
                             // (Claude Haiku takes over only where a helper may run on Claude: helperMayUse; a failing Cloudflare
@@ -8555,7 +8563,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     AiUsageLog.create({
                         organization_id: orgId || null,
                         userId: userId,
-                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) ? 'google' : 'cloudflare',
+                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) ? 'google' : isBedrockModel(usedModel) ? 'bedrock' : 'cloudflare',
                         model: usedModel,
                         feature: 'chat_ai',
                         promptTokens: inputTokens || 0,

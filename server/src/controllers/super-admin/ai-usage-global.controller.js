@@ -101,6 +101,12 @@ const MODEL_PRICING_USD_PER_M = {
     "gemini-3.1-pro-preview": { prompt: 2,    completion: 12,   cacheRead: 0.2 },
     "gemini-3.5-flash-lite":  { prompt: 0.3,  completion: 2.5,  cacheRead: 0.03 },
     "gemini-3.1-flash-lite":  { prompt: 0.25, completion: 1.5,  cacheRead: 0.025 },
+    // Amazon Bedrock (AWS's price list for us-east-1, read 2026-12-05; Kimi K3 and Nova 2 Lite at the "global" price)
+    "kimi-k3":       { prompt: 3,    completion: 15,   cacheRead: 0.3,  cacheWrite: 3.75 },
+    "qwen3-vl-235b": { prompt: 0.53, completion: 2.66 },
+    "kimi-k2.5":     { prompt: 0.6,  completion: 3 },
+    "nova-2-lite":   { prompt: 0.3,  completion: 2.5,  cacheRead: 0.075 },
+    "ergo-1.0":      { prompt: 1,    completion: 3,    cacheRead: 0.03, cacheWrite: 1.25 },
     // Fallback: use the cheapest text model rates if model is unrecognised
     "default": { prompt: 0.027, completion: 0.201 }
 };

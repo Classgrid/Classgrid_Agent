@@ -36,6 +36,8 @@
 // A call to it is still handled if the model makes one anyway.
 import { cfSwapProvider } from "./cf-retired-models.js";
 import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
+import { isBedrockModel } from "./bedrock.service.js";
+import { isBedrockCapError } from "./bedrock-spend.service.js";
 import { stopAnswerText } from "../utils/stop-answer.js";
 
 /** The text without U+FFFD, the replacement character a provider sends for a character it could not decode */
@@ -222,6 +224,9 @@ export function noThinkingFor(model) {
     // (DeepSeek V4.1 Flash also gets reasoning_effort "none", which replaces the Effort's level the provider sends with
     // every round, provider.body: read live 2026-12-03, both together think not at all)
     if (/deepseek-v4\.1/i.test(m)) return { reasoning_effort: "none", chat_template_kwargs: { thinking: false } };
+    // A model on Amazon Bedrock (services/bedrock.service.js): "none" means no thinking for this round, and
+    // bedrockFetch sets the model's own switch from it
+    if (isBedrockModel(m)) return { reasoning_effort: "none" };
     if (/deepseek|kimi|moonshot/i.test(m)) return { chat_template_kwargs: { thinking: false } };
     // GLM 5.3 (measured 2026-11-14): reasoning_effort low alone still thinks for ~13 s before the first word, and
     // thinking:false alone makes it write its thinking as the answer; both together answer in half a second
@@ -252,7 +257,9 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
     try {
         // (a Cloudflare address: the daily Neuron cap is checked first and the round's usage is counted after,
         // cf-neuron-cap.service.js; any other address goes straight through)
-        const response = await cfAiFetch(provider.url, {
+        // (a provider whose address does not speak the OpenAI shape brings its own fetch, which takes this same request
+        // and answers with an OpenAI stream: Amazon Bedrock, services/bedrock.service.js)
+        const response = await (provider.fetch || cfAiFetch)(provider.url, {
             method: "POST",
             signal: controller.signal,
             // (provider.headers: e.g. Cloudflare's x-session-affinity, so a chat's requests reach the machine that keeps
@@ -728,6 +735,16 @@ async function streamChatLoop({
                         at = next;
                         continue;
                     }
+                    // The month's Amazon Bedrock limit is reached (services/bedrock-spend.service.js): no retry on a
+                    // Bedrock model; the next model that is not on Bedrock takes over at once, and with none the
+                    // answer stops
+                    if (isBedrockCapError(e)) {
+                        const next = roundProviders.findIndex((p, i) => i > at && p?.name !== "bedrock");
+                        if (signal?.aborted || next === -1) throw e;
+                        console.warn(`[AI-STREAM] ${roundProviders[at].model}: ${e.message}; moving to ${roundProviders[next].model}`);
+                        at = next;
+                        continue;
+                    }
                     // "Too many requests per minute" (many helpers on one model): wait it out longer instead of giving up
                     const busy = e?.rateLimited || /HTTP 429|rate limit/i.test(String(e?.message || ""));
                     const maxTries = busy ? 9 : 5;
@@ -1044,6 +1061,8 @@ async function streamChatLoop({
         const wrapped = err instanceof StreamChatError ? err : new StreamChatError(err?.message || String(err));
         // (the cap's refusal stays recognisable to the caller, isCfNeuronCapError: it is not an error to try again)
         if (isCfNeuronCapError(err)) wrapped.code = "cf_neuron_cap";
+        // (and the month's Amazon Bedrock limit, isBedrockCapError)
+        if (isBedrockCapError(err)) { wrapped.code = "bedrock_cap"; wrapped.spendCapped = true; }
         wrapped.toolsRun = toolsRun;
         // (the finished rounds, plus what the round in progress had really used when it stopped)
         const part = err?.partialUsage;
