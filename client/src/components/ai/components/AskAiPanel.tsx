@@ -6473,7 +6473,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                     // (e.g. during the sidebar animation). The latest messages are left alone so streaming isn't affected.
                     style={index < messages.length - 6 ? { contentVisibility: "auto", containIntrinsicSize: "auto 240px" } : undefined}
                   >
-                    <div className={cn("flex flex-col gap-1.5 min-w-0", isUser ? "items-end max-w-[75%]" : "w-full")}>
+                    <div className={cn("flex flex-col gap-1.5 min-w-0", isUser ? "group/usermsg relative items-end max-w-[75%]" : "w-full")}>
                       {isUser && grid.shared && (() => {
                         const who = gridSenderOf(message);
                         return who && who !== gridMyEmail ? <GridSenderTag person={gridPeople[who] || { name: who }} /> : null;
@@ -6584,53 +6584,6 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                     );
                                   })()}
 
-                                  {/* Hover Actions (Copy / Edit) */}
-                                  {typeof message.content === 'string' && message.content.replace(/\[Attached file:.*?\]/g, '').trim().length > 0 && (
-                                    <div className="absolute top-full right-0 mt-1 opacity-0 group-hover:opacity-100 transition-opacity flex flex-row items-center gap-1 z-50 before:absolute before:-top-4 before:left-0 before:right-0 before:h-4">
-                                      {studioLook && message.createdAt ? (
-                                        <span className="mr-1 whitespace-nowrap text-[12px] text-muted-foreground">{messageTime(message.createdAt)}</span>
-                                      ) : null}
-                                      {!(grid.shared && (gridSenderOf(message) !== gridMyEmail || gridBlockedBy)) && (
-                                      <TooltipProvider delayDuration={200}>
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.preventDefault(); e.stopPropagation();
-                                                setEditingMessageId(message.id);
-                                                setEditContent(typeof message.content === 'string' ? message.content.replace(/\[Attached file:.*?\]/g, '').trim() : '');
-                                              }}
-                                              className="flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-200 cursor-pointer text-muted-foreground/60 hover:bg-muted hover:text-foreground bg-background/60 backdrop-blur-sm"
-                                            >
-                                              <Pencil className="h-3.5 w-3.5" />
-                                            </button>
-                                          </TooltipTrigger>
-                                          <TooltipContent side="bottom" sideOffset={4} className="text-xs bg-black text-white dark:bg-white dark:text-black">
-                                            Edit Message
-                                          </TooltipContent>
-                                        </Tooltip>
-                                      </TooltipProvider>
-                                      )}
-
-                                      <TooltipProvider delayDuration={200}>
-                                        <Tooltip>
-                                          <TooltipTrigger asChild>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleCopyUserMessage(typeof message.content === 'string' ? message.content.replace(/\[Attached file:.*?\]/g, '').trim() : '', message.id); }}
-                                              className="flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-200 cursor-pointer text-muted-foreground/60 hover:bg-muted hover:text-foreground bg-background/60 backdrop-blur-sm"
-                                            >
-                                              {copiedMessageId === message.id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                                            </button>
-                                          </TooltipTrigger>
-                                          <TooltipContent side="bottom" sideOffset={4} className="text-xs bg-black text-white dark:bg-white dark:text-black">
-                                            Copy Message
-                                          </TooltipContent>
-                                        </Tooltip>
-                                      </TooltipProvider>
-                                    </div>
-                                  )}
                                 </>
                               )}
                               {message.contextUrl && (
@@ -7017,6 +6970,57 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               })}
                             </div>
                           )}
+                        </div>
+                      )}
+
+                      {/* Hover actions (time, Edit, Copy) of a user's message: under the whole message, its attached pictures
+                          and files too. Until 2026-12-05 the row hung under the text bubble alone, on top of a picture sent with
+                          the message, and stood above the chat box when the message was scrolled under it (owner, with two
+                          pictures: "this both overlaps"). z-[9]: above the next message, below the chat box (z-10). */}
+                      {isUser && editingMessageId !== message.id && typeof message.content === 'string' && message.content.replace(/\[Attached file:.*?\]/g, '').trim().length > 0 && (
+                        <div className="absolute top-full right-0 mt-1 opacity-0 group-hover/usermsg:opacity-100 transition-opacity flex flex-row items-center gap-1 z-[9] before:absolute before:-top-4 before:left-0 before:right-0 before:h-4">
+                          {studioLook && message.createdAt ? (
+                            <span className="mr-1 whitespace-nowrap text-[12px] text-muted-foreground">{messageTime(message.createdAt)}</span>
+                          ) : null}
+                          {!(grid.shared && (gridSenderOf(message) !== gridMyEmail || gridBlockedBy)) && (
+                          <TooltipProvider delayDuration={200}>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.preventDefault(); e.stopPropagation();
+                                    setEditingMessageId(message.id);
+                                    setEditContent(typeof message.content === 'string' ? message.content.replace(/\[Attached file:.*?\]/g, '').trim() : '');
+                                  }}
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-200 cursor-pointer text-muted-foreground/60 hover:bg-muted hover:text-foreground bg-background/60 backdrop-blur-sm"
+                                >
+                                  <Pencil className="h-3.5 w-3.5" />
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent side="bottom" sideOffset={4} className="text-xs bg-black text-white dark:bg-white dark:text-black">
+                                Edit Message
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
+                          )}
+
+                          <TooltipProvider delayDuration={200}>
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); handleCopyUserMessage(typeof message.content === 'string' ? message.content.replace(/\[Attached file:.*?\]/g, '').trim() : '', message.id); }}
+                                  className="flex h-7 w-7 items-center justify-center rounded-lg transition-all duration-200 cursor-pointer text-muted-foreground/60 hover:bg-muted hover:text-foreground bg-background/60 backdrop-blur-sm"
+                                >
+                                  {copiedMessageId === message.id ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                                </button>
+                              </TooltipTrigger>
+                              <TooltipContent side="bottom" sideOffset={4} className="text-xs bg-black text-white dark:bg-white dark:text-black">
+                                Copy Message
+                              </TooltipContent>
+                            </Tooltip>
+                          </TooltipProvider>
                         </div>
                       )}
                     </div>
