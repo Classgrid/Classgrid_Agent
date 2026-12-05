@@ -95,6 +95,21 @@ const planConfigSchema = new mongoose.Schema(
 // Every model that is not Claude is on Free (owner, 2026-11-15: "all of them on the Free plan, everywhere"); Claude
 // stays Pro and Max (Free has no weekly Claude credits). The Gemini models (2026-12-03) follow the same rule.
 // (These are the first fill only: the live plans are rows in the database, changed in the super admin dashboard.)
+//
+// NOTE, the live limits were REDUCED on 2026-12-05 and may be RAISED AGAIN LATER (owner: "take Claude limit to 50
+// lakh", "week to 70 lakh", "reduce Pro too, and keep a note of it, we increase in future"). Credits are cut at the
+// models' real prices with no margin (services/ai-token-pricing.js), so a person who used a whole week cost far more
+// than the plan's price: Max about $160 a month against Rs 2,399, Pro about $91 against Rs 599. Live rows, credits:
+//                 week (tokens_per_week)        Claude a week (claude_credits_per_week)
+//   Max     2,80,00,000  ->    70,00,000        2,50,00,000  ->  50,00,000
+//   Pro     1,60,00,000  ->    40,00,000          50,00,000  ->  10,00,000
+//   Free      30,00,000  (not changed)             5,00,000  (not changed)
+// Pro's two numbers were not given by the owner: they keep the share of Max that Pro had before (its week 4/7 of
+// Max's, its Claude credits a fifth). The 5-hour session (tokens_per_window) was reduced the same evening, with the
+// owner's yes, so that one session is a quarter of the week again, as it was before (left as it was, one session was
+// as large as the whole week): Max 70,00,000 -> 17,50,000, Pro 40,00,000 -> 10,00,000, Free 10,00,000 (not changed).
+// To raise them again: the super admin's plan page, or these three fields of the plan's row. The first-fill numbers
+// below are older than both and were not touched.
 // (2026-12-05, owner: the models that read no pictures are taken out, but Ergo, and so are the Qwen models: GLM 5.3,
 // GLM 5.3 Flash, GLM 4.7 Flash, GPT-OSS 120B and 20B, Qwen 3.8 27B and Qwen3 VL 235B are no longer in this fill.
 // Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 were taken out the same evening and are no longer in it. DeepSeek
