@@ -318,6 +318,15 @@ function standInForBedrock() {
         const next = upstream.shift();
         if (!next) throw new Error("no answer prepared");
         if (next.status) return new Response(JSON.stringify({ message: next.message }), { status: next.status });
+        // (an answer that is cut: these bytes arrive, then nothing more until the request is stopped)
+        if (next.cutAfter) {
+            return new Response(new ReadableStream({
+                start(controller) {
+                    controller.enqueue(new Uint8Array(next.cutAfter));
+                    init.signal?.addEventListener("abort", () => controller.error(init.signal.reason || new Error("stopped")), { once: true });
+                },
+            }), { status: 200 });
+        }
         return new Response(bodyOf(next), { status: 200 });
     };
 }
@@ -562,4 +571,30 @@ test("the chat loop: a Bedrock model is asked through its own fetch, with its ef
     assert.equal(bedrockStreamProvider("nova-2-lite", { effort: "medium" }).body, undefined);
     assert.deepEqual(bedrockStreamProvider("nova-2-lite", { effort: "xhigh" }).body, { reasoning_effort: "xhigh" });
     assert.equal(bedrockStreamProvider("nova-2-lite").model, "nova-2-lite", "the loop logs and prices Classgrid's own id");
+});
+
+test("a Bedrock round stopped in the middle is counted from what was sent and what had arrived", async (t) => {
+    t.after(() => { globalThis.fetch = realFetch; });
+    reset();
+    // (Bedrock reports a round's usage only at its end: a round cut before that left no count, so nothing was charged)
+    upstream = [{ cutAfter: Buffer.concat([
+        event("messageStart", { role: "assistant" }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "The first half of an answer that " } }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { text: "is stopped before it ends." } }),
+    ]) }];
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new Error("Request aborted")), 80);
+    const question = "Tell me a long story about a lighthouse keeper. ".repeat(40);
+    let caught = null;
+    try {
+        await streamChat({ provider: bedrockStreamProvider("kimi-k2.5"), messages: [{ role: "system", content: "You are helpful." }, { role: "user", content: question }], tools: [], maxTokens: 500, maxToolDepth: 0, timeoutMs: 5000, signal: stop.signal });
+    } catch (e) { caught = e; }
+    assert.ok(caught, "the stopped answer ends as an error the chat handles");
+    assert.ok(caught.usage.prompt_tokens > question.length / 8, `the input is counted (${caught.usage.prompt_tokens})`);
+    assert.ok(caught.usage.completion_tokens >= 5 && caught.usage.completion_tokens < 40, `what had arrived is counted (${caught.usage.completion_tokens})`);
+    assert.equal(caught.usage.total_tokens, caught.usage.prompt_tokens + caught.usage.completion_tokens);
+    await new Promise((r) => setTimeout(r, 30));
+    // (and it is in the month's count, at Kimi K2.5's prices: 0.60 in, 3.00 out a million)
+    const expected = (caught.usage.prompt_tokens * 0.6 + caught.usage.completion_tokens * 3) / 1e6;
+    assert.ok(Math.abs(Number(store.get(`bedrock:usd:${month}`)) - expected) < 1e-9, "counted in the month's Bedrock spending too");
 });

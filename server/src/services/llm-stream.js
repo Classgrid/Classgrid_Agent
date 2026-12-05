@@ -259,6 +259,21 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
         // cf-neuron-cap.service.js; any other address goes straight through)
         // (a provider whose address does not speak the OpenAI shape brings its own fetch, which takes this same request
         // and answers with an OpenAI stream: Amazon Bedrock, services/bedrock.service.js)
+        // (the request as it is sent: kept, so a round cut in the middle can be counted from it, see below)
+        const requestBody = {
+            model: provider.model,
+            messages,
+            temperature,
+            max_tokens: maxTokens,
+            tools: tools.length > 0 ? tools : undefined,
+            stream: true,
+            stream_options: { include_usage: true },
+            // A quick round: the model's thinking is switched off (each model has its own switch, noThinkingFor)
+            // (provider.body: what this provider adds to every round, e.g. Gemini's thinking settings for the Effort
+            // picked, services/gemini.service.js; a quick round's own setting below comes after it and wins)
+            ...(provider.body || {}),
+            ...(quick ? noThinkingFor(provider.model) : {})
+        };
         const response = await (provider.fetch || cfAiFetch)(provider.url, {
             method: "POST",
             signal: controller.signal,
@@ -267,20 +282,7 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
             // (a provider with no apiKey sends its key in provider.headers: Gemini on Google Cloud takes x-goog-api-key
             // and refuses its key as a Bearer token, services/gemini.service.js)
             headers: { ...(provider.apiKey ? { Authorization: `Bearer ${provider.apiKey}` } : {}), "Content-Type": "application/json", ...(provider.headers || {}) },
-            body: JSON.stringify({
-                model: provider.model,
-                messages,
-                temperature,
-                max_tokens: maxTokens,
-                tools: tools.length > 0 ? tools : undefined,
-                stream: true,
-                stream_options: { include_usage: true },
-                // A quick round: the model's thinking is switched off (each model has its own switch, noThinkingFor)
-                // (provider.body: what this provider adds to every round, e.g. Gemini's thinking settings for the Effort
-                // picked, services/gemini.service.js; a quick round's own setting below comes after it and wins)
-                ...(provider.body || {}),
-                ...(quick ? noThinkingFor(provider.model) : {})
-            })
+            body: JSON.stringify(requestBody)
         });
 
         if (!response.ok || !response.body) {
@@ -328,6 +330,21 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
                 if (e && typeof e === "object" && (usage || writtenTokens > 0)) {
                     const written = Math.max(usage?.completion_tokens || 0, writtenTokens);
                     e.partialUsage = { ...(usage || {}), prompt_tokens: usage?.prompt_tokens || 0, completion_tokens: written, total_tokens: (usage?.prompt_tokens || 0) + written };
+                } else if (e && typeof e === "object" && (provider.name === "gemini" || provider.name === "bedrock")) {
+                    // Gemini on Google Cloud and Amazon Bedrock report a round's usage only when it ends. A round cut
+                    // before that (Stop, a dropped connection) left no count at all, so nothing was charged for it
+                    // while Google and AWS still bill what they had read and written (owner, 2026-12-05: "fix it").
+                    // The round had started answering, so its whole input was read: it is counted from the request
+                    // itself, and what was written from the text, thinking and tool calls received so far. It is this
+                    // server's own count (the provider gave none), marked `estimated`.
+                    const meter = await import("./cf-neuron-cap.service.js").catch(() => ({}));
+                    const tokensOf = typeof meter.textTokens === "function" ? meter.textTokens : (t) => String(t).length / 4;
+                    const prompt = Math.ceil(typeof meter.promptTokensOf === "function" ? meter.promptTokensOf(requestBody) : JSON.stringify(requestBody).length / 4);
+                    const received = text + reasoning + toolCalls.filter(Boolean).map((c) => `${c.function?.name || ""}${c.function?.arguments || ""}`).join("");
+                    const written = Math.ceil(tokensOf(received));
+                    e.partialUsage = { prompt_tokens: prompt, completion_tokens: written, total_tokens: prompt + written, estimated: true };
+                    // (and in the month's Amazon Bedrock count, which the stream's own usage would have fed)
+                    if (provider.name === "bedrock") import("./bedrock-spend.service.js").then((m) => m.countBedrockUsage(provider.model, e.partialUsage)).catch(() => {});
                 }
                 throw e;
             }

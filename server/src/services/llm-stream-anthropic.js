@@ -44,6 +44,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { createHash } from "node:crypto";
 import { stopAnswerText } from "../utils/stop-answer.js";
+import { pricesFor } from "./ai-token-pricing.js";
 import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer, makeRepeatGuard, REFUSED_RESULT, MAX_REFUSED_ROUNDS } from "./llm-stream.js";
 
 export const CLAUDE_CHAT_MODELS = new Set([
@@ -606,7 +607,10 @@ function toClaudeTools(tools) {
     return out;
 }
 
-function addUsage(total, u) {
+// longAbove: the model's mark for a long prompt (ai-token-pricing.js, a model priced dearer per request above it:
+// Claude Haiku 5.5 above 100,000 tokens). A request whose own prompt is above it is also added up apart, in
+// total.long, so the charge prices just that part at the dearer rates. 0: the model has no such mark.
+function addUsage(total, u, longAbove = 0) {
     if (!u) return;
     total.input_tokens += u.input_tokens || 0;
     total.output_tokens += u.output_tokens || 0;
@@ -615,6 +619,20 @@ function addUsage(total, u) {
     total.prompt_tokens = total.input_tokens + total.cache_read_input_tokens + total.cache_creation_input_tokens;
     total.completion_tokens = total.output_tokens;
     total.total_tokens = total.prompt_tokens + total.completion_tokens;
+    // (what an earlier part of the answer already kept apart, e.g. the rounds before a server restart)
+    if (u.long) {
+        const l = (total.long ||= { prompt_tokens: 0, completion_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+        for (const k of Object.keys(l)) l[k] += Number(u.long[k]) || 0;
+        return;
+    }
+    const prompt = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    if (longAbove > 0 && prompt > longAbove) {
+        const l = (total.long ||= { prompt_tokens: 0, completion_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+        l.prompt_tokens += prompt;
+        l.completion_tokens += u.output_tokens || 0;
+        l.cache_read_input_tokens += u.cache_read_input_tokens || 0;
+        l.cache_creation_input_tokens += u.cache_creation_input_tokens || 0;
+    }
 }
 
 /**
@@ -796,9 +814,11 @@ export async function streamClaudeChat({
         : Math.max(1024, Math.min(params.max_tokens, outputBudget - (usage.output_tokens || 0)));
 
     // One round's Anthropic usage in the same shape as the running total (prompt_tokens includes cached input)
+    // (the long-prompt mark of the model that answers, for a model priced per request above it)
+    const longMark = () => { const p = pricesFor(servedModel || model); return p.longByRound ? p.longAbove || 0 : 0; };
     const roundShape = (u) => {
         const r = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
-        addUsage(r, u);
+        addUsage(r, u, longMark());
         return r;
     };
     let lastRoundText = "";
@@ -902,7 +922,7 @@ export async function streamClaudeChat({
             splitter.flush();
             if (budgetCut) {
                 const cutRound = roundShape({ input_tokens: roundUsage.input_tokens, cache_read_input_tokens: roundUsage.cache_read_input_tokens, cache_creation_input_tokens: roundUsage.cache_creation_input_tokens });
-                addUsage(usage, cutRound);
+                addUsage(usage, cutRound, longMark());
                 roundUsage = null;
                 onRoundUsage?.(cutRound, { cut: true });
                 return budgetStop("this round's input alone used up the tokens left");
@@ -910,7 +930,7 @@ export async function streamClaudeChat({
 
             const message = await stream.finalMessage();
             roundUsage = null;
-            addUsage(usage, message.usage);
+            addUsage(usage, message.usage, longMark());
             onRoundUsage?.(roundShape(message.usage), { cut: false });
             lastRoundText = roundText;
             if (message.model) servedModel = message.model;
@@ -980,7 +1000,7 @@ export async function streamClaudeChat({
                         { ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } },
                         { signal, timeout: timeoutMs },
                     ).finalMessage();
-                    addUsage(usage, last.usage);
+                    addUsage(usage, last.usage, longMark());
                     onRoundUsage?.(roundShape(last.usage), { cut: false });
                     const lastText = (last.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
                     if (lastText) onToken?.(lastText);
@@ -1127,7 +1147,7 @@ export async function streamClaudeChat({
                     { ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } },
                     { signal, timeout: timeoutMs },
                 ).finalMessage();
-                addUsage(usage, last.usage);
+                addUsage(usage, last.usage, longMark());
                 onRoundUsage?.(roundShape(last.usage), { cut: false });
                 const lastText = (last.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
                 if (lastText) onToken?.(lastText);
@@ -1136,7 +1156,7 @@ export async function streamClaudeChat({
         }
     } catch (err) {
         // A round that failed or was aborted mid-stream is still billed for what it processed.
-        if (roundUsage) addUsage(usage, roundUsage);
+        if (roundUsage) addUsage(usage, roundUsage, longMark());
         let wrapped;
         if (err instanceof StreamChatError) {
             wrapped = err;

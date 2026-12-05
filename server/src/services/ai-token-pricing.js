@@ -52,7 +52,14 @@ const PRICES = {
     "@cf/nvidia/nemotron-3-120b-a12b": { input: 0.5, output: 1.5 },
     "@cf/meta/llama-4-scout-17b-16e-instruct": { input: 0.27, output: 0.85 },
     "@cf/mistralai/mistral-small-3.1-24b-instruct": { input: 0.351, output: 0.555 },
-    "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+    // Claude prices: Anthropic's own price page (platform.claude.com/docs/en/about-claude/pricing), read 2026-12-05:
+    // input, output, cache read, and the 5-minute cache write. Every row matched it that day but one thing was
+    // missing: Haiku 5.5 is priced five times dearer for a request whose prompt is over 100,000 tokens (0.50 / 2.50,
+    // cache read 0.05, cache write 0.625), and such a request was charged at the lower rates. longByRound: the dearer
+    // rates are decided for each request by itself, as Anthropic does, never from an answer's total (an answer of five
+    // requests of 30,000 tokens has no long one): the Claude loop adds up its long requests apart (usage.long,
+    // llm-stream-anthropic.js addUsage) and only that part is priced so.
+    "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, longAbove: 100000, longByRound: true, long: { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 } },
     "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
     "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
     "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
@@ -110,18 +117,31 @@ export function pricesFor(model) {
 export function chargeableTokens(usage, model) {
     if (!usage) return 0;
     const listed = pricesFor(model);
-    // (a model with dearer rates for a long input, like Gemini 3.1 Pro above 200K tokens)
-    const p = listed.longAbove && (usage.prompt_tokens || 0) > listed.longAbove ? { ...listed, ...listed.long } : listed;
-    const cacheRead = usage.cache_read_input_tokens || 0;
-    const cacheWrite = usage.cache_creation_input_tokens || 0;
-    const uncachedInput = Math.max(0, (usage.prompt_tokens || 0) - cacheRead - cacheWrite);
-    const output = usage.completion_tokens || 0;
-    const inputWeight = p.input / BASELINE.input;
-    const outputWeight = p.output / BASELINE.output;
-    const cacheReadWeight = (p.cacheRead ?? p.input) / BASELINE.input;
-    const cacheWriteWeight = (p.cacheWrite ?? p.input) / BASELINE.input;
-    const total = uncachedInput * inputWeight + output * outputWeight + cacheRead * cacheReadWeight + cacheWrite * cacheWriteWeight;
-    const raw = (usage.prompt_tokens || 0) + output;
+    // (what `u` weighs at the prices `p`, not rounded)
+    const weigh = (u, p) => {
+        const cacheRead = u.cache_read_input_tokens || 0;
+        const cacheWrite = u.cache_creation_input_tokens || 0;
+        const uncachedInput = Math.max(0, (u.prompt_tokens || 0) - cacheRead - cacheWrite);
+        return uncachedInput * (p.input / BASELINE.input) + (u.completion_tokens || 0) * (p.output / BASELINE.output)
+            + cacheRead * ((p.cacheRead ?? p.input) / BASELINE.input) + cacheWrite * ((p.cacheWrite ?? p.input) / BASELINE.input);
+    };
+    let total;
+    if (listed.longByRound) {
+        // The dearer rates only for the requests that were long themselves (usage.long: the part of this usage that
+        // belongs to them); with nothing said about that, everything is at the usual rates.
+        const long = usage.long && listed.long ? usage.long : null;
+        const rest = long ? {
+            prompt_tokens: Math.max(0, (usage.prompt_tokens || 0) - (long.prompt_tokens || 0)),
+            completion_tokens: Math.max(0, (usage.completion_tokens || 0) - (long.completion_tokens || 0)),
+            cache_read_input_tokens: Math.max(0, (usage.cache_read_input_tokens || 0) - (long.cache_read_input_tokens || 0)),
+            cache_creation_input_tokens: Math.max(0, (usage.cache_creation_input_tokens || 0) - (long.cache_creation_input_tokens || 0)),
+        } : usage;
+        total = weigh(rest, listed) + (long ? weigh(long, { ...listed, ...listed.long }) : 0);
+    } else {
+        // (a model with dearer rates for a long input, like Gemini 3.1 Pro above 200K tokens)
+        total = weigh(usage, listed.longAbove && (usage.prompt_tokens || 0) > listed.longAbove ? { ...listed, ...listed.long } : listed);
+    }
+    const raw = (usage.prompt_tokens || 0) + (usage.completion_tokens || 0);
     return raw > 0 ? Math.max(1, Math.round(total)) : 0;
 }
 
