@@ -81,7 +81,7 @@ import {
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript } from "../services/ai-chat-history.service.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
-import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, chatOwnProjectId, forgetChatScreenProject, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
+import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, chatOwnProjectId, forgetChatScreenProject, putChatOnCloudCopy, parkedWorkNote, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
 // Cloudflare Workers AI daily Neuron cap and meter (Global AI Config): every Cloudflare request goes through cfAiFetch
 import { cfAiFetch, providersWithoutCappedCloudflare, isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
 import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens, CAP_REFUSED_WHY } from "../services/cap-fallback.service.js";
@@ -1482,6 +1482,10 @@ async function detectVisionModels() {
 setTimeout(() => detectVisionModels(), 20 * 1000);
 setInterval(() => detectVisionModels(), 12 * 60 * 60 * 1000);
 const NO_ANALYZE_IMAGE = new Set(["analyze_image"]);
+// Steps that cannot change a file in the project (reading, searching, looking, thinking). An answer whose steps are all
+// of these leaves the folder as it was; any other step (a file tool, a command, code, helpers, a tool not listed here)
+// counts as work that may have changed it.
+const READ_ONLY_STEP_TOOLS = new Set(["read_local_file", "list_project_files", "view_project_file", "search_project", "find_project_files", "search_project_by_meaning", "check_background_command", "check_helpers", "internal_thought_process", "update_plan_step", "load_tools", "read_memory", "search_memory", "analyze_image", "view_image", "recall_chat", "search_recall_chat", "web_search", "browser_read", "browser_screenshot", "scratchpad_read"]);
 // Studio's browser instructions for the main AI. A model that sees images uses the browser itself; a model that can't
 // sends the Browser worker on DeepSeek V4.1 Flash (it sees the page) and guides it.
 const STUDIO_BROWSER_SEES = `--- LIVE BROWSER ---
@@ -1609,7 +1613,7 @@ function whereYouWorkRule(args) {
     // On the website the AI must know it too (it didn't: the line above is the desktop app's only, 2026-11-07). The website
     // only ever works in the cloud copy, so its line says that and how cloud pushes reach GitHub.
     if (rule && !args.desktop && p?.mastero && p.repo && p.location !== "local") return rule + ` This is a MASTERO project: the same project on the user's computer and in the Classgrid cloud, and its GitHub repo ${p.repo} is the master copy. ${args.phone ? "On the phone" : "On the website"} this chat works in the CLOUD copy (the computer copy is reached only from the Classgrid desktop app, which gets your changes with a pull). Cloud pushes go straight to the repo's main branch (no classgrid/ branch or pull request for a Mastero project). ${args.masteroAutoPush ? "After every answer that changes files, Classgrid pushes those changes to GitHub by itself: don't ask before pushing and don't push them again yourself." : "Before pushing, ask the user yes or no (the user turned off automatic pushes in Settings → Mastero); push only after a yes, then say in one short line what you pushed and to which branch."} If the user isn't happy with a change that is already on GitHub, undo it with git revert (a new commit that takes it back) and push that; never rewrite GitHub's history (no reset --hard, no force push). Code runs in the Classgrid cloud only for Node.js (Node 20 / TypeScript) and Python (3.13) projects; for other kinds (Go, Flutter, Java, C++ and the rest) you can read, write and push the code, and it runs on the user's computer from the desktop app. The project needs the Classgrid GitHub app installed on its repo (${args.phone ? "on chat.classgrid.in: " : ""}Projects page → Install app). The cloud keeps the code only while it's in use: it leaves the server 5 minutes after the code editor closes (30 minutes without use on the chat page), with unpushed work saved to a classgrid-backup-… branch first. Pushes go only to GitHub, never to Vercel (going live on the user's Vercel is a separate step they ask for). Docs to share when useful: https://classgrid.in/docs/mastero (start here), https://classgrid.in/docs/projects-cloud-and-computer, https://classgrid.in/docs/connect-github, https://classgrid.in/docs/pull-requests-and-backups, https://classgrid.in/docs/review-and-undo, https://classgrid.in/docs/deploy-with-vercel. Keeping the two copies the same is done with git only: before each of your answers Classgrid already ran a git pull of GitHub's main branch into this copy (one line below says when it brought new changes), so this copy has the work done in the other place. Never download, clone or copy the repo again, and never make a new folder for it: if you need the very latest in the middle of an answer, run git pull in this copy. Your changes go to the same main branch, so the other place gets them with its own git pull.`;
-    if (both && p.mastero) return rule + ` This is a MASTERO project: the same project on the user's computer and in the Classgrid cloud (this chat works in the ${p.bothPlaces ? "computer" : "cloud"} copy), and its GitHub repo ${p.repo} is the master copy. ${args.masteroAutoPush ? "After every answer that changes files, Classgrid pushes those changes to GitHub by itself: don't ask before pushing and don't push them again yourself." : "Before pushing, ask the user yes or no (the user turned off automatic pushes in Settings → Mastero); push only after a yes, then say in one short line what you pushed and to which branch."} If the user isn't happy with a change that is already on GitHub, undo it with git revert (a new commit that takes it back) and push that; never rewrite GitHub's history (no reset --hard, no force push). Code runs in the Classgrid cloud only for Node.js (Node 20 / TypeScript) and Python (3.13) projects; for other kinds (Go, Flutter, Java, C++ and the rest) you can read, write and push the code, and it runs on the user's computer. In the cloud the project needs the Classgrid GitHub app installed on its repo (Projects page → Install app), and cloud pushes go straight to the repo's main branch (no classgrid/ branch or pull request for a Mastero project), and the computer copy gets them with a git pull. The cloud keeps the code only while it's in use: it leaves the server 5 minutes after the code editor closes (30 minutes without use on the chat page), with unpushed work saved to a classgrid-backup-… branch first. Pushes go only to GitHub, never to Vercel (going live on the user's Vercel is a separate step they ask for). Docs to share when useful: https://classgrid.in/docs/mastero (start here), https://classgrid.in/docs/projects-cloud-and-computer, https://classgrid.in/docs/connect-github, https://classgrid.in/docs/pull-requests-and-backups, https://classgrid.in/docs/review-and-undo, https://classgrid.in/docs/deploy-with-vercel. Keeping the two copies the same is done with git only: before each of your answers Classgrid already ran a git pull of GitHub's main branch into this copy (one line below says when it brought new changes), so this copy has the work done in the other place. Never download, clone or copy the repo again, and never make a new folder for it: if you need the very latest in the middle of an answer, run git pull in this copy. Your changes go to the same main branch, so the other place gets them with its own git pull.`;
+    if (both && p.mastero) return rule + ` This is a MASTERO project: the same project on the user's computer and in the Classgrid cloud (this chat works in the ${p.bothPlaces ? "computer" : "cloud"} copy), and its GitHub repo ${p.repo} is the master copy. ${args.masteroAutoPush ? "After every answer that changes files, Classgrid pushes those changes to GitHub by itself: don't ask before pushing and don't push them again yourself." : "Before pushing, ask the user yes or no (the user turned off automatic pushes in Settings → Mastero); push only after a yes, then say in one short line what you pushed and to which branch."} If the user isn't happy with a change that is already on GitHub, undo it with git revert (a new commit that takes it back) and push that; never rewrite GitHub's history (no reset --hard, no force push). ${p.bothPlaces ? "In this chat everything happens in the folder on the user's computer, running the code included, whatever kind of project it is: never work in the cloud copy from here." : "Code runs in the Classgrid cloud only for Node.js (Node 20 / TypeScript) and Python (3.13) projects; for other kinds (Go, Flutter, Java, C++ and the rest) you can read, write and push the code, and it runs on the user's computer."} In the cloud the project needs the Classgrid GitHub app installed on its repo (Projects page → Install app), and cloud pushes go straight to the repo's main branch (no classgrid/ branch or pull request for a Mastero project), and the computer copy gets them with a git pull. The cloud keeps the code only while it's in use: it leaves the server 5 minutes after the code editor closes (30 minutes without use on the chat page), with unpushed work saved to a classgrid-backup-… branch first. Pushes go only to GitHub, never to Vercel (going live on the user's Vercel is a separate step they ask for). Docs to share when useful: https://classgrid.in/docs/mastero (start here), https://classgrid.in/docs/projects-cloud-and-computer, https://classgrid.in/docs/connect-github, https://classgrid.in/docs/pull-requests-and-backups, https://classgrid.in/docs/review-and-undo, https://classgrid.in/docs/deploy-with-vercel. Keeping the two copies the same is done with git only: before each of your answers Classgrid already ran a git pull of GitHub's main branch into this copy (one line below says when it brought new changes), so this copy has the work done in the other place. Never download, clone or copy the repo again, and never make a new folder for it: if you need the very latest in the middle of an answer, run git pull in this copy. Your changes go to the same main branch, so the other place gets them with its own git pull.`;
     return both ? rule + ` This project lives in BOTH places, the cloud and a copy on the user's computer (this chat works in the ${p.bothPlaces ? "computer" : "cloud"} copy), linked by its GitHub repo ${p.repo}. Nothing is saved to GitHub by itself: commit and push only when the user asks, and then say in one short line what you pushed and to which branch. Pushes go only to GitHub, never to Vercel.` : rule;
 }
 function whereYouWorkPlace({ desktop, project, task, phone }) {
@@ -1966,6 +1970,12 @@ export const streamAskAi = async (req, res) => {
     // Sent from the website (chat.classgrid.in): folder projects (a folder on the user's computer) work only in the
     // desktop app, so they are never linked, described or reached from here (utils/client-app.js)
     const fromWebsite = isWebsite(req);
+    // A task that runs away from the person's app (work from WhatsApp or a call). A task that began in a chat
+    // (sleep_until there: origin "chat") is not one: it wakes in that chat, and works where the chat works. Until
+    // 2026-12-05 every task switched the desktop app's rules off, so a sleeping task woken in a desktop chat was told
+    // it was on the user's computer while its file tools and commands ran in the cloud (in a Mastero project: in the
+    // cloud copy, which was then pushed). agent-task.service.js sends the chat's app, mode and computer with the wake-up.
+    const awayTask = !!body.taskOrigin && body.taskOrigin !== "chat";
     // Desktop app: pictures sent inside this request (data: URLs) are taken out of body.fileUrls / body.attachments
     // here and replaced by a short placeholder, so they are never stored (messages, history, logs) and no tool gets
     // the base64. They go only to the AI for this answer. Website requests can't send them (removed).
@@ -2497,6 +2507,12 @@ export const streamAskAi = async (req, res) => {
     let runKey = null;
     let runId = null;
     let chatOfRun = null; // this answer's chat, for the end of the answer (the finally block)
+    // The save at the end of an answer (the "after" picture and a Mastero project's push), for an answer that stops or
+    // fails before its normal end. Until 2026-12-05 only an answer that ended normally was saved: after Stop, a
+    // dropped connection or an error, what the AI had already changed was neither committed nor pushed, and the other
+    // place never got it (owner: "you must push without the user telling you, so it does not get removed").
+    let endCheckpoint = null;
+    let replacedByNewer = false; // (a newer message in the chat took this answer's place: that answer saves both)
     let touchedChat = null; // this answer's chat: marked as just updated again when the answer ends
     let releaseGridLock = null; // Share Grid: unlocks "Agent is responding to …" when this request is fully done (see finally)
     try {
@@ -2750,6 +2766,11 @@ export const streamAskAi = async (req, res) => {
             const openHint = body.clientApp === "desktop" && !fromWebsite && !hideFromUser && !gridSender && /^[0-9a-f]{24}$/i.test(String(body.projectId || "")) && req.user?._id
                 ? { projectId: String(body.projectId), userId: String(req.user._id), deviceId: body.deviceId ? String(body.deviceId) : null }
                 : null;
+            // A message from the website or the phone app works in the cloud copy (a Mastero project's online copy):
+            // the chat's link to a computer's copy is dropped before anything looks the project up. It was dropped only
+            // when the message named a project; a message that named none left it, and then the file tools refused the
+            // chat as "a folder on the user's own computer" while the terminal worked on the cloud copy.
+            if (fromWebsite && sessionId) await putChatOnCloudCopy(sessionId);
             contextP = Promise.all([
                 // (the desktop app sends its editor notes with the message, so nothing is asked of the computer here)
                 editorContextFor(sessionId, { website: fromWebsite, editorContext: typeof body.editorContext === "string" ? body.editorContext : null, hint: openHint }).catch(() => ""),
@@ -3098,19 +3119,30 @@ You are currently talking to Nikhil Shinde (nikhil.shinde@classgrid.in), the CRE
         }
         // The three steps that may ask the user's computer (what's open in the editor, the project's folder, and the
         // snapshot that lets this answer be undone) run at the same time: one after another they took seconds
-        const checkpointP = sessionId && !isIncognito ? startCheckpoint(sessionId, { website: fromWebsite }).catch(() => null) : Promise.resolve(null);
+        let checkpointP = sessionId && !isIncognito ? startCheckpoint(sessionId, { website: fromWebsite }).catch(() => null) : Promise.resolve(null);
         // (started while the history loaded, see contextP above; a chat made just now has none yet)
         const [projectContext, whereProject] = contextP ? await contextP : await Promise.all([
             sessionId && !isIncognito ? editorContextFor(sessionId, { website: fromWebsite, editorContext: typeof body.editorContext === "string" ? body.editorContext : null }).catch(() => "") : "",
             sessionId && !isIncognito && body.taskOrigin !== "whatsapp" ? projectForChat(sessionId).then((p) => (fromWebsite && p?.bothPlaces ? { ...p, location: "cloud", localPath: null, bothPlaces: false } : p)).then((p) => inChatWorktree(p, sessionId)).catch(() => null) : null,
         ]);
         console.log(`[AI-TIMING] project context at +${Date.now() - requestStartedAt}ms`);
-        const masteroPush = whereProject?.mastero ? await masteroAutoPush(whereProject.owner).catch(() => true) : false;
-        let whereYouWork = whereYouWorkRule({ desktop: body.clientApp === "desktop", phone: body.phone === true, project: whereProject, task: !!body.taskOrigin, masteroAutoPush: masteroPush });
+        const masteroPush = whereProject?.mastero ? await masteroAutoPush(whereProject.owner).catch(() => false) : false;
+        let whereYouWork = whereYouWorkRule({ desktop: body.clientApp === "desktop", phone: body.phone === true, project: whereProject, task: awayTask, masteroAutoPush: masteroPush });
         // A Mastero project: this copy gets the newest code from GitHub first (what was done in the other place), and the AI
         // hears it in one line
+        // (a Mastero project's cloud copy: the snapshot above and the pull below work in the same folder, so they run
+        // one after the other; at the same time the snapshot could catch a half-pulled folder)
+        const masteroCloudCopy = !!whereProject?.mastero && whereProject.location !== "local";
+        if (masteroCloudCopy) await checkpointP;
         const masteroNews = whereProject?.mastero ? await pullMastero(whereProject).catch(() => "") : "";
         if (masteroNews) tailPrompt += `\n\n${masteroNews}`; // (news of this moment: with the message)
+        // (work an earlier cloud session never pushed, parked on a backup branch at cleanup: said once, to the AI too)
+        const parked = whereProject && whereProject.location !== "local" && (whereProject.mastero || whereProject.localCopies?.length) ? await parkedWorkNote(whereProject).catch(() => "") : "";
+        if (parked) tailPrompt += `\n\n${parked}`;
+        // The pull brought the other place's work: the before-picture is taken again, of the code as it is now. The one
+        // from before the pull counted that work as this answer's changes: Review listed it, and Undo or Reject wrote
+        // the old content back, which the next push then sent to GitHub.
+        if (masteroCloudCopy && /^Got \d+ new change/.test(masteroNews) && sessionId && !isIncognito) checkpointP = startCheckpoint(sessionId, { website: fromWebsite }).catch(() => null);
         // The desktop app's memory notes: one folder for everything, plus one per project (named after the chat's project)
         const memoryProject = body.clientApp === "desktop" && whereProject ? `${whereProject.name || "project"}-${String(whereProject._id).slice(-6)}` : "";
         const isProjectChat = !!whereProject; // Project Mode chat: the website hosting rules of a chat with no project are not sent
@@ -3182,7 +3214,7 @@ The user is in ${appMode === "agent" ? "a normal chat, without the side pane" : 
             }
         }
         // Every message, in the desktop app and on the website: a missing or failed tool goes straight to the terminal
-        if (!body.taskOrigin) volatilePrompt += `\n\n${TERMINAL_RULE}`;
+        if (!awayTask) volatilePrompt += `\n\n${TERMINAL_RULE}`;
         // (the command and the speed the user picked change from one message to the next: they go with the message)
         if (slashCommand && (slashCommand !== "compact" || compacted)) tailPrompt += `\n\n--- COMMAND ---\nThe user started this message with /${body.command}. ${SLASH_COMMAND_LINES[slashCommand]}`;
         if (deepNotInPlan) tailPrompt += thinkingNotInPlanNote(planRow?.name || "");
@@ -3196,6 +3228,11 @@ The user is in ${appMode === "agent" ? "a normal chat, without the side pane" : 
         // "after" picture and the Mastero push) works with this one, never with the app's id below (2026-11-12:
         // the app's id there made finishCheckpoint find no snapshot and skip the push after each computer answer)
         const cloudCheckpointId = checkpointId;
+        // (onlyRead: this answer ran no tool that can change a file, so the computer copy is not committed and pushed.
+        // The desktop app's push takes everything in the folder: an answer to a plain question used to commit and
+        // push the user's own half-done edits. Read when the answer ends: accSteps holds its steps by then.)
+        const answerOnlyRead = () => !accSteps.some((s) => s?.type === "tool" && !READ_ONLY_STEP_TOOLS.has(s.tool));
+        endCheckpoint = () => finishCheckpoint(sessionId, cloudCheckpointId, { website: fromWebsite, onlyRead: answerOnlyRead() }).catch(() => {});
         // A folder on the user's computer has no copy here to snapshot: the app keeps the answer's before-copies itself
         // (desktop/runner.js keepBefore) under the id it sent with the message, and every step on the computer carries
         // that id. The chat's Review tab then lists this answer like a cloud project's (owner, 2026-11-12).
@@ -3497,7 +3534,7 @@ CRITICAL: If you call ANY integration tool (e.g. Google Classroom, Gmail, Google
                     if (lines.length) computerText += `From ${String(a.email || "another account").slice(0, 200)}:\n${lines.join("\n")}\n`;
                 }
                 // Desktop app: the AI's own memory notes on this computer (MEMORY.md), and how to keep them, like Claude Code
-                if (body.clientApp === "desktop" && !body.taskOrigin) {
+                if (body.clientApp === "desktop" && !awayTask) {
                     const notesKey = `memindex:${req.user?._id || req.user?.id}`;
                     if (typeof body.memoryIndex === "string") redis.set(notesKey, body.memoryIndex.slice(0, 25000), "EX", 30 * 24 * 3600).catch(() => {});
                     let notes = (typeof body.memoryIndex === "string" ? body.memoryIndex : body.wakeUp ? (await redis.get(notesKey).catch(() => "")) || "" : "").slice(0, 25000).trim();
@@ -3831,7 +3868,7 @@ CRITICAL: If you call ANY integration tool (e.g. Google Classroom, Gmail, Google
                     if (githubConnected) {
                         const githubName = latestUser.github_name ? ` (Name: ${latestUser.github_name})` : '';
                         const githubEmail = latestUser.github_email ? `(Connected as: ${latestUser.github_email}${githubName}) ` : '';
-                        activeDescriptions.push(`- **GitHub**: ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ CONNECTED. ${githubEmail}${promptBlock("connector:github", `Use 'github_workspace_connector' tool to list_repos, read_file, create_issue, list_issues, create_repo, create_or_update_file, ${body.clientApp === "desktop" && !body.taskOrigin ? "" : "push_sandbox_files (push all sandbox files in one commit), "}create_pull_request, list_pull_requests, add_issue_comment, search_code, list_commits, get_commit, list_branches. You have complete read/write access to explore repositories, manage issues/PRs, and push commits directly.`)}`);
+                        activeDescriptions.push(`- **GitHub**: ÃƒÂ¢Ã…â€œÃ¢â‚¬Â¦ CONNECTED. ${githubEmail}${promptBlock("connector:github", `Use 'github_workspace_connector' tool to list_repos, read_file, create_issue, list_issues, create_repo, create_or_update_file, ${body.clientApp === "desktop" && !awayTask ? "" : "push_sandbox_files (push all sandbox files in one commit), "}create_pull_request, list_pull_requests, add_issue_comment, search_code, list_commits, get_commit, list_branches. You have complete read/write access to explore repositories, manage issues/PRs, and push commits directly.`)}`);
                         allowedConnectorNames.add('github_workspace_connector');
                     } else {
                         disconnectedLinks.push(`[GitHub](/api/auth/github/connect)`);
@@ -4762,7 +4799,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                             // A job on the user's own computer (a computer_terminal command that went on in the background:
                             // its id is the desktop app's, utils/computer-job-id.js) is checked and stopped there. The cloud
                             // project's job tools do not know it and answered "Error: unknown job_id" (owner, 2026-12-05).
-                            if (isComputerJobCall(toolName, args) && body.clientApp === "desktop" && !body.taskOrigin && !fromWebsite) return runOnComputer(req.user?._id || req.user?.id, toolName, args, sessionId);
+                            if (isComputerJobCall(toolName, args) && body.clientApp === "desktop" && !awayTask && !fromWebsite) return runOnComputer(req.user?._id || req.user?.id, toolName, args, sessionId);
                             const text = (await handleToolCall(toolName, args, { sessionId, desktop: !fromWebsite })).content[0].text;
                             // In a big file the main model reads only small pieces (up to READER_PIECE_LINES at a time, and
                             // READER_FILE_LINES in all per answer); for more it asks the file reader. Classgrid's own guide is read as before.
@@ -7435,8 +7472,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             };
         }
         // The desktop app, a chat that isn't a project: the terminal runs on the user's computer (each command asks them first)
-        const chatProject = body.clientApp === "desktop" && !body.taskOrigin ? await projectForChat(sessionId).catch(() => null) : null;
-        const onComputer = body.clientApp === "desktop" && !body.taskOrigin && !chatProject;
+        const chatProject = body.clientApp === "desktop" && !awayTask ? await projectForChat(sessionId).catch(() => null) : null;
+        const onComputer = body.clientApp === "desktop" && !awayTask && !chatProject;
         // A file tool on the computer (full path) asks the user first unless they chose Turbo: null when it may run,
         // or the text for the AI when it may not (askAs: computer_write, computer_edit, computer_search, computer_list)
         const askComputerFile = async (askAs, args) => {
@@ -7570,7 +7607,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 };
             }
         }
-        if (body.clientApp === "desktop" && !body.taskOrigin) {
+        if (body.clientApp === "desktop" && !awayTask) {
             // The AI's own memory notes on the computer (the desktop app runs them)
             const memoryUser = req.user?._id || req.user?.id;
             llmConfig.toolHandlers.save_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "save", project: a?.project_only && memoryProject ? memoryProject : "" }, sessionId);
@@ -7784,7 +7821,11 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             res.on("close", () => {
                 markChatWorking(userId, sessionId, false).then(() => import("../services/chat-wake.service.js")).then((m) => m.wakeIfPending(userId, sessionId)).catch(() => {});
             });
-            import("../services/chat-wake.service.js").then((m) => m.rememberChatMeta(sessionId, { clientApp: body.clientApp || "", appMode: body.appMode || "", permissionMode: body.permissionMode || "", ...(typeof body.selectedModel === "string" && !body.wakeUp ? { selectedModel: selectedBeforeCap ?? body.selectedModel } : {}), ...(body.effort && !body.wakeUp ? { effort: body.effort } : {}) })).catch(() => {});
+            // (only a message or a woken turn says where the chat is used. A sleeping task's wake-up comes with no app
+            // and no computer: saving that wiped the chat's place, and the next wake-up of the chat ran in the cloud copy)
+            if (!body.taskOrigin) import("../services/chat-wake.service.js").then((m) => m.rememberChatMeta(sessionId, { clientApp: body.clientApp || "", appMode: body.appMode || "", permissionMode: body.permissionMode || "",
+                // (the computer this message came from, for a turn the server starts in this chat later: chat-wake.service.js runWake)
+                deviceId: body.clientApp === "desktop" && !fromWebsite && body.deviceId ? String(body.deviceId).slice(0, 200) : "", ...(typeof body.selectedModel === "string" && !body.wakeUp ? { selectedModel: selectedBeforeCap ?? body.selectedModel } : {}), ...(body.effort && !body.wakeUp ? { effort: body.effort } : {}) })).catch(() => {});
         }
         const permissionCtx = {
             mode: PERMISSION_MODES.has(body.permissionMode) && body.taskOrigin !== "whatsapp" ? body.permissionMode : "turbo",
@@ -7964,6 +8005,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 redis.get(runKey).then((newest) => {
                     if (!newest || newest === runId || requestAborted) return;
                     console.log(`[AI-STREAM] a newer message in chat ${sessionId} replaced this answer: stopping it`);
+                    replacedByNewer = true;
                     requestAborted = true;
                     streamAbort.abort();
                     if (!res.writableEnded) res.end();
@@ -8451,6 +8493,9 @@ If a tool fails, never show the error message; say only: "Something went wrong o
 
         if (requestAborted) {
             await chargeStoppedAnswer();
+            // (what this answer changed before it was stopped is saved and, in a Mastero project, pushed like a finished
+            // answer's; not when a newer message took its place: that answer's own end saves everything)
+            if (!replacedByNewer) endCheckpoint?.();
             return keepUnfinishedAnswer(STOPPED_NOTE);
         }
 
@@ -8685,7 +8730,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 // Helpers still working keep changing files after the answer ends: the "after" picture for Review is
                 // taken once they have all finished
                 const helpersWorking = helperBoard(sessionId).helpers.filter((h) => h.state === "running" && h.promise).map((h) => h.promise);
-                Promise.all(helpersWorking).then(() => finishCheckpoint(sessionId, cloudCheckpointId, { website: fromWebsite })).catch(() => {});
+                endCheckpoint = null; // (saved here, once: an error after this point must not save it a second time)
+                Promise.all(helpersWorking).then(() => finishCheckpoint(sessionId, cloudCheckpointId, { website: fromWebsite, onlyRead: !accSteps.some((s) => s?.type === "tool" && !READ_ONLY_STEP_TOOLS.has(s.tool)) })).catch(() => {});
             }
 
             // Extract AI-created file links (PDFs, Excel, etc.) from the CDN and save to Library
@@ -8755,6 +8801,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         console.error("API Route Error:", err);
         // (what the answer did so far is saved, so a picture it made stays in the chat)
         try { keepAnswerOnError?.(); } catch (e) { console.error("Saving the broken answer failed:", e?.message || e); }
+        // (and the files it changed: the "after" picture and a Mastero project's push, as after a finished answer)
+        try { endCheckpoint?.(); } catch { /* the save reports its own failures */ }
         if (!res.writableEnded) {
             res.write(`data: ${JSON.stringify({ type: "error", error: "The AI took too long to respond or encountered an error. Please try again." })}\n\n`);
         }

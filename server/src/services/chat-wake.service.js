@@ -32,6 +32,27 @@ export async function rememberChatMeta(sessionId, meta) {
  * (owner, 2026-11-22: a test started on Claude Sonnet 5.5 slept three times, and every wake-up ran on DeepSeek V4.1
  * Flash, the default, because the wake-up didn't send the chat's model; a finished background job's wake-up did.)
  */
+/**
+ * Where a chat was last used, for a task that began in it and wakes later (agent-task.service.js: sleep_until in a
+ * chat): the app, its mode, the permission mode and the computer of the chat's last message. Only for a chat in the
+ * desktop app: the woken task then works where the chat works (on that computer, in a Mastero project in that
+ * computer's copy) and asks before a command as the chat does. Empty for a website or phone chat, which work in the
+ * cloud as before. (owner, 2026-12-05: a sleeping task woken in a desktop Mastero chat was told it was on the user's
+ * computer while its file tools and commands ran in the cloud copy.)
+ */
+export async function chatPlace(sessionId) {
+    if (!sessionId) return {};
+    let meta = {};
+    try { meta = JSON.parse((await redis.get(META(sessionId))) || "{}"); } catch { /* none */ }
+    if (meta.clientApp !== "desktop") return {};
+    return {
+        clientApp: "desktop",
+        ...(meta.appMode ? { appMode: meta.appMode } : {}),
+        ...(meta.permissionMode ? { permissionMode: meta.permissionMode } : {}),
+        ...(meta.deviceId ? { deviceId: meta.deviceId } : {}),
+    };
+}
+
 export async function chatModelChoice(sessionId) {
     if (!sessionId) return {};
     let meta = {};
@@ -181,6 +202,13 @@ async function runWake(userId, sessionId) {
         const { runAgentTask } = await import("./whatsapp-call.service.js");
         const result = await runAgentTask(user, question, null, null, sessionId, null, {
             ...(meta.clientApp ? { clientApp: meta.clientApp } : {}),
+            // The computer the chat's last message came from (owner, 2026-12-05: "sometimes the AI works on the cloud
+            // for a Mastero project even when it is local"). A project in both places works in a computer's copy only
+            // for a message that names that computer (ide-project.service.js linkChatToProject, onComputerCopy). A
+            // woken turn named none, so the server put the chat on the project's cloud copy: its file tools and
+            // commands ran there, and the chat stayed there until the person's next message. With the id the woken
+            // turn works in the same copy as the answer that started the work.
+            ...(meta.deviceId && meta.clientApp === "desktop" ? { deviceId: meta.deviceId } : {}),
             ...(meta.appMode ? { appMode: meta.appMode } : {}),
             ...(meta.permissionMode ? { permissionMode: meta.permissionMode } : {}),
             // the model (and effort) the user picked in this chat: the woken turn thinks and writes like the rest of the

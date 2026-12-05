@@ -145,6 +145,9 @@ function resolveInProject(project, givenPath = "") {
     if (rel === prefix) rel = "";
     else if (rel.startsWith(prefix + "/")) rel = rel.slice(prefix.length + 1);
   }
+  // A path on the user's own computer (C:/Users/...) is not a path in this copy. It used to be taken as a folder
+  // named "C:" inside the project: the file was made there, the tool said "Created", and it was pushed to GitHub.
+  if (/^[a-z]:\//i.test(rel)) throw new Error(`"${String(givenPath).slice(0, 200)}" is a path on the user's own computer, and this chat works in the project's copy on Classgrid's cloud. Nothing was done. Give a path inside the project (relative, like src/app.js)`);
   if (rel.startsWith("/")) throw new Error(`Path must be inside the project (relative, /data/... or /home/workspace/projects/${project._id}/...)`);
   const full = path.posix.normalize(path.posix.join(root, rel || "."));
   if (full !== root && !full.startsWith(root + "/")) throw new Error("Path must stay inside the project");
@@ -1061,6 +1064,12 @@ export async function forgetChatScreenProject(sessionId) {
   if (!sessionId) return;
   await redis.del(UI_PROJECT(sessionId), CHAT_HERE(sessionId)).catch(() => {});
 }
+/** A message from the website or the phone app: from now on this chat works in its project's cloud copy */
+export async function putChatOnCloudCopy(sessionId) {
+  if (!sessionId) return;
+  const had = await redis.del(CHAT_HERE(sessionId)).catch(() => 0);
+  if (had) forgetProjectLookup(sessionId);
+}
 
 // The chats of a project that happened on a computer (needs name, location, chatSessionIds, pcChatSessionIds).
 // A folder project's chats all did. A project from before pcChatSessionIds existed that was made from a folder (its
@@ -1316,8 +1325,8 @@ export async function startCheckpoint(sessionId, { website = false } = {}) {
 }
 
 // website: the answer was sent from the website (ai-chat.controller.js fromWebsite), so its work is in the cloud copy
-export async function finishCheckpoint(sessionId, id, { website = false } = {}) {
-  if (!id) return saveBothPlaces(sessionId, null, null, { website }).catch((e) => console.error("[IDE] Auto-save failed:", e.message));
+export async function finishCheckpoint(sessionId, id, { website = false, onlyRead = false } = {}) {
+  if (!id) return saveBothPlaces(sessionId, null, null, { website, onlyRead }).catch((e) => console.error("[IDE] Auto-save failed:", e.message));
   const project = await projectForChat(sessionId, { website });
   const cp = JSON.parse((await redis.get(CP_KEY(sessionId, id))) || "null");
   if (!project || !cp) return;
@@ -1326,17 +1335,34 @@ export async function finishCheckpoint(sessionId, id, { website = false } = {}) 
     ssh = await sandboxSsh();
     cp.after = await snapshotCommit(ssh, project, `cp-${id}-after`);
     await redis.set(CP_KEY(sessionId, id), JSON.stringify(cp), "EX", CP_TTL);
-    await saveBothPlaces(sessionId, ssh, cp, { website }).catch((e) => console.error("[IDE] Auto-save failed:", e.message));
+    await saveBothPlaces(sessionId, ssh, cp, { website, onlyRead }).catch((e) => console.error("[IDE] Auto-save failed:", e.message));
   } finally {
     ssh?.dispose();
   }
 }
 
 // Settings → Mastero "Push after every change" (on unless the user turned it off)
+/**
+ * Work that was never pushed and was parked on a backup branch when the cloud copy was cleaned up: one line for the AI
+ * of the project's next answer in the cloud copy, given once. Without it the fresh copy had the main branch's older
+ * code and nobody said that yesterday's work was somewhere else.
+ */
+export async function parkedWorkNote(project) {
+  if (!project?._id || project.location === "local") return "";
+  const fresh = await IdeProject.findOneAndUpdate({ _id: project._id, "parkedWork.branch": { $exists: true } }, { $unset: { parkedWork: 1 } }).select("parkedWork repo").lean().catch(() => null);
+  const branch = fresh?.parkedWork?.branch;
+  if (!branch || !/^[\w./-]{1,200}$/.test(branch)) return "";
+  return `Work done in this project's cloud copy in an earlier session was NOT pushed before the cloud computer was cleaned up. It was saved on GitHub in the branch ${branch} and is not in this copy, nor on the main branch. Tell the user in one short line now, and ask whether to bring it in (git fetch origin ${branch}, then merge it) before you change the same files.`;
+}
+
 export async function masteroAutoPush(userId) {
   if (!userId) return false;
-  const u = await User.findById(userId).select("mastero_settings").lean().catch(() => null);
-  return u?.mastero_settings?.auto_push !== false;
+  // (a setting that could not be read is not "on": the person may have turned automatic pushes off, and a push
+  // cannot be taken back. On is the default only for a person who is found and never chose.)
+  let u;
+  try { u = await User.findById(userId).select("mastero_settings").lean(); } catch { return false; }
+  if (!u) return false;
+  return u.mastero_settings?.auto_push !== false;
 }
 
 // A Mastero project, before each answer (owner, 2026-11-07): the copy this chat works in (the user's computer, or the
@@ -1378,9 +1404,12 @@ export async function pullMastero(project) {
     await pulledUpTo(place);
     return /Got \d+ new change/.test(out) ? `${out.trim().split("\n").pop()} (work done in the cloud copy, now on the user's computer).` : "";
   }
-  if (!key) return "";
+  // A pull into the cloud copy that could not be made is said to the AI, as the computer's is above. It was silent,
+  // while the chat's rule says the newest code is already here: the AI worked on old code and told nobody.
+  const NOT_PULLED = (why) => `The newest code could NOT be fetched from GitHub into the cloud copy (${why}), so this copy may be behind what was done on the user's computer. Tell the user in one short line before you change anything.`;
+  if (!key) return NOT_PULLED("the user's GitHub account isn't connected, or its sign-in has run out");
   const ssh = await sandboxSsh().catch(() => null);
-  if (!ssh) return "";
+  if (!ssh) return NOT_PULLED("the cloud computer could not be reached just now");
   try {
     const dir = projectHostDir(project);
     const { stdout: isRepo } = await ssh.execCommand(`[ -d ${q(dir)}/.git ] && echo yes`);
@@ -1392,7 +1421,7 @@ export async function pullMastero(project) {
     const place = `cloud:${branch}`;
     if (await pulledBefore(place)) return "";
     const got = await ssh.execCommand(`${gitAuth} git -C ${q(dir)} fetch -q origin ${q(branch)}`);
-    if (got.code) return "";
+    if (got.code) return NOT_PULLED(`GitHub refused or did not answer for the branch ${branch}: the sign-in may have run out, the repo may have been renamed or removed, or the branch isn't on GitHub`);
     const { stdout: behind } = await ssh.execCommand(`git -C ${q(dir)} rev-list --count HEAD..FETCH_HEAD`);
     const n = Number(behind.trim()) || 0;
     if (!n) {
@@ -1414,7 +1443,7 @@ export async function pullMastero(project) {
 // One project in both places (the cloud and a copy on the user's computer): after an answer that changed files, the
 // work is pushed to GitHub by itself, so either place has the same code the next time it opens. The user is told in
 // one short line ("project-saved" on their socket).
-async function saveBothPlaces(sessionId, ssh = null, cp = null, { website = false } = {}) {
+async function saveBothPlaces(sessionId, ssh = null, cp = null, { website = false, onlyRead = false } = {}) {
   // Owner's rule (2026-11-02): Classgrid never commits or pushes to GitHub by itself; the user asks the agent to push.
   // Except a Mastero project, while its owner keeps Settings → Mastero "Push after every change" on (owner, 2026-11-07):
   // GitHub is its master copy, so every answer's changes go there (a change the user doesn't want is undone with git revert).
@@ -1424,8 +1453,15 @@ async function saveBothPlaces(sessionId, ssh = null, cp = null, { website = fals
   if (!project?.repo || project.mastero !== true || !(await masteroAutoPush(project.owner))) return;
   let line = "";
   if (project.bothPlaces) {
+    // (an answer that only read and talked changed nothing: the folder is left as the user has it. The app's push
+    // commits everything in it, so without this a plain question pushed the user's own unfinished edits.)
+    if (onlyRead) return;
     // This computer's copy: the desktop app commits and pushes, only when something changed
-    const { callLocal } = await import("./local-runner.service.js");
+    const { callLocal, chatWorktree } = await import("./local-runner.service.js");
+    // (a chat that works in its own copy of the project, a git worktree on its own branch (use_worktree): its work is
+    // in that copy, and the main folder, which this push would commit whole, is not this answer's. The AI commits in
+    // its copy and merges when it finishes.)
+    if (await chatWorktree(sessionId).catch(() => null)) return;
     const owner = await githubUser(project.owner, "github_name github_email").catch(() => null);
     const key = (await repoAppToken(project.repo).catch(() => null)) || owner?.github_access_token || undefined;
     const out = await callLocal(project, "sync_repo", { mode: "push", repo: project.repo, message: "Saved by Classgrid", token: key, name: owner?.github_name, email: owner?.github_email });
@@ -1575,7 +1611,7 @@ export async function backupAndRemoveProjectCode(ssh, project) {
       console.error("[IDE] Backup push failed, keeping the code:", String(push.stdout || push.stderr).split(auth).join("***").slice(0, 300));
       return { removed: false, reason: "backup push failed" };
     }
-    await IdeProject.updateOne({ _id: project._id }, { $set: { lastBackup: { branch: backupBranch, at: new Date() } } });
+    await IdeProject.updateOne({ _id: project._id }, { $set: { lastBackup: { branch: backupBranch, at: new Date() }, parkedWork: { branch: backupBranch, at: new Date() } } });
   }
   await saveLastEdit();
   await ssh.execCommand(`rm -rf ${q(dir)}`);

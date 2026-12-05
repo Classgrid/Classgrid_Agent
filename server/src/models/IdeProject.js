@@ -49,11 +49,19 @@ const ideProjectSchema = new mongoose.Schema(
     // Mastero started (repo made or kept, project linked) but not finished: the user still names it, adds its photo and
     // confirms in the chat. Until then nothing Mastero shows and nothing is pushed by itself.
     masteroPending: { type: Boolean, default: false },
+    // Mastero was started on a project that was a cloud project already, so the website listed it before the press:
+    // it stays listed there while Mastero waits for Finish. Without this a press that was never finished (the cards
+    // closed or cancelled) took the project off the website's list for good (found 2026-12-05).
+    masteroWasListed: { type: Boolean, default: false },
     // The repo Mastero made for this folder while its code isn't on it yet (the first push failed, or is still going):
     // pressing Mastero again pushes to this repo instead of making a second one. Cleared once the project is linked.
     masteroRepo: { type: String, default: null },
     // Unpushed work pushed to GitHub when the project left the sandbox, shown once on the next open
     lastBackup: { branch: { type: String }, at: { type: Date } },
+    // The same backup, kept for the AI: lastBackup is cleared when the person is shown its toast, and the AI was
+    // never told, so it went on from the main branch's older code and the parked work never came back
+    // (ide-project.service.js parkedWorkNote, told once in the project's next cloud answer)
+    parkedWork: { branch: { type: String }, at: { type: Date } },
     // "local": a folder on the user's own computer, run by the Classgrid desktop app (services/local-runner.service.js)
     location: { type: String, enum: ["cloud", "local"], default: "cloud" },
     localPath: { type: String, default: null }, // that folder, as the desktop app reported it (shown only)

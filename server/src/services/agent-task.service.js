@@ -753,7 +753,15 @@ export async function wakeTask(taskId, reason) {
 
         // Only while it is still working (after its run, a late tick must not mark it as running)
         heartbeat = setInterval(() => AgentTask.updateOne({ _id: task._id, status: "working" }, { $set: { heartbeat_at: new Date() } }).catch(() => {}), 60 * 1000);
-        if (task.project_id) {
+        // A task that began in a chat wakes where that chat works (chat-wake.service.js chatPlace): in the desktop app
+        // on the user's computer, with the chat's permission mode. A task from WhatsApp or a call has no such place.
+        const place = task.session_id && task.origin === "chat" ? await import("./chat-wake.service.js").then((m) => m.chatPlace(task.session_id)).catch(() => ({})) : {};
+        // (the project's cloud copy is opened for the work, except when the chat works in that computer's own copy of
+        // it: the work is in the folder there, and the cloud computer would be started, and counted, for nothing)
+        const onThatComputer = task.project_id && place.deviceId
+            ? !!(await (await import("../models/IdeProject.js")).default.findOne({ _id: task.project_id, localCopies: { $elemMatch: { deviceId: String(place.deviceId), here: true } } }).select("_id").lean().catch(() => null))
+            : false;
+        if (task.project_id && !onThatComputer) {
             const opened = await openProject(user, task.project_id);
             if (opened.ok) stopKeepOpen = keepProjectOpen(user._id);
         }
@@ -782,7 +790,7 @@ export async function wakeTask(taskId, reason) {
             if (!stepText.startsWith("sleep_until")) steps++;
             if (info?.name === "send_whatsapp_message") sends.push(info);
             logTaskStep(task._id, info);
-        }, { ...modelChoice, taskOrigin: task.origin }, stop?.signal || null, (data) => { rec.onData(data); try { shown?.event(data); } catch { /* the app's own problem */ } })
+        }, { ...modelChoice, ...place, taskOrigin: task.origin }, stop?.signal || null, (data) => { rec.onData(data); try { shown?.event(data); } catch { /* the app's own problem */ } })
             .finally(() => { try { shown?.end(); } catch { /* the app's own problem */ } return clock.done(); });
         await clock.done();
         await rec.end(result);

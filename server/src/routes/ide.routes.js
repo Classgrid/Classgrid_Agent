@@ -355,7 +355,7 @@ router.get("/projects", isAuthenticated, async (req, res) => {
   await IdeProject.updateMany({ owner: req.user._id, location: "local", repo: { $nin: [null, ""] } }, { $set: { repo: null } }).catch(() => {});
   // The website lists a project Mastero is still making (masteroPending) only after the user's Finish: until then
   // nothing Mastero shows there (owner's rule), and it opens in the desktop app as before
-  const projects = await IdeProject.find({ owner: req.user._id, ...(isWebsite(req) ? { location: { $ne: "local" }, masteroPending: { $ne: true } } : {}) }).sort({ updatedAt: -1 }).limit(200);
+  const projects = await IdeProject.find({ owner: req.user._id, ...(isWebsite(req) ? { location: { $ne: "local" }, $or: [{ masteroPending: { $ne: true } }, { masteroWasListed: true }] } : {}) }).sort({ updatedAt: -1 }).limit(200);
   const edits = await newestFileEdits(projects);
   const list = projects.map((p) => {
     const json = projectJson(p, req);
@@ -621,7 +621,12 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
   // A folder on the user's computer has nothing to download here: the desktop app works on it directly
   if (project.location === "local") return res.json({ ok: true, local: true, localPath: project.localPath });
   // The desktop app on a computer that has this project's folder: it opens there, as it is (nothing from GitHub)
-  const copy = req.body?.deviceId && project.repo && !isWebsite(req) ? copyOn(project, String(req.body.deviceId)) : null;
+  const found = req.body?.deviceId && project.repo && !isWebsite(req) ? copyOn(project, String(req.body.deviceId)) : null;
+  // A copy the user set to "Open in the cloud" stays that way: this open is of the cloud copy. Every open used to set
+  // it back to "on this computer" (the app opens the project again right after the switch), so the choice lasted a
+  // second while the app said "This project now opens in the cloud" (found 2026-12-05). A Mastero project has no such
+  // choice: on a computer that holds its folder it always opens there (owner: in the desktop app Mastero is local).
+  const copy = found && (found.here !== false || project.mastero || project.masteroPending) ? found : null;
   if (copy) {
     return openCopyHere(req, res, project, copy, String(req.body.deviceId)).catch((e) => {
       console.error("[IDE] Opening the computer copy failed:", e.message);
@@ -639,7 +644,9 @@ router.post("/projects/:id/open", isAuthenticated, async (req, res) => {
     if (!user) return res.status(409).json({ error: "github_not_connected" });
     if (project.repo && !resuming) {
       if (!req.body?.replace) {
-        const { stdout } = await ssh.execCommand(`[ -d ${dir}/.git ] && git -C ${dir} status --porcelain | head -1`);
+        // (changes not committed, and commits not pushed: a push that was stopped leaves a commit and a clean folder,
+        // and the fresh download below would delete that commit with the folder)
+        const { stdout } = await ssh.execCommand(`[ -d ${dir}/.git ] && { git -C ${dir} status --porcelain; git -C ${dir} log --oneline '@{u}..HEAD' 2>/dev/null; } | head -1`);
         if (stdout.trim()) return res.status(409).json({ error: "unsaved_changes" });
       }
       // Download through the Classgrid app when it is installed on the repo, else with the user's key as before
@@ -1340,6 +1347,8 @@ router.post("/projects/:id/mastero", isAuthenticated, async (req, res) => {
         }
       }
       project.masteroPending = true;
+      // (a cloud project was on the website's list before this press and stays there; see the model)
+      project.masteroWasListed = project.location !== "local";
       project.masteroRepo = null;
       await project.save();
       return res.json({ ok: true, existing: !message, project: projectJson(project, req), repo: project.repo, repoUrl: `https://github.com/${project.repo}`, ...(message ? { message } : {}) });
@@ -1410,6 +1419,7 @@ router.post("/projects/:id/mastero-confirm", isAuthenticated, async (req, res) =
   if (!project.masteroPending || !project.repo) return res.status(409).json({ error: "Press Mastero in the Project tab first." });
   project.mastero = true;
   project.masteroPending = false;
+  project.masteroWasListed = false;
   project.masteroRepo = null;
   await project.save();
   res.json({ ok: true, project: projectJson(project, req) });

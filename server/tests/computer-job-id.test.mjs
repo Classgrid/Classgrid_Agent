@@ -50,7 +50,7 @@ test("the chat's project tools send a computer job to the computer before the cl
     assert.ok(at > 0, "the project tools look at the job id");
     const line = source.slice(at, source.indexOf("\n", at));
     assert.match(line, /body\.clientApp === "desktop"/, "only in the desktop app");
-    assert.match(line, /!body\.taskOrigin/, "never for a task from WhatsApp or a call");
+    assert.match(line, /!awayTask/, "never for a task from WhatsApp or a call (a task that began in this chat works where the chat works)");
     assert.match(line, /!fromWebsite/, "never from the website");
     assert.match(line, /return runOnComputer\(req\.user\?\._id \|\| req\.user\?\.id, toolName, args, sessionId\)/);
     // (it comes before the cloud project's own handler in the same function)
