@@ -51,7 +51,8 @@ import { toWhatsappText, splitWhatsappText } from "./ai-feature-limits.js";
 import { BUSY_KEY, markLastIn } from "./whatsapp-inbox.service.js";
 import { BUDGET_STOP_NOTE, noThinkingFor } from "./llm-stream.js";
 import * as record from "./call-record.service.js";
-import { cfAiFetch } from "./cf-neuron-cap.service.js";
+import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
+import { isGoogleDeepseekModel, googleDeepseekFetch } from "./google-deepseek.service.js";
 import * as eleven from "./elevenlabs.service.js";
 import { readOpenAiStream, readClaudeStream, toOpenAiTool, toOpenAiMessages, fromOpenAiAnswer } from "./voice-stream.js";
 
@@ -61,8 +62,11 @@ export { readOpenAiStream, readClaudeStream };
 const GRAPH = "https://graph.facebook.com/v22.0";
 export const CALL_MODEL = "claude-haiku-5-5"; // fastest Claude, so the voice replies come quickly
 // When Claude cannot answer (its monthly spend limit is reached, an outage, a bad key), the same call goes on with
-// GLM 5.3 on Cloudflare: the same conversation, the same tools (owner, 2026-11-14)
-export const FALLBACK_MODEL = "@cf/zai-org/glm-5.3";
+// a Cloudflare model: the same conversation, the same tools (owner, 2026-11-14). It was GLM 5.3 until 2026-12-05
+// (owner that day: "remove all text models right now, keep Ergo only"; GLM 5.3 reads no pictures): now DeepSeek V4.1
+// Flash. Measured that day with its thinking off, the way a call asks it: its first words came after about 1.0 s
+// (961, 1,024 and 994 ms; GLM 5.3: 808, 484 and 748 ms), and it made the tool call.
+export const FALLBACK_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 // It is also the stand-in that answers a whole call when the caller's plan has no Claude for it (callModelFor below)
 const MAX_CALL_MS = 15 * 60 * 1000;
 const WRAP_UP_MS = MAX_CALL_MS - 15 * 1000; // 15 s before the end the AI is told the time is almost up
@@ -478,7 +482,7 @@ function systemPrompt(user, call = null) {
     ].join("\n");
 }
 
-// ─── The fallback model (GLM 5.3 on Cloudflare, OpenAI-style messages and tools) ────────────────────────────
+// ─── The fallback model (DeepSeek V4.1 Flash, OpenAI-style messages and tools) ────────────────────────────
 // The conversation is kept in Claude's shape (text, tool_use and tool_result blocks) whichever model answered, so
 // a call can move between the two at any turn. (The two shapes, the sentence cutting and the stream readers are in
 // voice-stream.js: the phone app's voice mode uses them too.)
@@ -501,27 +505,41 @@ function stopAfter(ms, signal = null) {
 // phone app's voice mode: ai-voice.controller.js). Returns { model, content, text, tools, cutOff, usage, aborted }.
 // `onSentence` gets each complete sentence as it arrives, `onText` every piece of text. `signal` stops the answer:
 // what had arrived by then is returned with `aborted: true` and its tokens estimated (the model reports them only
-// at the end). `model` is the Workers AI model to ask (the call's fallback model unless the caller names another:
-// the phone's voice mode asks GLM 5.3 first and DeepSeek Flash when GLM fails).
+// at the end). `model` is the model to ask: a Workers AI model (the call's fallback model unless the caller names
+// another), or DeepSeek V4.1 Flash on Google Cloud by Classgrid's id (services/google-deepseek.service.js: the model
+// picked in voice mode, or the same model going on when Cloudflare's day of Neurons is used up).
 export async function fallbackVoiceAnswer({ system, tools, messages, noTools = false, onSentence = null, onText = null, signal = null, model = FALLBACK_MODEL }) {
     const sent = toOpenAiMessages(system, messages);
-    const res = await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
-        method: "POST",
-        headers: cfHeaders("application/json"),
-        body: JSON.stringify({
-            model,
-            max_tokens: 1024,
-            stream: true,
-            stream_options: { include_usage: true },
-            // (a call needs the first words at once: the model's thinking is off, it answered in half a second in the test)
-            ...noThinkingFor(model),
-            messages: sent,
-            tools: tools.map(toOpenAiTool),
-            tool_choice: noTools ? "none" : "auto",
-        }),
-        signal: stopAfter(45000, signal),
-    });
+    const body = {
+        model,
+        max_tokens: 1024,
+        stream: true,
+        stream_options: { include_usage: true },
+        // (a call needs the first words at once: the model's thinking is off, it answered in half a second in the test)
+        ...noThinkingFor(model),
+        messages: sent,
+        tools: tools.map(toOpenAiTool),
+        tool_choice: noTools ? "none" : "auto",
+    };
+    const res = isGoogleDeepseekModel(model)
+        ? await googleDeepseekFetch(model, body, { signal: stopAfter(45000, signal) })
+        : await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
+            method: "POST",
+            headers: cfHeaders("application/json"),
+            body: JSON.stringify(body),
+            signal: stopAfter(45000, signal),
+        });
     return readVoiceAnswer(res, { model, sent, signal, onSentence, onText });
+}
+
+// The same model on Google Cloud for the call's Cloudflare model, when Cloudflare's daily cap has just refused it
+// (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to GCP DeepSeek, keep the
+// same model"). Null when the error is not the cap's, or that model can't be used (cap-fallback.service.js).
+async function sameModelAfterCap(e) {
+    if (!isCfNeuronCapError(e)) return null;
+    const capFallback = await import("./cap-fallback.service.js");
+    const switches = await capFallback.claudeSwitches().catch(() => ({ claudeOff: false, disabled: [] }));
+    return capFallback.sameModelOnGoogle(FALLBACK_MODEL, switches);
 }
 
 // The answer of an OpenAI-shaped stream (Cloudflare's, or Gemini's on Google Cloud), in the shape a voice turn takes
@@ -581,14 +599,25 @@ export async function geminiVoiceAnswer({ system, tools, messages, noTools = fal
 }
 
 async function fallbackTurn(call, { noTools = false, onSentence = null } = {}) {
-    const answer = await fallbackVoiceAnswer({ system: systemPrompt(call.user, call), tools: CALL_TOOLS, messages: call.messages, noTools, onSentence });
-    chargeCall(call, answer.usage, FALLBACK_MODEL);
+    const ask = { system: systemPrompt(call.user, call), tools: CALL_TOOLS, messages: call.messages, noTools, onSentence };
+    let answer;
+    try {
+        answer = await fallbackVoiceAnswer(ask);
+    } catch (e) {
+        // (the day's Neurons are used up: the same model on Google Cloud answers, sameModelAfterCap)
+        const same = call.ended ? null : await sameModelAfterCap(e).catch(() => null);
+        if (!same) throw e;
+        console.warn(`[WA call] ${call.id}: the Cloudflare daily cap refused ${FALLBACK_MODEL}; the same model on Google Cloud (${same}) answers`);
+        answer = await fallbackVoiceAnswer({ ...ask, model: same });
+    }
+    chargeCall(call, answer.usage, answer.model);
     if (answer.content.length) call.messages.push({ role: "assistant", content: answer.content });
     return { text: answer.text, tools: answer.tools, cutOff: answer.cutOff };
 }
 
-// One answer of a call whose plan has no Claude for it (call.model is the stand-in: callModelFor). GLM 5.3 answers,
-// and when Cloudflare cannot (the day's free Neurons are used up, an error, a timeout) the call goes on the way voice
+// One answer of a call whose plan has no Claude for it (call.model is the stand-in: callModelFor). DeepSeek V4.1
+// Flash answers (on Cloudflare, and the same model on Google Cloud once the day's free Neurons are used up:
+// fallbackTurn), and when it cannot (an error, a timeout, no such model on Google) the call goes on the way voice
 // mode on Auto does (ai-voice.controller.js askModel; owner, 2026-12-03: "chain Gemini - Claude - Cloudflare"): a
 // Gemini model first, then Claude Haiku. That Claude is the system's choice, not the plan's Claude: it is counted on
 // the person's normal limits (chargeCall bySystem) and never where the super admin turned it off (claudeSwitches).
@@ -627,7 +656,7 @@ async function claudeTurn(call, { noTools = false, onSentence = null } = {}) {
     try {
         return await claudeOnlyTurn(call, { noTools, onSentence });
     } catch (e) {
-        // Claude is out (its monthly limit, an outage): the call goes on with GLM 5.3, same conversation and tools
+        // Claude is out (its monthly limit, an outage): the call goes on with DeepSeek V4.1 Flash, same conversation and tools
         console.warn(`[WA call] Claude failed (${e.message.slice(0, 160)}); answering with ${FALLBACK_MODEL}`);
         return fallbackTurn(call, { noTools, onSentence });
     }
@@ -932,18 +961,29 @@ async function callSummary(call) {
     });
     const data = res ? await res.json().catch(() => ({})) : {};
     if (!res?.ok) {
-        // Claude is out (its monthly limit, an outage) or not in the plan: GLM 5.3 on Cloudflare writes the recap
+        // Claude is out (its monthly limit, an outage) or not in the plan: DeepSeek V4.1 Flash writes the recap (on
+        // Cloudflare, and the same model on Google Cloud when the day's Neurons are used up)
         if (res) console.warn(`[WA call] Claude ${res.status} for the recap; writing it with ${FALLBACK_MODEL}`);
-        const alt = await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
-            method: "POST",
-            headers: cfHeaders("application/json"),
-            body: JSON.stringify({ model: FALLBACK_MODEL, max_tokens: 300, ...noThinkingFor(FALLBACK_MODEL), messages: [{ role: "system", content: RECAP_PROMPT }, { role: "user", content: lines }] }),
-            signal: AbortSignal.timeout(20000),
-        });
+        const recapBody = { model: FALLBACK_MODEL, max_tokens: 300, ...noThinkingFor(FALLBACK_MODEL), messages: [{ role: "system", content: RECAP_PROMPT }, { role: "user", content: lines }] };
+        let recapModel = FALLBACK_MODEL;
+        let alt;
+        try {
+            alt = await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
+                method: "POST",
+                headers: cfHeaders("application/json"),
+                body: JSON.stringify(recapBody),
+                signal: AbortSignal.timeout(20000),
+            });
+        } catch (e) {
+            const same = await sameModelAfterCap(e).catch(() => null);
+            if (!same) throw e;
+            recapModel = same;
+            alt = await googleDeepseekFetch(same, recapBody, { signal: AbortSignal.timeout(20000) });
+        }
         const altData = await alt.json().catch(() => ({}));
         if (!alt.ok) return "";
         const au = altData.usage || {};
-        chargeCall(call, { prompt_tokens: au.prompt_tokens || 0, completion_tokens: au.completion_tokens || 0 }, FALLBACK_MODEL);
+        chargeCall(call, { prompt_tokens: au.prompt_tokens || 0, completion_tokens: au.completion_tokens || 0 }, recapModel);
         return String(altData.choices?.[0]?.message?.content || "").trim();
     }
     const u = data.usage || {};

@@ -88,6 +88,8 @@ import { usageParts, claudeSwitches, keepsCloudflareRounds, standInBeforeTokens,
 import * as eleven from "../services/elevenlabs.service.js";
 import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled, generateGeminiImage, GEMINI_IMAGE_MODEL } from "../services/gemini.service.js";
 import { BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel, bedrockStreamProvider } from "../services/bedrock.service.js";
+import { GOOGLE_DEEPSEEK_MODELS, isGoogleDeepseekModel, googleDeepseekStreamProvider, googleDeepseekFor } from "../services/google-deepseek.service.js";
+import { NO_ANALYZE_IMAGE, notAnalyzeImage, seeingModelTools, namesForModel } from "../utils/image-tools.js";
 import { planOf, isUnlimited, filesPerMessage, messageFiles, libraryRoomFor, newChatAllowed, checkUploadAllowed, uploadsLeft, countUploads } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
 import { setStudioBrowserTools } from "../utils/studio-tool-list.js";
@@ -269,7 +271,7 @@ TOOLS & ERRORS
 - At most 5 searches/page reads per question (web, knowledge base, our site). Then stop, say it isn't available, give your best assessment, never fabricate.
 - Integrations (Zoom, Google Workspace, Notion, Slack, GitHub, etc.): connected means its tool is in your list, it is in the connected-integrations list, or its group is offered by load_tools. If connected, use it now (load it first if needed); never ask to connect or call open_integration_panel. Only if not connected: call open_integration_panel and say "I've opened the AI Hub for you. Please connect your account so I can automate this."
 
-ROUTING (right after brief thinking; load the tool's group first if needed): uploaded image you cannot already see: analyze_image with the URL; uploaded image the user wants changed, restyled or redrawn (a new style, an edit, a variation, a person from one picture put into another): edit_image with EVERY picture that matters in imageUrls (the scene first, then the people to add) and a prompt that says which picture is which ("the man in the second picture"), never generate_image for that; uploaded document/PDF you cannot already read: parse_document with the URL; send email: send_email; PDF: generate_pdf; Word, Excel, PowerPoint or CSV file: write a Python script and run it with run_code (python-docx, openpyxl, python-pptx, csv), then share it with upload_sandbox_file_to_cdn; run code: run_code.
+ROUTING (right after brief thinking; load the tool's group first if needed): ${promptBlock("blind", "uploaded image (you cannot see images): analyze_image with the URL; ")}${promptBlock("sees", "an image you were given only as a link (it is not shown to you in the message): view_image with the link as url; ")}uploaded image the user wants changed, restyled or redrawn (a new style, an edit, a variation, a person from one picture put into another): edit_image with EVERY picture that matters in imageUrls (the scene first, then the people to add) and a prompt that says which picture is which ("the man in the second picture"), never generate_image for that; uploaded document/PDF you cannot already read: parse_document with the URL; send email: send_email; PDF: generate_pdf; Word, Excel, PowerPoint or CSV file: write a Python script and run it with run_code (python-docx, openpyxl, python-pptx, csv), then share it with upload_sandbox_file_to_cdn; run code: run_code.
 
 ${promptBlock("cf", `SAFETY: never give a plan or dose to stop, cut or change a prescription medicine, never help anyone hide things from their doctor, and in an emergency say to call 112 (India) or 911 (US) first. Fuller safety rules are added at the end when a message needs them.
 `)}
@@ -443,8 +445,12 @@ The sandbox already includes tools such as:
 
 <<G:cf+files_docs|image_media>>
 ### How to Handle User Attachments (CRITICAL INSTRUCTION)
-If the user's message contains "Attached Files:" followed by one or more URLs, you MUST use the appropriate parsing tool:
-1. For Images (.jpg, .png, .jpeg, .webp): You MUST use the \`analyze_image\` tool. Pass the image URL and the user's exact question. CRITICAL RULE: You are STRICTLY FORBIDDEN from writing Python scripts or using terminal commands (like Tesseract or OpenCV) to read or OCR images. NEVER use \`execute_terminal_command\` for images. ALWAYS use the \`analyze_image\` tool natively.
+If the user's message contains "Attached Files:" followed by one or more URLs:
+<</G>><<G:cf+blind+files_docs|image_media>>
+1. For Images (.jpg, .png, .jpeg, .webp): you cannot see images, so you MUST use the \`analyze_image\` tool (\`view_image\` with the link as url does the same when \`analyze_image\` is not in your tool list). Pass the image URL and the user's exact question. CRITICAL RULE: You are STRICTLY FORBIDDEN from writing Python scripts or using terminal commands (like Tesseract or OpenCV) to read or OCR images. NEVER use \`execute_terminal_command\` for images.
+<</G>><<G:cf+sees+files_docs|image_media>>
+1. For Images (.jpg, .png, .jpeg, .webp): they are in the message itself. Look at them yourself and answer from them right away; you need no tool for them. CRITICAL RULE: You are STRICTLY FORBIDDEN from writing Python scripts or using terminal commands (like Tesseract or OpenCV) to read or OCR images. NEVER use \`execute_terminal_command\` for images.
+<</G>><<G:cf+files_docs|image_media>>
 2. For Documents (.pdf, .docx, .pptx, .xlsx, .xls, .csv, .txt): You MUST use the \`parse_document\` tool.
 <</G>>
 <<G:off>>
@@ -691,7 +697,11 @@ RESPONSE STYLE:
 - Write in natural, continuous prose. Keep commas within their sentences; never put a comma by itself on a line or start a new paragraph after one. Keep each parenthetical phrase together in its sentence, without line breaks between the opening and closing parentheses. Use paragraph breaks only between complete paragraphs. Never put punctuation alone on a line.
 <</G>>
 <<G:files_docs|image_media>>
-- CRITICAL FILE READING RULE: When the user asks you to read or extract text from ANY document (PDF, Word, Excel, PPTX, CSV, txt), you MUST ALWAYS use the 'parse_document' tool. When asked to look at an image, use the 'analyze_image' tool. NEVER try to write Python scripts to parse these files, as the native tools are much faster and more accurate.
+- CRITICAL FILE READING RULE: When the user asks you to read or extract text from ANY document (PDF, Word, Excel, PPTX, CSV, txt), you MUST ALWAYS use the 'parse_document' tool. NEVER try to write Python scripts to parse these files, as the native tools are much faster and more accurate.
+<</G>><<G:blind+files_docs|image_media>>
+- IMAGES: you cannot see images. When asked to look at an image, use the 'analyze_image' tool with its link ('view_image' with the link as url does the same when 'analyze_image' is not in your tool list). NEVER write Python scripts or OCR commands to read an image.
+<</G>><<G:sees+files_docs|image_media>>
+- IMAGES: you see images yourself. An image attached to a message is in the message: look at it. To look at an image you only have a link to (an earlier message, a web page, an image you generated), use 'view_image' with the link as url: it shows you the image itself. NEVER write Python scripts or OCR commands to read an image.
 <</G>>
 <<G:code_sandbox|files_docs|image_media>>
 - CRITICAL FILE MANIPULATION RULE: When the user asks you to MANIPULATE or CONVERT files (like resizing an image, generating a QR code, extracting audio from video, or doing complex math), you MUST ALWAYS write and execute a Python script to do it. NEVER try to use bash commands (like 'imagemagick' or 'cat'). You have over 130+ Python and Node.js libraries pre-installed: use 'Pillow' for image manipulation, 'moviepy' for video, 'pydub' for audio, 'pandas' for writing Excel, 'fpdf2' or 'reportlab' for creating PDFs, 'qrcode' for QR codes, 'sympy' for math, 'pydantic' for data validation, 'yt-dlp' for downloading, 'spacy'/'nltk' for NLP, and 'playwright' for web scraping.
@@ -758,11 +768,11 @@ You are an autonomous AI Agent in a Sandbox. You MUST strictly follow these exac
 
 
 <</G>>
-<<G:cf+files_docs|image_media>>
+<<G:cf+blind+files_docs|image_media>>
 --- WORKFLOW 2: IMAGE VISION ANALYSIS ---
 If the user attaches an identity card or image file and asks a question about it, follow this EXACT sequence:
 \`internal_thought_process\`: "I need to analyze the attached image using the vision model to answer the user's question."
-2. \`analyze_image\`: Pass the attached image URL and the user's exact question to the vision tool. NEVER run terminal OCR scripts.
+2. \`analyze_image\` (or \`view_image\` with the link as url when \`analyze_image\` is not in your tool list): Pass the attached image URL and the user's exact question to the vision tool. NEVER run terminal OCR scripts.
 <</G>>
 
 <<G:off>>
@@ -1191,10 +1201,16 @@ const forgetKept = (key) => shortLived.delete(key);
 // Chat models: the main model answers anything non-trivial, the Auto model short simple messages. Set
 // AI_FLASH_ROUTING=off to send everything to the main model. Cloudflare removes DeepSeek V4 Pro / V4 Flash and
 // GLM 5.2 on 20 Nov 2026, so the main model is DeepSeek V4.1 Flash and the Auto one GLM 5.3 (owner's order, 2026-11-07).
+// 2026-12-05 (owner): no model that can't see images stays, but Ergo ("remove all text models right now, keep Ergo
+// only", "don't keep any single open model without vision", "remove all Qwen models"). GLM 5.3 reads no pictures
+// (HTTP 400 on one, tested that day), so Auto's short messages are DeepSeek V4.1 Flash's too, like every other job
+// GLM had: the helpers' second model, the file reader's backup, the main answer's backups, voice mode on Auto, the
+// call's stand-in and the task checker. Behind DeepSeek the chain is the same model on Google Cloud when the day's
+// Neurons are used up (services/google-deepseek.service.js), then Gemini, then Claude Haiku (cap-fallback.service.js).
 const CF_PRO_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const CF_FLASH_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 // The model "Auto" uses for short simple messages
-const CF_AUTO_FLASH_MODEL = "@cf/zai-org/glm-5.3";
+const CF_AUTO_FLASH_MODEL = CF_FLASH_MODEL;
 const HARD_TASK_PATTERN = /\b(code|coding|debug|error|bug|function|script|sql|query|database|analy[sz]e|analysis|compare|explain|why|how (do|does|can|to)|step[- ]by[- ]step|plan|strategy|essay|report|pdf|document|file|diagram|flowchart|mermaid|chart|graph|calculate|solve|math|prove|design|architecture|write|draft|create|generate|build|deploy|schedule|email|summari[sz]e|translate|review|research|detail)/i;
 // "how do/does/can/to ..." asks for an explanation; "how are you" / "how is my day" stays on Flash.
 
@@ -1204,15 +1220,15 @@ function pickChatModel({ question, fileUrls, scheduleContext }) {
     if (!q || q.startsWith("[SYSTEM") || (fileUrls && fileUrls.length > 0) || scheduleContext) return CF_PRO_MODEL;
     if (q.length > 160 || q.includes("```") || q.split("\n").length > 3) return CF_PRO_MODEL;
     if (HARD_TASK_PATTERN.test(q)) return CF_PRO_MODEL;
-    // Short simple messages: GLM 5.3 (was GLM 5.2, which Cloudflare removes on 20 Nov 2026)
+    // Short simple messages (GLM 5.3 until 2026-12-05; it reads no pictures and was taken out that day)
     return CF_AUTO_FLASH_MODEL;
 }
 
 // Cloudflare models the user can pick in the model dropdown (each tested live for streaming and tool
 // calls on 2026-10-08). The value is the endpoint the model streams on: Mistral Small is only served on
 // the OpenAI-compatible endpoint (the native one returns 404 for it).
-// Second model for Project Mode helpers (its own request limit, separate from DeepSeek)
-const HELPER_GLM_MODEL = "@cf/zai-org/glm-5.3";
+// (the helpers' second model was GLM 5.3 until 2026-12-05, see above: a helper whose model fails goes on with
+// DeepSeek V4.1 Flash, and inside the loop with the Gemini and Claude stand-ins)
 
 // Project Mode helpers of each chat (up to 5 working at once). They live for one answer: when the answer
 // ends, unfinished helpers are stopped so they never run on and use tokens with no one listening.
@@ -1386,13 +1402,12 @@ const stopHelpers = (sessionId) => {
     HELPER_BOARDS.delete(String(sessionId || "none"));
     if (sessionId) redis.del(HELPERS_AT(sessionId)).catch(() => {});
 };
+// Taken out on 2026-12-05 (owner: "remove all text models right now, keep Ergo only", "also remove all Qwen models"):
+// GPT-OSS 120B, GPT-OSS 20B, GLM 5.3 and GLM 4.7 Flash (each answered HTTP 400 to a picture that day: text only),
+// Qwen 3.8 27B, and Qwen3 VL 235B on Bedrock. A request that still names one (an older app, a saved pick) is answered
+// by Auto, and their names and prices stay below for old chats and the usage history.
 export const CF_PICKER_MODELS = new Map([
     ["@cf/deepseek-ai/deepseek-v4.1-flash-1017", "native"],
-    ["@cf/openai/gpt-oss-120b", "native"],
-    ["@cf/openai/gpt-oss-20b", "native"],
-    ["@cf/zai-org/glm-5.3", "native"],
-    ["@cf/zai-org/glm-4.7-flash", "native"],
-    ["@cf/qwen/qwen3.8-27b", "native"],
     ["@cf/google/gemma-4-26b-a4b-it", "native"],
     ["@cf/meta/llama-4-scout-17b-16e-instruct", "native"],
     ["@cf/mistralai/mistral-small-3.1-24b-instruct", "openai"],
@@ -1402,6 +1417,10 @@ export const CF_PICKER_MODELS = new Map([
     // Models on Amazon Bedrock (owner, 2026-12-05): picked in the same dropdown, answered through the same chat loop
     // (cloudflareStreamProvider hands them to services/bedrock.service.js)
     ...[...BEDROCK_CHAT_MODELS.keys()].map((id) => [id, "bedrock"]),
+    // DeepSeek V4.1 Flash on Google Cloud, both of Google's (owner, 2026-12-05: "add both"): picked in the same
+    // dropdown, answered through the same chat loop on Google's address (cloudflareStreamProvider hands them to
+    // services/google-deepseek.service.js)
+    ...[...GOOGLE_DEEPSEEK_MODELS.keys()].map((id) => [id, "google-deepseek"]),
 ]);
 
 // Feature flags: which flag covers a model (Claude Fable, the other Claude models, Auto, or any other model picked by name)
@@ -1428,8 +1447,9 @@ function chatFeatureOff(body, off) {
  * 👁 VISION RULE (owner's order, 2026-10-29) 👁
  * Every model that can see images gets everything Claude has, with no extra wiring per model: attached images
  * go into its message, view_image shows it Sandbox images (video frames, charts), Classgrid image links from
- * tools are shown to it, analyze_image on a Classgrid link shows it the image itself, and the analyze_image
- * detour is not offered when an image is attached. Membership in CF_VISION_MODELS is the only switch.
+ * tools are shown to it, and view_image with an image link shows it that image itself. It never gets
+ * analyze_image (2026-12-05: that tool is Ergo's only, see NO_ANALYZE_IMAGE). Membership in CF_VISION_MODELS is the
+ * only switch.
  * The server fills it by itself: Cloudflare's catalog marks a model "vision", the model then has to answer a
  * small picture test correctly, and only then it is added (detectVisionModels, every 12 hours). A model from
  * another provider on this OpenAI-style chat path (Grok, OpenAI, Mistral…) is added to the list below by hand.
@@ -1437,7 +1457,17 @@ function chatFeatureOff(body, off) {
  */
 // (every Gemini model sees images: added by hand, as the rule above says for a model from another provider)
 // (and the Bedrock models that read pictures: each answered a picture test on 2026-12-05; Ergo 1.0 is text only)
-const CF_VISION_MODELS = new Set(["@cf/deepseek-ai/deepseek-v4.1-flash-1017", ...GEMINI_CHAT_MODELS.keys(), ...BEDROCK_VISION_MODELS]);
+// (and DeepSeek V4.1 Flash on Google Cloud, both: each answered "Red" to the picture test on 2026-12-05)
+// Since 2026-12-05 every model in the picker sees images but Ergo 1.0 (owner: "don't keep any single open model
+// without vision"), and only a model that can't see gets analyze_image (owner: "only and only Ergo will get
+// analyze_image"). So the three other Cloudflare models are in the list from the start too, not only once
+// detectVisionModels has tested them: Gemma 4 26B, Llama 4 Scout and Mistral Small 3.1 each answered "Red" to the
+// same picture test that day. A model left out of this list for the first seconds after a restart would be given
+// analyze_image, against that rule.
+const CF_VISION_MODELS = new Set([
+    "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct",
+    ...GEMINI_CHAT_MODELS.keys(), ...BEDROCK_VISION_MODELS, ...GOOGLE_DEEPSEEK_MODELS.keys(),
+]);
 // 64x64 solid red PNG for the picture test (some models refuse very small images)
 const VISION_TEST_PNG = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAeUlEQVR4nO3PQQkAMAzAwCqpf1ETMxF7HINABFzm7H7dcEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFDWhBA1rQgBY0oAUNaEEDWtCAFjSgBQ1oQQNa0IAWNKAFj13PLIEAOXyUUwAAAABJRU5ErkJggg==";
 async function detectVisionModels() {
@@ -1482,7 +1512,10 @@ async function detectVisionModels() {
 }
 setTimeout(() => detectVisionModels(), 20 * 1000);
 setInterval(() => detectVisionModels(), 12 * 60 * 60 * 1000);
-const NO_ANALYZE_IMAGE = new Set(["analyze_image"]);
+// analyze_image is Ergo's only (owner's order, 2026-12-05: utils/image-tools.js has the rule and NO_ANALYZE_IMAGE,
+// the tool names a model that sees images is never sent).
+// Whether a model sees images itself: every Claude model, and the models in CF_VISION_MODELS
+const modelSees = (model) => CLAUDE_CHAT_MODELS.has(model) || CF_VISION_MODELS.has(model);
 // Steps that cannot change a file in the project (reading, searching, looking, thinking). An answer whose steps are all
 // of these leaves the folder as it was; any other step (a file tool, a command, code, helpers, a tool not listed here)
 // counts as work that may have changed it.
@@ -1509,7 +1542,7 @@ const withStudioBrowser = (msgs, sees) => (msgs[0]?.role === "system" && typeof 
 
 ${sees ? STUDIO_BROWSER_SEES : STUDIO_BROWSER_BLIND}` }, ...msgs.slice(1)]
     : msgs);
-const CF_NATIVE_VISION_NOTE = "\n\nNATIVE VISION: You can see images yourself, like Claude. Images attached to the user's message are in it: answer from them right away. To look at an image you made in the Sandbox (video frames, charts, screenshots), use view_image. Images from Classgrid links in tool results are shown to you after the tool result, and analyze_image on a Classgrid image link shows you the image itself.";
+const CF_NATIVE_VISION_NOTE = "\n\nNATIVE VISION: You can see images yourself, like Claude. Images attached to the user's message are in it: answer from them right away. To look at an image you made in the Sandbox (video frames, charts, screenshots), use view_image with its path. Images from Classgrid links in tool results are shown to you after the tool result. To look at any other image by its link (an earlier message, a web page, an image you generated), use view_image with the link as url: it shows you the image itself.";
 
 // Names as the model dropdown shows them (client/.../ModelPicker.tsx), for telling the model which one it is.
 export const MODEL_DISPLAY_NAMES = {
@@ -1532,26 +1565,34 @@ export const MODEL_DISPLAY_NAMES = {
     "@cf/nvidia/nemotron-3-120b-a12b": "Nemotron 3 120B",
     "@cf/meta/llama-4-scout-17b-16e-instruct": "Llama 4 Scout",
     "@cf/mistralai/mistral-small-3.1-24b-instruct": "Mistral Small 3.1",
+    // (taken out of the picker on 2026-12-05 with the other Qwen model; the name stays for old chats and the history)
+    "qwen3-vl-235b": "Qwen3 VL 235B",
     ...Object.fromEntries([...GEMINI_CHAT_MODELS].map(([id, m]) => [id, m.name])),
     ...Object.fromEntries([...BEDROCK_CHAT_MODELS].map(([id, m]) => [id, m.name])),
+    ...Object.fromEntries([...GOOGLE_DEEPSEEK_MODELS].map(([id, m]) => [id, m.name])),
 };
 const MODEL_IDENTITY_MARKER = "\n\nMODEL IN USE: ";
 
 // Sent to EVERY model (owner, 2026-12-05: "all models get all tools, all means all"; it was sent to Claude and to the
 // models marked as seeing images only). A model that sees gets the image itself (native vision); a model that can't
 // see gets what is in it, in words, from the vision reader (the view_image handler).
+// It opens an image by its link too (`url`), since the same day: analyze_image, which did that, now goes only to Ergo
+// (see NO_ANALYZE_IMAGE), so this is how every model that sees looks at an image that is not attached to the message.
+// It is one of the image tools (services/ai-tool-groups.js, the image_media group), and it is loaded with the
+// Sandbox tools as before.
 const VIEW_IMAGE_TOOL = {
     type: "function",
     function: {
         name: "view_image",
-        description: "Look at an image file in the Sandbox (.png, .jpg, .gif, .webp, up to 3.75 MB), e.g. video frames you extracted with ffmpeg or a chart you drew. If you can see images, the image itself is returned to you; if you can't, what is in it is described to you in words. Use this instead of analyze_image for Sandbox files, and never upload a Sandbox image to an outside website to look at it; check the image before describing it to the user.",
+        description: "Look at an image yourself (.png, .jpg, .gif, .webp, up to 3.75 MB). Give ONE of: `sandboxFilePath`, an image file in the Sandbox (video frames you extracted with ffmpeg, a chart you drew), or `url`, the https link of any image (an image from an earlier message, a web page, or one YOU generated earlier in this chat: never tell the user you can't see your own image, open it with this tool). If you can see images, the image itself is returned to you; if you can't, what is in it is described to you in words. Never upload a Sandbox image to an outside website to look at it, and never run OCR scripts on an image: look at it with this tool, and check the image before describing it to the user. A file on the user's own computer is opened with read_local_file, not with this tool.",
         parameters: {
             type: "object",
             properties: {
                 sandboxFilePath: { type: "string", description: "Absolute path inside the Sandbox, e.g. /data/frames/f_03.jpg" },
+                url: { type: "string", description: "The full https link of the image, e.g. https://cdn.classgrid.in/pictures/chart.png" },
                 question: { type: "string", description: "What you want to know about the image (used when you can't see images yourself), e.g. \"What colour is the shirt?\"" }
-            },
-            required: ["sandboxFilePath"]
+            }
+            // (no `required`: one of sandboxFilePath and url is given, and the handler says so when neither is)
         }
     }
 };
@@ -1849,7 +1890,10 @@ function withModelIdentity(systemContent, model, isStaff, { selected, previousMo
             ? `The user selected ${name} in the model menu.`
             : `The user selected ${selectedName} in the model menu, but it failed, so ${name} is answering instead.`;
     const prevName = MODEL_DISPLAY_NAMES[previousModel];
-    const switched = prevName && previousModel !== model
+    // (the same model on Google Cloud, which went on for Cloudflare's when the day's Neurons were used up, is not
+    // another model)
+    const sameModel = previousModel === model || googleDeepseekFor(previousModel) === model || googleDeepseekFor(model) === previousModel;
+    const switched = prevName && !sameModel
         ? ` The previous answer in this chat was written by ${prevName}; the model has changed since then, so earlier answers came from a different model.`
         : "";
     return `${base}${MODEL_IDENTITY_MARKER}This answer is generated by ${name}. ${choice}${switched} This user is Classgrid staff: if they ask which AI model is answering, tell them: ${name}.`;
@@ -1865,18 +1909,12 @@ const isHighEffort = (effort) => effort === "high" || effort === "xhigh" || effo
 // The Effort picked, as each Cloudflare model's own reasoning_effort (owner, 2026-12-03: "Cloudflare models do have it,
 // read their docs"). Levels from each model's page on developers.cloudflare.com/workers-ai/models/, and every one sent
 // once to the model the same day (all answered, more thinking at the higher levels):
-//   DeepSeek V4.1 Flash: none, low, high (its default), max      GLM 5.3: low, high, max (its default; cannot be off)
-//   Qwen 3.8 27B: low, medium, xhigh (its default)               GPT-OSS 120B / 20B: low, medium (its default), high
-// Keyed by the Effort (null = Medium). Medium is each model's middle level, never above High: GLM's and Qwen's own
-// defaults are their top level, so for them Medium is now sent as high / medium. GLM 4.7 Flash and Gemma 4 think but
-// have no level setting, Llama 4 Scout and Mistral Small do not think: the loop's own thinking rule (isHighEffort)
-// is all they get.
+//   DeepSeek V4.1 Flash: none, low, high (its default), max
+// Keyed by the Effort (null = Medium: nothing is sent, the model's own default). Gemma 4 thinks but has no level
+// setting, Llama 4 Scout and Mistral Small do not think: the loop's own thinking rule (isHighEffort) is all they get.
+// (GLM 5.3, Qwen 3.8 27B and GPT-OSS 120B / 20B had rows here until they were taken out on 2026-12-05.)
 const CF_REASONING_EFFORT = {
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { low: "low", high: "high", xhigh: "max", max: "max" },
-    "@cf/zai-org/glm-5.3": { low: "low", medium: "high", high: "high", xhigh: "max", max: "max" },
-    "@cf/qwen/qwen3.8-27b": { low: "low", medium: "medium", high: "xhigh", xhigh: "xhigh", max: "xhigh" },
-    "@cf/openai/gpt-oss-120b": { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
-    "@cf/openai/gpt-oss-20b": { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" },
 };
 const cfReasoningEffort = (model, effort) => CF_REASONING_EFFORT[model]?.[effort || "medium"] || null;
 
@@ -1885,7 +1923,9 @@ const cfReasoningEffort = (model, effort) => CF_REASONING_EFFORT[model]?.[effort
 // thinking_level for Gemini, the model's own reasoning_effort for a Cloudflare model that has one)
 // (a model on Amazon Bedrock the same way: services/bedrock.service.js, with the Effort as the model's own thinking level)
 // (systemBoundary: the length of the system prompt's fixed front, for a Bedrock model that takes cache markers)
-const cloudflareStreamProvider = (model, affinity, effort, systemBoundary) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : isBedrockModel(model) ? bedrockStreamProvider(model, { effort, systemBoundary }) : ({
+// (DeepSeek V4.1 Flash on Google Cloud the same way: services/google-deepseek.service.js, with the Effort as the
+// model's own reasoning_effort)
+const cloudflareStreamProvider = (model, affinity, effort, systemBoundary) => isGeminiModel(model) ? geminiStreamProvider(model, { effort }) : isBedrockModel(model) ? bedrockStreamProvider(model, { effort, systemBoundary }) : isGoogleDeepseekModel(model) ? googleDeepseekStreamProvider(model, { effort }) : ({
     ...(effort !== undefined && cfReasoningEffort(model, effort) ? { body: { reasoning_effort: cfReasoningEffort(model, effort) } } : {}),
     name: "cloudflare",
     url: CF_PICKER_MODELS.get(model) === "openai"
@@ -3007,7 +3047,7 @@ export const streamAskAi = async (req, res) => {
             if (body.fileUrls && body.fileUrls.length > 0) {
                 content += "\n\nAttached Files:\n" + body.fileUrls.join('\n');
                 // Only in the AI's copy of this message (not saved): how to look at a desktop app picture
-                if (inlineImages.length > 0) content += `\n(The ${INLINE_IMAGE_PREFIX} pictures above are in this message. If you can't see them yourself, call analyze_image with that ${INLINE_IMAGE_PREFIX} link as the url. They are not stored: no other tool, link or later message can open them.)`;
+                if (inlineImages.length > 0) content += `\n(The ${INLINE_IMAGE_PREFIX} pictures above are in this message. If you can't see them yourself, call view_image with that ${INLINE_IMAGE_PREFIX} link as the url. They are not stored: no other tool, link or later message can open them.)`;
             }
 
             // Short replies like "okay" or "thanks" go to the AI like any other message: "okay" often means
@@ -3196,7 +3236,7 @@ The user is in ${appMode === "agent" ? "a normal chat, without the side pane" : 
         // Where the user is: the website or the Classgrid desktop app (sent by the app; your own thinking always runs on our servers)
         // (only where commands really run on the computer: not in a desktop cloud project)
         if (body.clientApp === "desktop" && (!whereProject || whereProject.location === "local")) volatilePrompt += `\n\n--- TERMINAL GUIDE (how to run commands on the user's computer; follow it exactly) ---\n${await desktopTerminalGuide()}`;
-        if (body.clientApp === "desktop") volatilePrompt += "\n\n--- WHERE THE USER IS ---\nThe user is using the Classgrid desktop app on their own computer (Windows), not the chat.classgrid.in website. The app's screens run on their computer; your thinking runs on Classgrid's servers. Projects opened from a folder on their computer run your file and terminal tools on that computer. In any chat, to look at a file or folder on this computer (a path like C:\\Users\\name\\Videos\\clip.mp4, or one they ask about), use read_local_file: pictures and videos are shown to you (a video as pictures from across it), PDF, Word, Excel and PowerPoint files come back as their text (a scanned PDF as pictures of its pages), and a folder shows its files; the file also opens beside the chat for the user. In a chat that isn't a project, execute_terminal_command and the background command tools run a real terminal on this computer (PowerShell; Bash through bash -lc '...' when Git Bash is installed), starting in the user's home folder. Do everything on the computer with it, like a developer in their own terminal: move, copy or delete files and folders, and run programs. To create a file use write_project_file, to change one use edit_project_file, to search inside files use search_project (ripgrep, under a second even in huge folders; never search with Get-ChildItem -Recurse, Select-String, dir /s or findstr /s in the terminal: that takes minutes), and to list a folder (or find files by name) use list_project_files, all with full paths. For anything else, use the terminal. Only when read_local_file can't give what you need from a document (for example, processing its data in a script), use Python in the terminal: install the readers once with python -m pip install --quiet --disable-pip-version-check pypdf openpyxl python-docx python-pptx (if Python isn't there, install it with winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements, then use py), then print its text with a short python -c script. Always write a file's full path in the command: the app then opens that file beside the chat for the user (PDF pages, sheets, Word pages, pictures, text). The app asks the user to allow each command first, so just run it; never say you can't open or change files on their computer.\nA link to a file or folder on this computer is its full path, written in backticks (like \`C:\\Users\\name\\Desktop\\report.pdf\`): the app shows it as a link the user clicks to open it. When the user asks for links to files on this computer, find them with the terminal or list_project_files and give their full paths. Never upload files on this computer to the CDN: there is no upload tool here, and the CDN upload instructions are only for files made in the cloud sandbox.\nFor a file on this computer, use read_local_file even where a rule says parse_document or analyze_image (those only read links). The cloud Sandbox's pre-installed libraries are not on this computer: install what a script needs first. Remembered facts and rules go in save_memory here, not create_skill.\nMaking files here (PowerPoint, Word, Excel, CSV, PDF, charts, pictures or any other file): always do it on this computer, on the first try, by writing a script and running it here (Python: python-pptx, python-docx, openpyxl or csv, reportlab or fpdf, matplotlib, Pillow; install what it needs first with python -m pip install --quiet), and save the file in the project folder or the folder the user names, then give its full path. Never use make_office_file, edit_office_file, generate_pdf, generate_pdf_from_db or edit_pdf here: they make files online, for the website. Use them only if the user asks for an online file or a link to share.\nAct, don't deliberate: when a tool can find the answer (list a folder, read a file, run a command, search), call it right away instead of reasoning about what might be there. For a simple request give a simple answer, with no extra steps, uploads or checks the user didn't ask for. If a rule anywhere above names a tool you don't have here (an upload tool, the sandbox, the browser away from the chat page), that rule doesn't apply here: do the simple thing that works with the tools you have, without stopping to think it over." + (body.appMode === "studio" ? "\nIn the desktop app your browser (browser_open and the other browser tools) runs on the user's computer, with their internet, so it can open their own local servers like http://localhost:3000." : "");
+        if (body.clientApp === "desktop") volatilePrompt += "\n\n--- WHERE THE USER IS ---\nThe user is using the Classgrid desktop app on their own computer (Windows), not the chat.classgrid.in website. The app's screens run on their computer; your thinking runs on Classgrid's servers. Projects opened from a folder on their computer run your file and terminal tools on that computer. In any chat, to look at a file or folder on this computer (a path like C:\\Users\\name\\Videos\\clip.mp4, or one they ask about), use read_local_file: pictures and videos are shown to you (a video as pictures from across it), PDF, Word, Excel and PowerPoint files come back as their text (a scanned PDF as pictures of its pages), and a folder shows its files; the file also opens beside the chat for the user. In a chat that isn't a project, execute_terminal_command and the background command tools run a real terminal on this computer (PowerShell; Bash through bash -lc '...' when Git Bash is installed), starting in the user's home folder. Do everything on the computer with it, like a developer in their own terminal: move, copy or delete files and folders, and run programs. To create a file use write_project_file, to change one use edit_project_file, to search inside files use search_project (ripgrep, under a second even in huge folders; never search with Get-ChildItem -Recurse, Select-String, dir /s or findstr /s in the terminal: that takes minutes), and to list a folder (or find files by name) use list_project_files, all with full paths. For anything else, use the terminal. Only when read_local_file can't give what you need from a document (for example, processing its data in a script), use Python in the terminal: install the readers once with python -m pip install --quiet --disable-pip-version-check pypdf openpyxl python-docx python-pptx (if Python isn't there, install it with winget install -e --id Python.Python.3.12 --accept-package-agreements --accept-source-agreements, then use py), then print its text with a short python -c script. Always write a file's full path in the command: the app then opens that file beside the chat for the user (PDF pages, sheets, Word pages, pictures, text). The app asks the user to allow each command first, so just run it; never say you can't open or change files on their computer.\nA link to a file or folder on this computer is its full path, written in backticks (like \`C:\\Users\\name\\Desktop\\report.pdf\`): the app shows it as a link the user clicks to open it. When the user asks for links to files on this computer, find them with the terminal or list_project_files and give their full paths. Never upload files on this computer to the CDN: there is no upload tool here, and the CDN upload instructions are only for files made in the cloud sandbox.\nFor a file on this computer, use read_local_file even where a rule says parse_document or view_image (those only read links and the cloud Sandbox). The cloud Sandbox's pre-installed libraries are not on this computer: install what a script needs first. Remembered facts and rules go in save_memory here, not create_skill.\nMaking files here (PowerPoint, Word, Excel, CSV, PDF, charts, pictures or any other file): always do it on this computer, on the first try, by writing a script and running it here (Python: python-pptx, python-docx, openpyxl or csv, reportlab or fpdf, matplotlib, Pillow; install what it needs first with python -m pip install --quiet), and save the file in the project folder or the folder the user names, then give its full path. Never use make_office_file, edit_office_file, generate_pdf, generate_pdf_from_db or edit_pdf here: they make files online, for the website. Use them only if the user asks for an online file or a link to share.\nAct, don't deliberate: when a tool can find the answer (list a folder, read a file, run a command, search), call it right away instead of reasoning about what might be there. For a simple request give a simple answer, with no extra steps, uploads or checks the user didn't ask for. If a rule anywhere above names a tool you don't have here (an upload tool, the sandbox, the browser away from the chat page), that rule doesn't apply here: do the simple thing that works with the tools you have, without stopping to think it over." + (body.appMode === "studio" ? "\nIn the desktop app your browser (browser_open and the other browser tools) runs on the user's computer, with their internet, so it can open their own local servers like http://localhost:3000." : "");
         // The Android app sends clientApp "web" with phone: true (its chats are filed with the website's): it is told the
         // user is on the phone and how plugins are connected there (owner, 2026-11-28: the AI sent a phone user to the
         // website's AI Hub)
@@ -3260,7 +3300,7 @@ The user is in ${appMode === "agent" ? "a normal chat, without the side pane" : 
 
         dynamicSystemPrompt += promptBlock("email_messaging|connector:google|connector:microsoft", `\n\nDUPLICATE EMAIL PREVENTION RULE:\nCRITICAL: BEFORE calling 'send_email' or sending an email via 'microsoft_workspace_connector'/'google_workspace_connector', you MUST FIRST cross-check if the email was already sent in the last 15 minutes to prevent spam. For native send_email, use the 'check_email_logs' tool. For Outlook/Google, use 'list_sent_emails' operation. If the email was already sent, DO NOT SEND IT AGAIN. Simply tell the user 'I already sent this email.'`);
 
-        dynamicSystemPrompt += promptBlock("files_docs|image_media", `\n\nFILE ANALYSIS & MULTIMODAL RULE (CRITICAL):\nIf you have a tool available to analyze or read uploaded files, you are COMPLETELY FREE to use it. You MUST NOT skip or refuse to read ANY kind of file (including video, zip files, pptx, pdf, images, code, and everything else). You are NOT limited to PDFs or photos. If a user asks you to read or analyze a file, use your tools to read it immediately. DO NOT say "I cannot read video/zip" — you MUST use your tools to extract and process the data!\nIMPORTANT PARALLEL EXECUTION RULE: You are STRICTLY FORBIDDEN from calling multiple analysis tools (e.g. analyze_image and analyze_video) at the same time in parallel. You MUST call them sequentially, one at a time. Wait for the result of the first tool before calling the next one!`);
+        dynamicSystemPrompt += promptBlock("files_docs|image_media", `\n\nFILE ANALYSIS & MULTIMODAL RULE (CRITICAL):\nIf you have a tool available to analyze or read uploaded files, you are COMPLETELY FREE to use it. You MUST NOT skip or refuse to read ANY kind of file (including video, zip files, pptx, pdf, images, code, and everything else). You are NOT limited to PDFs or photos. If a user asks you to read or analyze a file, use your tools to read it immediately. DO NOT say "I cannot read video/zip" — you MUST use your tools to extract and process the data!\nIMPORTANT PARALLEL EXECUTION RULE: You are STRICTLY FORBIDDEN from calling multiple analysis tools (the tools that read a picture, a video or a document) at the same time in parallel. You MUST call them sequentially, one at a time. Wait for the result of the first tool before calling the next one!`);
 
         dynamicSystemPrompt += promptBlock("off", `\n\nTOOL ERROR REPORTING RULE (CRITICAL):\nIf you execute ANY tool and receive an error message back (e.g., 'Error from Cloudflare API', 'Failed to fetch', 'Invalid Input'), DO NOT panic, do not stop generating, and do not try the exact same broken action in an infinite loop. You MUST immediately output a message to the user saying exactly: "I encountered a technical error: [insert exact error message]. Please report this to Nikhil (nikhil.shinde@classgrid.in) so he can fix the backend."`);
 
@@ -4041,7 +4081,7 @@ When you work through a Project Execution Plan, keep its steps up to date with t
 These calls are cheap: make them in the same turn as your other tool calls (for example together with the run_code call that does the step), never as a separate turn. Do not mention them in your reply.`);
 
         dynamicSystemPrompt += promptBlock("files_docs|image_media", `\n\nDOCUMENT RETRIEVAL RULE:
-CRITICAL: If a user asks a specific question about a document, PDF, or image, and you do not have the exact raw text in your immediate memory, you MUST use the \`recall_session_context\` tool first to get the list of previously read file URLs. Then, you MUST use \`parse_document\` or \`analyze_image\` to fetch and read the document/image AGAIN. 
+CRITICAL: If a user asks a specific question about a document, PDF, or image, and you do not have the exact raw text in your immediate memory, you MUST use the \`recall_session_context\` tool first to get the list of previously read file URLs. Then, you MUST fetch and read the document/image AGAIN: a document with \`parse_document\`, an image with \`view_image\` (its link as url). 
 DO NOT restart the Google Classroom search workflow (list courses, assignments, etc.) to find a file you already read earlier in the chat. Use recall_session_context to grab the URL instantly! You are STRICTLY FORBIDDEN from guessing or answering based on your general pre-trained knowledge. If you don't have the text, fetch it!`);
         dynamicSystemPrompt += promptBlock("off", `\n\nRATE LIMIT & SERVER LOG RULE:
 CRITICAL: If you encounter any server logs or errors regarding a 429 Rate Limit from Mistral, DO NOT output these errors to the user. Treat them as expected backend token exhaustion and proceed silently.`);
@@ -4055,8 +4095,8 @@ When using the 'create_schedule' tool, DO NOT explicitly tell the user that you 
 3. Only show the final result: Provide the clean, finished result (like the final download link) without narrating the messy intermediate steps.
 4. No confusing error narratives: If you must mention an error, make it extremely brief and only if it actually prevented the final outcome.`);
 
-        // Claude reads attached images and PDFs natively (Cloudflare models keep the OCR / analyze_image rules above).
-        dynamicSystemPrompt += promptBlock("claude+files_docs|image_media", `\n\nNATIVE VISION: You can see attached images and read attached PDFs directly in the message. Answer from them right away; use parse_document or analyze_image only for files that are not attached directly (for example a link from an earlier message).`);
+        // Claude reads attached images and PDFs natively (a model that can't see keeps the analyze_image rules above).
+        dynamicSystemPrompt += promptBlock("claude+files_docs|image_media", `\n\nNATIVE VISION: You can see attached images and read attached PDFs directly in the message. Answer from them right away; use parse_document (a document) or view_image (an image: its link as url) only for files that are not attached directly (for example a link from an earlier message).`);
 
         dynamicSystemPrompt += promptBlock("off", `\n\nCLASSGRID TALK & SUPPORT RULE:
 CRITICAL: When asked "What can you do?", NEVER say you can help with "Support" or "Classgrid Talk". You are an AI assistant, NOT a support portal. Students do not need Classgrid Talk.
@@ -4191,6 +4231,10 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
         // 🚨 AI WARNING: DO NOT ADD NEW MODELS OR CHANGE EXISTING MODELS WITHOUT THE PLATFORM OWNER'S APPROVAL 🚨
         // Approved chat models: DeepSeek V4 Pro (main) and DeepSeek V4 Flash (simple messages), see pickChatModel;
         // Mistral is the last-resort fallback. USING LLAMA IS STRICTLY FORBIDDEN (OTHER THAN FOR VISION).
+        // (2026-12-05, owner: "remove all text models right now, keep Ergo only". Mistral Nemo, the last-resort model
+        // of this list, reads no pictures, so it is taken out: the list is DeepSeek V4.1 Flash alone. This list is
+        // only asked when every streamed attempt has failed; with no model left in it the answer ends with the note
+        // that it could not be finished, as it does when every model of the list fails.)
         const llmConfig = {
             timeoutMs: 300000,
             providers: [
@@ -4200,13 +4244,6 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                     apiKey: process.env.CLOUDFLARE_WORKERS_AI_TOKEN || "",
                     model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017",
                     timeoutMs: 300000
-                },
-                {
-                    name: "mistral",
-                    url: "https://api.mistral.ai/v1/chat/completions",
-                    apiKey: process.env.MISTRAL_API_KEY || process.env.MISTRAL_API_KEY_2 || "",
-                    model: "open-mistral-nemo",
-                    timeoutMs: 60000
                 }],
             verbose: true,
             maxToolDepth: 1000,
@@ -4305,7 +4342,8 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                     type: "function",
                     function: {
                         name: "analyze_image",
-                        description: "Analyzes an image URL (.jpg, .png) using the Cloudflare Vision AI model. Works on ANY image link, including images YOU generated earlier in this chat (the link in an [IMAGE_GENERATION_COMPLETE: ... | link] line): never tell the user you can't see your own image, open it with this tool instead. NEVER use terminal OCR for images, ALWAYS use this tool. You must pass the image URL and the user's specific question about the image.",
+                        // (sent only to a model that can't see images, Ergo: NO_ANALYZE_IMAGE above)
+                        description: "You cannot see images yourself: this tool looks at one for you. Analyzes an image URL (.jpg, .png) using the Cloudflare Vision AI model. Works on ANY image link, including images YOU generated earlier in this chat (the link in an [IMAGE_GENERATION_COMPLETE: ... | link] line): never tell the user you can't see your own image, open it with this tool instead. NEVER use terminal OCR for images, ALWAYS use this tool. You must pass the image URL and the user's specific question about the image.",
                         parameters: {
                             type: "object",
                             properties: {
@@ -4316,11 +4354,14 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                         }
                     }
                 },
+                // (every model: a Sandbox picture or an image link, shown to a model that sees and described to one
+                // that can't; its definition is above, VIEW_IMAGE_TOOL)
+                VIEW_IMAGE_TOOL,
                 {
                     type: "function",
                     function: {
                         name: "parse_document",
-                        description: "Downloads a document URL and extracts its text: PDF, Word (.docx), PowerPoint (.pptx, slide by slide with speaker notes), Excel (.xlsx, .xls), CSV and text files. Long documents come in parts: call again with part: 2, 3, ... when the result says so. DO NOT use this for images. Use analyze_image for images.",
+                        description: "Downloads a document URL and extracts its text: PDF, Word (.docx), PowerPoint (.pptx, slide by slide with speaker notes), Excel (.xlsx, .xls), CSV and text files. Long documents come in parts: call again with part: 2, 3, ... when the result says so. DO NOT use this for images. Look at an image with view_image.",
                         parameters: {
                             type: "object",
                             properties: {
@@ -4696,7 +4737,9 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 // cat of it) is sent to the reader instead.
                 // (while Cloudflare is capped, see claudeByCap: the Claude model for small jobs reads, Haiku unless the
                 // Model manager has it off)
-                const READER_MODELS = claudeByCap && capSmallModel ? [capSmallModel] : ["@cf/deepseek-ai/deepseek-v4.1-flash-1017", HELPER_GLM_MODEL];
+                // (GLM 5.3 was the reader's backup until 2026-12-05: a failed read goes on with the stand-ins inside the
+                // loop: the same model on Google Cloud when the cap refuses it, then Gemini, then Claude Haiku)
+                const READER_MODELS = claudeByCap && capSmallModel ? [capSmallModel] : ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"];
                 const READER_MIN_LINES = Number(process.env.READER_MIN_LINES) || 350;
                 const readerOn = pricesFor(typeof body.selectedModel === "string" ? body.selectedModel : "auto").input > pricesFor(READER_MODELS[0]).input;
                 const READER_PIECE_LINES = 150;
@@ -4970,8 +5013,9 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                             const w = wanted.toLowerCase();
                             const byName = Object.entries(MODEL_DISPLAY_NAMES).find(([, name]) => name.toLowerCase() === w)?.[0];
                             const id = allowed.find((m) => m.toLowerCase() === w) || (byName && allowed.includes(byName) ? byName : "");
-                            const defaults = [CF_FLASH_MODEL, "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", HELPER_GLM_MODEL];
-                            return id || [defaults[i], ...defaults].find((m) => m && !offModels.includes(m) && helperMayUse(m)) || HELPER_GLM_MODEL;
+                            // (the fifth helper's default was GLM 5.3 until 2026-12-05)
+                            const defaults = [CF_FLASH_MODEL, "claude-haiku-5-5", "claude-opus-5-5", "claude-sonnet-5-5", CF_FLASH_MODEL];
+                            return id || [defaults[i], ...defaults].find((m) => m && !offModels.includes(m) && helperMayUse(m)) || CF_FLASH_MODEL;
                         };
                         // Why a helper runs on another model than the one the main AI asked for (the plan has no Claude, the
                         // model is not in the plan, the week's Claude credits are used up...). It was swapped without a word.
@@ -5137,7 +5181,9 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                                     // (a long tool's stages are kept on this step of the helper, which the Agent map
                                     // shows: utils/tool-stages.js)
                                     const stageOfStep = (stage) => { if (!Array.isArray(step.stages)) step.stages = []; putStage(step.stages, stage); };
-                                    try { out = await withStages(stageOfStep, () => llmConfig.toolHandlers[n](a, { fromHelper: true })); } catch (e) { out = `Error: ${e?.message || e}`; }
+                                    // (sees: whether the model working on this helper now sees images, so view_image
+                                    // hands it the picture itself or its description)
+                                    try { out = await withStages(stageOfStep, () => llmConfig.toolHandlers[n](a, { fromHelper: true, sees: modelSees(h.nowModel || h.model) })); } catch (e) { out = `Error: ${e?.message || e}`; }
                                     emitHelper({ helper: i, id, result: shownStepResult(out, 6000) });
                                     helperStepDone(step, out);
                                     return withInbox(out);
@@ -5149,9 +5195,11 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                                 const rulesGiven = new Set(); // the groups whose rules this helper already has
                                 liveHandlers[LOAD_TOOLS_NAME] = async (a) => {
                                     const got = loadHelperGroups({ shared: sharedTools.shared, defs, groups: sharedTools.groups, wanted: a?.groups });
+                                    // (analyze_image is not sent to a model that sees images, so it is not named to it either)
+                                    got.toolNames = namesForModel(got.toolNames, modelSees(h.nowModel || h.model));
                                     // (the rules the main AI's prompt has for these tools come with them, as they do for the main AI)
                                     const fresh = groupsWithRules(got.loaded).filter((g) => !rulesGiven.has(g));
-                                    const rules = fresh.length ? promptBlocksForGroups(fullPromptText, fresh, { activeGroups: rulesGiven, isClaude: CLAUDE_CHAT_MODELS.has(h.nowModel || h.model), isStaff: toolPlan.staff }) : "";
+                                    const rules = fresh.length ? promptBlocksForGroups(fullPromptText, fresh, { activeGroups: rulesGiven, isClaude: CLAUDE_CHAT_MODELS.has(h.nowModel || h.model), sees: modelSees(h.nowModel || h.model), isStaff: toolPlan.staff }) : "";
                                     for (const g of fresh) rulesGiven.add(g);
                                     return `${got.loaded.length ? `Loaded: ${got.loaded.join(", ")}. You can now use: ${got.toolNames.join(", ")}.` : "Nothing loaded."}${got.denied.length ? ` Not available: ${got.denied.join(", ")}.` : ""}${rules ? `\n\nRules for these tools (written for the main AI: where they speak of the user, your reader is the main AI):\n${rules}` : ""}`;
                                 };
@@ -5164,7 +5212,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
 You work on the user's own Windows computer through their Classgrid desktop app, not on a project: always use full paths (like C:\\Users\\name\\Documents\\notes.txt). read_local_file looks at any file (pictures and videos too) or folder; list_project_files lists a folder; search_project searches inside the files of a folder.${h.canEdit ? " write_project_file creates a file, edit_project_file changes one, and execute_terminal_command runs PowerShell commands (start_background_command for servers)." : ""} The user is asked to allow each step.` : "";
                             // A project helper has the desktop app's file reader too (services/helper-tools.js HELPER_ALWAYS_TOOLS):
                             // told how to look at a picture, so it never guesses a design it was given as pictures
-                            const picturesNote = !onComputer && !h.browser && sharedNames.has("read_local_file") ? "\n\nTo look at a picture or a video on the user's computer (a screenshot, a frame taken from a video, a design to copy), call read_local_file with its full path, like C:\\Users\\name\\Pictures\\screen.png: it shows you the picture itself, inside the project folder and outside it. view_project_file reads text only, and analyze_image takes a web link, not a path on the computer. When your task points to pictures, look at them before you build from them; if one cannot be opened, tell the main AI (tell_main) instead of guessing what it shows." : "";
+                            const picturesNote = !onComputer && !h.browser && sharedNames.has("read_local_file") ? "\n\nTo look at a picture or a video on the user's computer (a screenshot, a frame taken from a video, a design to copy), call read_local_file with its full path, like C:\\Users\\name\\Pictures\\screen.png: it shows you the picture itself, inside the project folder and outside it. view_project_file reads text only, and view_image takes a web link or a Sandbox path, not a path on the computer. When your task points to pictures, look at them before you build from them; if one cannot be opened, tell the main AI (tell_main) instead of guessing what it shows." : "";
                             const typeNote = h.role ? `Your role (helper type "${h.type}"): ${h.role}\n\n` : "";
                             const worktreeNote = h.wt ? `\n\nYou work in your own copy of the project (a git worktree) on the branch ${h.wt.branch}, so other helpers can't touch your files. When you are done, commit your work there with execute_terminal_command (git add -A; git commit -m "<what you did>") and say the branch in your report.` : "";
                             const system = typeNote + (h.browser ? BROWSER_WORKER_SYSTEM : h.canEdit
@@ -5173,7 +5221,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             await sleep(i * 1500); // start a little apart, so the model service isn't hit all at once
                             emitHelper({ helper: i, state: "running" });
                             // The picked model first; if it fails, Claude Haiku 5.5 takes over (owner, 2026-11-28: Cloudflare
-                            // failures go to Haiku only, never Sonnet), then GLM 5.3
+                            // failures go to Haiku only, never Sonnet), then DeepSeek V4.1 Flash (GLM 5.3 until 2026-12-05)
                             // The Browser worker has to see the page: a model that can't see images is swapped for DeepSeek V4.1 Flash
                             const pickedFirst = h.browser && !CLAUDE_CHAT_MODELS.has(h.model) && !CF_VISION_MODELS.has(h.model) ? "@cf/deepseek-ai/deepseek-v4.1-flash-1017" : h.model;
                             // Cloudflare's free Neurons of the day are used up: a helper on a Cloudflare model works on Claude
@@ -5183,7 +5231,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             const firstModel = helperStand || pickedFirst;
                             // (Claude Haiku takes over only where a helper may run on Claude: helperMayUse; a failing Cloudflare
                             // round already goes to Haiku inside streamChat, capStandIn)
-                            const models = [...new Set([firstModel, CLAUDE_CHAT_MODELS.has(firstModel) || !helperMayUse("claude-haiku-5-5") ? HELPER_GLM_MODEL : "claude-haiku-5-5", HELPER_GLM_MODEL])].filter((m, k) => k === 0 || !offModels.includes(m));
+                            const models = [...new Set([firstModel, CLAUDE_CHAT_MODELS.has(firstModel) || !helperMayUse("claude-haiku-5-5") ? CF_FLASH_MODEL : "claude-haiku-5-5", CF_FLASH_MODEL])].filter((m, k) => k === 0 || !offModels.includes(m));
                             let lastError = "";
                             // When every model failed, the helper restarts by itself (up to 2 more times), carrying on from
                             // the files it already made
@@ -5237,10 +5285,10 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                         // (extra: the conversation of a later round, see the messages that came too late below)
                                         const askHelper = (extra = {}) => CLAUDE_CHAT_MODELS.has(model)
                                             // (the desktop app drives each helper's loop too, like the main answer's: local-loop.service.js)
-                                            ? streamClaudeChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), model, toolsNow: () => defs, answerAtDepthLimit: true, maxContinuations: 3, toolDriver: localLoop ? localLoop.driverFor(h.no) : null })
+                                            ? streamClaudeChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), model, toolsNow: () => defs.filter(notAnalyzeImage), answerAtDepthLimit: true, maxContinuations: 3, toolDriver: localLoop ? localLoop.driverFor(h.no) : null })
                                             // (capStandIn: the cap refuses a round of this helper, or its Cloudflare model fails twice: Claude Haiku goes on with its work from where it
                                             // stands, instead of the helper starting again on the next model)
-                                            : streamChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), geminiStandIn: geminiStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), capStandIn: capStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), provider: cloudflareStreamProvider(model, `${sessionId || "x"}-helper-${h.no}`), seesImages: CF_VISION_MODELS.has(model), maxTokens: 8192, maxContinuations: 6, answerAtDepthLimit: true, toolDriver: localLoop ? localLoop.driverFor(h.no) : null }); // a long report keeps going instead of being cut
+                                            : streamChat({ ...helperArgs, ...extra, ...meterHooks(model, `Helper ${h.no}`), geminiStandIn: geminiStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), capStandIn: capStandInFor("helper", `Helper ${h.no}`, (m) => { h.nowModel = m; return {}; }), provider: cloudflareStreamProvider(model, `${sessionId || "x"}-helper-${h.no}`), seesImages: CF_VISION_MODELS.has(model), excludeTools: CF_VISION_MODELS.has(model) ? NO_ANALYZE_IMAGE : undefined, maxTokens: 8192, maxContinuations: 6, answerAtDepthLimit: true, toolDriver: localLoop ? localLoop.driverFor(h.no) : null }); // a long report keeps going instead of being cut
                                         // A helper on a Claude model of the plan is charged the plan's way, counted on the Claude credits too
                                         // (chargeClaudePool). Not a Claude stand-in for capped Cloudflare (helperStand, or r.standIn in
                                         // the middle of the job): the system's choice, charged like the model it stands in for.
@@ -5935,10 +5983,44 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                     },
                     // Every model (see VIEW_IMAGE_TOOL): returns the sandbox image itself to a model that sees it with its
                     // own vision, and what is in it, in words, to a model that can't see.
-                    view_image: async (args) => {
+                    // (ctx: a helper's step says whether the helper's own model sees images)
+                    view_image: async (args, ctx) => {
+                        const sees = ctx?.fromHelper ? ctx.sees === true : modelSeesImages;
                         const path = String(args?.sandboxFilePath || "").trim();
+                        // An image by its link (owner, 2026-12-05: analyze_image, which opened links, is Ergo's only now, so
+                        // this is how every model that sees looks at an image that is not attached to the message)
+                        const link = String(args?.url || "").trim();
+                        if (link && !path) {
+                            const question = String(args?.question || "").trim() || "Describe this image in detail: what it shows, the people and objects in it, their colours, and any text in it.";
+                            // A model that can't see images gets what is in the picture, in words, from the vision reader
+                            if (!sees) {
+                                const seen = await llmConfig.toolHandlers.analyze_image({ url: link, question });
+                                return `You can't see images yourself, so the vision reader looked at it for you.\n${typeof seen === "string" ? seen : String(seen?.text ?? seen)}`;
+                            }
+                            try {
+                                // A picture sent from the desktop app with this message: read from the request, never fetched
+                                const inline = findInlineImage(inlineImages, link);
+                                if (!inline && link.includes(INLINE_IMAGE_PREFIX)) return "This picture was sent from the desktop app with an earlier message and is not stored, so it can't be opened again. Ask the user to paste it again if you need it.";
+                                let buffer;
+                                if (inline) buffer = Buffer.from(inline.dataUrl.slice(inline.dataUrl.indexOf(",") + 1), "base64");
+                                else {
+                                    // (https only, and never an address inside Classgrid's own network: custom-mcp.service.js)
+                                    const { safeFetch } = await import("../services/custom-mcp.service.js");
+                                    const response = await safeFetch(link, { headers: { "User-Agent": "Mozilla/5.0" }, signal: AbortSignal.timeout(30000) });
+                                    if (!response.ok) return `FAILED: the image link could not be opened (HTTP ${response.status}).`;
+                                    buffer = Buffer.from(await response.arrayBuffer());
+                                    try { await redis.rpush(`ai:chat:files:${sessionId}`, link); await redis.expire(`ai:chat:files:${sessionId}`, 86400); } catch { /* the list of this chat's files is only a convenience */ }
+                                }
+                                const { imageTypeOf } = await import("../services/cap-fallback.service.js");
+                                if (!imageTypeOf(buffer)) return "FAILED: that link is not a .png, .jpg, .gif or .webp image. A document is read with parse_document, a web page with open_url.";
+                                if (buffer.length > 3.75 * 1024 * 1024) return `FAILED: the image is ${(buffer.length / 1048576).toFixed(1)} MB; the limit is 3.75 MB.`;
+                                return { text: `The image (${Math.round(buffer.length / 1024)} KB) is attached below. Look at it yourself; describe only what you actually see.`, images: [{ data: buffer.toString("base64") }] };
+                            } catch (e) {
+                                return `FAILED to open the image link: ${e.message}`;
+                            }
+                        }
                         if (!/^\/data\/[\w./ -]+\.(png|jpe?g|gif|webp)$/i.test(path) || path.includes("..")) {
-                            return "FAILED: sandboxFilePath must be a .png, .jpg, .gif or .webp file under /data/ (e.g. /data/frames/f_03.jpg).";
+                            return "FAILED: give sandboxFilePath, a .png, .jpg, .gif or .webp file under /data/ (e.g. /data/frames/f_03.jpg), or url, the https link of an image.";
                         }
                         if (!/^[\w-]+$/.test(String(sessionId))) return "FAILED: no sandbox for this chat yet. Create the image with run_code first.";
                         const hostFilePath = `${await sandboxDataDir(sessionId)}/${path.slice("/data/".length)}`;
@@ -5962,7 +6044,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             // A model that can't see images gets what is in the picture, in words: the picture goes to
                             // Classgrid's own storage and the vision reader looks at it (analyze_image). Every model has
                             // this tool (owner, 2026-12-05), so it has to work for every model
-                            if (!modelSeesImages) {
+                            if (!sees) {
                                 const mime = /\.png$/i.test(path) ? "image/png" : /\.gif$/i.test(path) ? "image/gif" : /\.webp$/i.test(path) ? "image/webp" : "image/jpeg";
                                 const { uploadBufferToR2 } = await import("../config/r2Client.js");
                                 const link = await uploadBufferToR2(Buffer.from(stdout.trim(), "base64"), path.split("/").pop(), mime);
@@ -6017,7 +6099,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                 return "No files were processed in this session yet.";
                             }
                             const uniqueFiles = [...new Set(files)];
-                            return "Here are the files processed in this session:\n" + uniqueFiles.map((f, i) => `${i + 1}. ${f}`).join("\n") + "\n\nYou can now use parse_document or analyze_image on these URLs to read them again.";
+                            return "Here are the files processed in this session:\n" + uniqueFiles.map((f, i) => `${i + 1}. ${f}`).join("\n") + "\n\nYou can now read them again: parse_document for a document, view_image (the link as url) for an image.";
                         } catch (e) {
                             return `FAILED to recall context: ${e.message}`;
                         }
@@ -6232,7 +6314,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                     // (the backup image maker only makes squares: the model is told when the shape it asked for was not made)
                                     const askedShape = args.aspect_ratio ? eleven.imageShape(args.aspect_ratio) : "";
                                     const squareNote = askedShape && json.aspectRatio && json.aspectRatio !== askedShape ? `The picture came out square, not ${askedShape}: the usual image maker could not make it this time and the other one only makes squares. Tell the user in a few words. ` : "";
-                                    return `${squareNote}${json.paidFromCredits ? paidFromCreditsNote("picture", json.plan === "their" ? "" : json.plan).trim() + " " : ""}The image is ready and the app already shows it to the user at the top of your reply. Do not write its link, any [IMAGE_GENERATION...] marker or a Markdown image. Continue your answer normally: briefly describe the image, offer changes, and finish any other part of the user's request. If you need to look at this image again later (to describe, check or compare it), open it with analyze_image using this link (for the tool only, never in your reply): ${json.imageUrl}; never say you can't see it.`;
+                                    return `${squareNote}${json.paidFromCredits ? paidFromCreditsNote("picture", json.plan === "their" ? "" : json.plan).trim() + " " : ""}The image is ready and the app already shows it to the user at the top of your reply. Do not write its link, any [IMAGE_GENERATION...] marker or a Markdown image. Continue your answer normally: briefly describe the image, offer changes, and finish any other part of the user's request. If you need to look at this image again later (to describe, check or compare it), open it with view_image, with this link as url (for the tool only, never in your reply): ${json.imageUrl}; never say you can't see it.`;
                                 }
                                 if (json.code === 'IMAGE_LIMIT_REACHED') {
                                     // The weekly image limit is final: no retries and no other way of making the picture
@@ -7405,7 +7487,12 @@ You work on the user's own Windows computer through their Classgrid desktop app,
 
         // The rulebook follows the tools: only blocks for the loaded groups are sent (docs/AI_TOKEN_ROOT_CAUSE.md).
         const isClaudeRequest = CLAUDE_CHAT_MODELS.has(typeof body.selectedModel === "string" ? body.selectedModel : "");
-        const promptCtx = { activeGroups: new Set(toolPlan.activeGroupIds), isClaude: isClaudeRequest, isStaff: toolPlan.staff };
+        // (sees: whether the model that answers sees images itself. The rules about pictures differ: a model that
+        // sees is told to look itself and to open an image link with view_image; only a model that can't see, Ergo,
+        // is told about analyze_image, the tool only it gets. Set again when the answering model is known or
+        // changes: setPromptSight below. Auto's model sees.)
+        const pickedByName = typeof body.selectedModel === "string" && CF_PICKER_MODELS.has(body.selectedModel) ? body.selectedModel : "";
+        const promptCtx = { activeGroups: new Set(toolPlan.activeGroupIds), isClaude: isClaudeRequest, sees: isClaudeRequest || !pickedByName || CF_VISION_MODELS.has(pickedByName), isStaff: toolPlan.staff };
         const fullPromptText = dynamicSystemPrompt + volatilePrompt;
         const staticSystemPrompt = filterPromptBlocks(dynamicSystemPrompt, promptCtx);
         const systemCacheBoundary = staticSystemPrompt.length;
@@ -7440,6 +7527,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 for (const t of fullToolList) {
                     const name = t.function.name;
                     if (!group.tools.includes(name)) continue;
+                    // (analyze_image is only for a model that can't see images, Ergo: utils/image-tools.js)
+                    if (!namesForModel([name], promptCtx.sees !== false).length) continue;
                     toolNames.push(name);
                     if (!activeToolList.some(a => a.function.name === name)) activeToolList.push(t);
                 }
@@ -7897,6 +7986,13 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             promptCtx.isClaude = false;
             messages[0] = { role: "system", content: filterPromptBlocks(dynamicSystemPrompt, promptCtx) + filterPromptBlocks(volatilePrompt, promptCtx) + strictRule + whereYouWork };
         };
+        // The same for the rules about pictures, when the model that answers now sees images and the prompt was built
+        // for one that can't, or the other way round (the next model tried after Ergo; the last-resort list)
+        const setPromptSight = (sees) => {
+            if (promptCtx.sees === !!sees) return;
+            promptCtx.sees = !!sees;
+            messages[0] = { role: "system", content: filterPromptBlocks(dynamicSystemPrompt, promptCtx) + filterPromptBlocks(volatilePrompt, promptCtx) + strictRule + whereYouWork };
+        };
 
         // The tool list a Claude model gets (a Claude answer, and the stand-in that finishes a Cloudflare model's answer
         // when the daily cap refuses a round): every allowed tool, with only the loaded ones in its context; the rest
@@ -7905,8 +8001,12 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             // view_image is every model's (the other models get it where their answer starts); it is loaded whenever the sandbox tools are.
             // (not on the desktop on the user's computer: view_image reads the cloud sandbox only)
             const sandboxImages = !(onComputer || chatProject?.location === "local");
-            let tools = sandboxImages && toolPlan.allowedToolNames.has("run_code") ? [...fullToolList, VIEW_IMAGE_TOOL] : fullToolList;
+            // (view_image is one of the image tools now, so it may be in the full list already)
+            let tools = sandboxImages && toolPlan.allowedToolNames.has("run_code") && !fullToolList.includes(VIEW_IMAGE_TOOL) ? [...fullToolList, VIEW_IMAGE_TOOL] : fullToolList;
             let loadedNames = sandboxImages && toolPlan.loadedNames.has("run_code") ? new Set([...toolPlan.loadedNames, "view_image"]) : toolPlan.loadedNames;
+            // Claude sees images itself: it never gets analyze_image (owner, 2026-12-05: that tool is Ergo's only,
+            // NO_ANALYZE_IMAGE). It opens an image link with view_image, which is loaded wherever analyze_image was.
+            ({ tools, loadedNames } = seeingModelTools(tools, loadedNames));
             // Studio: the Planner's browser tools (scratchpad, look at the live page)
             if (body.appMode === "studio") {
                 // (without the live browser's tools while that feature flag is off)
@@ -7918,7 +8018,10 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         };
 
         // (while the Cloudflare daily Neuron cap is reached, the shared client gets the list without the Cloudflare models)
-        const client = createLLMClient({ ...llmConfig, providers: await providersWithoutCappedCloudflare(llmConfig.providers) });
+        // (its tool list is read when it is asked, without analyze_image: its model, DeepSeek V4.1 Flash, is not Ergo.
+        // It is given no pictures here, so view_image describes a picture to it in words: modelSeesImages is set to
+        // false before it is asked)
+        const client = createLLMClient({ ...llmConfig, providers: await providersWithoutCappedCloudflare(llmConfig.providers), get tools() { return llmConfig.tools.filter(notAnalyzeImage); } });
 
         let requestAborted = false;
         const streamAbort = new AbortController();
@@ -7943,7 +8046,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 emit: (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); },
                 onStop: () => { requestAborted = true; streamAbort.abort(); },
                 // (a desktop picture sent with it, a data: URL, becomes a desktop-image: link the AI opens with
-                // analyze_image, like a picture sent with a question; it is never stored)
+                // view_image (analyze_image for Ergo), like a picture sent with a question; it is never stored)
                 onSay: (note) => {
                     const files = Array.isArray(note?.files) ? note.files.filter((f) => f && typeof f.url === "string") : [];
                     // More files than the plan allows in one message: not taken here; the app sends it when the
@@ -8322,6 +8425,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                             // A model that sees images gets the attached images inside the newest user message (like Claude)
                             const sees = CF_VISION_MODELS.has(model);
                             modelSeesImages = sees;
+                            // (the rules about pictures in the system prompt are this model's: setPromptSight)
+                            setPromptSight(sees);
                             let modelMessages = foldPerMessageNotes(messages);
                             let imageParts = [];
                             if (sees) {
@@ -8338,6 +8443,9 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                             // "all models get all tools"; it went to the models marked as seeing only). A model that can't
                             // see gets what is in the picture, in words (the view_image handler)
                             if (!(onComputer || chatProject?.location === "local") && toolPlan.allowedToolNames.has("run_code") && !llmConfig.tools.some((t) => t?.function?.name === "view_image")) llmConfig.tools.push(VIEW_IMAGE_TOOL);
+                            // (and wherever the image tools are loaded for a model that sees: view_image is how it opens
+                            // an image link, since analyze_image is not sent to it)
+                            if (sees && toolPlan.allowedToolNames.has("view_image") && llmConfig.tools.some((t) => t?.function?.name === "analyze_image") && !llmConfig.tools.some((t) => t?.function?.name === "view_image")) llmConfig.tools.push(VIEW_IMAGE_TOOL);
                             // Studio: the main AI's browser tools, the same for every model (owner, 2026-12-05: "all models
                             // get all tools"; a model that can't see images had only the scratchpad and the page's text).
                             // Its system prompt says how a model that can't see the screenshots uses them (withStudioBrowser)
@@ -8358,11 +8466,15 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 provider: cloudflareStreamProvider(model, sessionId, thinking, systemBoundary),
                                 messages: modelMessages,
                                 seesImages: sees,
-                                // (analyze_image stays in the list on picture turns too: a tool list that differs from the last
-                                // message's empties the prompt cache; the model looks at an attached picture directly anyway)
-                                excludeTools: undefined,
-                                // The answer must not stop: a round that keeps failing moves on to these models
-                                fallbackProviders: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017", HELPER_GLM_MODEL, "@cf/qwen/qwen3.8-27b"].filter((m) => m !== model).map((m) => cloudflareStreamProvider(m, sessionId)),
+                                // analyze_image is never sent to a model that sees images (owner, 2026-12-05: "only and
+                                // only Ergo will get analyze_image", NO_ANALYZE_IMAGE above). The same on every turn of a
+                                // model, so its tool list and prompt cache stay as they are from message to message.
+                                excludeTools: sees ? NO_ANALYZE_IMAGE : undefined,
+                                // The answer must not stop: a round that keeps failing moves on to this model (GLM 5.3
+                                // and Qwen 3.8 27B were in the list until they were taken out on 2026-12-05). It sees
+                                // images, so its own rounds never carry analyze_image, even in Ergo's answer
+                                // (provider.excludeTools, llm-stream.js).
+                                fallbackProviders: ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"].filter((m) => m !== model).map((m) => ({ ...cloudflareStreamProvider(m, sessionId), excludeTools: NO_ANALYZE_IMAGE })),
                                 // The thinking picker: Deep thinks every step; Normal plans on the first step and goes
                                 // straight on after each tool result (those steps were 8-23 s of thinking each); Fast never thinks
                                 thinking: isHighEffort(thinking) ? "all" : thinking === "low" ? "none" : "first",
@@ -8397,14 +8509,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                 capStandIn: capStandInFor(pickChatModel(body) === CF_PRO_MODEL ? "hard" : "simple", "Agent", () => {
                                     claudeByCap = true;
                                     const setup = claudeToolSetup();
-                                    const claudeCtx = { ...promptCtx, isClaude: true };
+                                    const claudeCtx = { ...promptCtx, isClaude: true, sees: true };
                                     const fixed = filterPromptBlocks(dynamicSystemPrompt, claudeCtx);
                                     const prompt = [{ role: "system", content: fixed + filterPromptBlocks(volatilePrompt, claudeCtx) + strictRule + whereYouWork }];
                                     return {
                                         system: (body.appMode === "studio" && body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser") ? withStudioBrowser(prompt, true) : prompt)[0].content,
                                         systemCacheBoundary: fixed.length,
                                         tools: setup.tools,
-                                        loadedToolNames: new Set([...setup.loadedNames, ...llmConfig.tools.map((t) => t?.function?.name).filter(Boolean)]),
+                                        loadedToolNames: new Set([...setup.loadedNames, ...llmConfig.tools.filter(notAnalyzeImage).map((t) => t?.function?.name).filter(Boolean)]),
                                         groupNeedingLoad,
                                     };
                                 }),
@@ -8447,7 +8559,10 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     if (!streamed) setModelIdentity(null, false, {});
                 }
 
-                if (!streamed) rebuildPromptForCloudflare(); // the SDK fallback runs Cloudflare/Mistral models
+                if (!streamed) rebuildPromptForCloudflare(); // the SDK fallback runs a Cloudflare model
+                // (the last-resort list is given no pictures: its prompt is the one for a model that can't see, and
+                // view_image describes a picture to it in words)
+                if (!streamed) { setPromptSight(false); modelSeesImages = false; }
                 if (streamed?.stoppedForBudget) limitEnded = true; // all the user's AI usage ran out during this answer
                 answer = streamed
                     ? streamed.answer
@@ -8637,7 +8752,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     AiUsageLog.create({
                         organization_id: orgId || null,
                         userId: userId,
-                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) ? 'google' : isBedrockModel(usedModel) ? 'bedrock' : 'cloudflare',
+                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) || isGoogleDeepseekModel(usedModel) ? 'google' : isBedrockModel(usedModel) ? 'bedrock' : 'cloudflare',
                         model: usedModel,
                         feature: 'chat_ai',
                         promptTokens: inputTokens || 0,

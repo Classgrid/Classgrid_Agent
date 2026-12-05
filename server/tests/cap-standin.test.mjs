@@ -65,7 +65,7 @@ mock.module("../src/services/llm-stream-anthropic.js", {
 
 const { streamChat } = await import("../src/services/llm-stream.js");
 
-const provider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/zai-org/glm-5.3" };
+const provider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/google/gemma-4-26b-a4b-it" };
 const tools = [{ type: "function", function: { name: "lookup", description: "look something up", parameters: { type: "object", properties: { q: { type: "string" } } } } }];
 const messages = [{ role: "system", content: "You are the assistant." }, { role: "user", content: "Find x and tell me." }];
 const toolRound = [
@@ -101,7 +101,7 @@ test("refused at the first round: the stand-in answers, nothing is counted for t
     assert.equal(claudeCalls[0].messages[0].role, "system", "the system prompt goes along");
     assert.equal(r.answer, "Done by the stand-in.");
     assert.equal(r.standIn.model, "claude-haiku-5-5");
-    assert.equal(r.standIn.before.model, "@cf/zai-org/glm-5.3");
+    assert.equal(r.standIn.before.model, "@cf/google/gemma-4-26b-a4b-it");
     assert.equal(r.standIn.before.usage.total_tokens, 0);
     assert.equal(r.usage.total_tokens, 950);
 });
@@ -199,7 +199,7 @@ test("the stand-in's own failure goes up with what both models used", async () =
 test("after a restart, an answer a stand-in was finishing goes on with a stand-in", async () => {
     start([toolRound]); // (would be used if Cloudflare were asked: it must not be)
     const saved = [{ role: "user", content: [{ type: "text", text: "Find x" }] }, { role: "assistant", content: [{ type: "text", text: "Working" }] }];
-    const before = { model: "@cf/zai-org/glm-5.3", usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } };
+    const before = { model: "@cf/google/gemma-4-26b-a4b-it", usage: { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 } };
     const r = await streamChat({
         provider, messages, tools, maxTokens: 1000, capStandIn: standIn(),
         resumeProvider: "claude", resumeConversation: saved, resumeUsage: { total_tokens: 500 }, resumeStandIn: { model: "claude-haiku-5-5", before },
@@ -254,7 +254,7 @@ test("after a restart, a Cloudflare model's saved rounds go on; on a capped day 
     assert.equal(sent.length, 0, "the refused round was not sent");
     assert.deepEqual(claudeCalls[0].resumeConversation[0].from, ["system", "user", "assistant", "tool"], "the stand-in goes on from the saved rounds, not from the question");
     assert.equal(claudeCalls[0].resumeUsage, null, "the stand-in's own usage does not carry the Cloudflare rounds");
-    assert.deepEqual(r.standIn.before, { model: "@cf/zai-org/glm-5.3", usage: savedUsage }, "what was used before the restart is the Cloudflare part");
+    assert.deepEqual(r.standIn.before, { model: "@cf/google/gemma-4-26b-a4b-it", usage: savedUsage }, "what was used before the restart is the Cloudflare part");
     assert.equal(r.usage.total_tokens, 950, "the answer's usage is the stand-in's alone: each part is charged once");
 });
 
@@ -300,11 +300,11 @@ test("Gemini first, refused at the first round: the same loop goes on with Gemin
     assert.equal(r.answer, "Here is x.");
     assert.equal(r.standIn.model, "gemini-3.8-flash");
     assert.equal(r.standIn.provider, "gemini");
-    assert.equal(r.standIn.before.model, "@cf/zai-org/glm-5.3");
+    assert.equal(r.standIn.before.model, "@cf/google/gemma-4-26b-a4b-it");
     assert.equal(r.standIn.before.usage.total_tokens, 0, "nothing is counted for the Cloudflare model");
     assert.equal(r.usage.total_tokens, 320);
     assert.equal(r.servedModel, "gemini-3.8-flash");
-    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["gemini-3.8-flash", 320]]);
+    assert.deepEqual(usageParts(r, "@cf/google/gemma-4-26b-a4b-it").map((p) => [p.model, p.usage.total_tokens]), [["gemini-3.8-flash", 320]]);
 });
 
 test("Gemini first, refused in the middle: Gemini goes on with the call and its result, on its own meter", async () => {
@@ -335,7 +335,7 @@ test("Gemini first, refused in the middle: Gemini goes on with the call and its 
     assert.equal(r.standIn.before.usage.total_tokens, 110);
     assert.equal(r.usage.total_tokens, 320);
     assert.equal(r.toolsRun, 1);
-    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["@cf/zai-org/glm-5.3", 110], ["gemini-3.8-flash", 320]]);
+    assert.deepEqual(usageParts(r, "@cf/google/gemma-4-26b-a4b-it").map((p) => [p.model, p.usage.total_tokens]), [["@cf/google/gemma-4-26b-a4b-it", 110], ["gemini-3.8-flash", 320]]);
 });
 
 test("Gemini first, a Cloudflare model that fails twice: Gemini goes on, not Claude and not the next backup", async () => {
@@ -363,10 +363,10 @@ test("Gemini first, then Claude: Gemini fails twice after taking over, Claude fi
     assert.equal(r.standIn.model, "claude-haiku-5-5");
     assert.equal(r.standIn.before.model, "gemini-3.8-flash");
     assert.equal(r.standIn.before.usage.total_tokens, 110, "Gemini's own round");
-    assert.equal(r.standIn.before.before.model, "@cf/zai-org/glm-5.3");
+    assert.equal(r.standIn.before.before.model, "@cf/google/gemma-4-26b-a4b-it");
     assert.equal(r.standIn.before.before.usage.total_tokens, 110, "the Cloudflare model's round");
     assert.equal(r.usage.total_tokens, 950, "the answer's usage is Claude's alone");
-    assert.deepEqual(usageParts(r, "@cf/zai-org/glm-5.3").map((p) => [p.model, p.usage.total_tokens]), [["@cf/zai-org/glm-5.3", 110], ["gemini-3.8-flash", 110], ["claude-haiku-5-5", 950]]);
+    assert.deepEqual(usageParts(r, "@cf/google/gemma-4-26b-a4b-it").map((p) => [p.model, p.usage.total_tokens]), [["@cf/google/gemma-4-26b-a4b-it", 110], ["gemini-3.8-flash", 110], ["claude-haiku-5-5", 950]]);
 });
 
 test("Gemini can't be used: Claude finishes as before", async () => {
@@ -375,7 +375,7 @@ test("Gemini can't be used: Claude finishes as before", async () => {
     assert.equal(sent.length, 0);
     assert.equal(claudeCalls.length, 1);
     assert.equal(r.standIn.model, "claude-haiku-5-5");
-    assert.deepEqual(r.standIn.before, { model: "@cf/zai-org/glm-5.3", usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0 } });
+    assert.deepEqual(r.standIn.before, { model: "@cf/google/gemma-4-26b-a4b-it", usage: { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0 } });
 });
 
 test("an answer that started on a Gemini model and fails twice is finished by Claude, under Gemini's own name", async () => {

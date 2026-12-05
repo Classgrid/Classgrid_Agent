@@ -330,7 +330,7 @@ const TOOL_NAMES: Array<[RegExp, string]> = [
   [/^create_presentation|^generate_pptx/, "Make presentation"], [/^generate_document|^create_document/, "Make document"],
   [/^run_project_helpers/, "Helpers"], [/^check_helpers/, "Check helpers"], [/^message_helper/, "Message a helper"], [/^define_helper/, "Define a helper"],
   [/^run_workflow/, "Workflow"], [/^read_skill|^list_skills|^create_skill/, "Skill"], [/^read_local_file/, "Read file on computer"],
-  [/^computer_write|^computer_edit/, "Edit file on computer"], [/^run_local_command|^terminal/, "Terminal"], [/^analyze_image/, "Look at picture"],
+  [/^computer_write|^computer_edit/, "Edit file on computer"], [/^run_local_command|^terminal/, "Terminal"], [/^analyze_image|^view_image/, "Look at picture"],
   [/^query_database|^database/, "Database"], [/^knowledge_base|^search_knowledge/, "Knowledge base"], [/^generate_image|^create_image/, "Make picture"],
 ];
 export function publicToolName(tool: string): string {

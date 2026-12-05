@@ -36,8 +36,9 @@ Where a user changes how Classgrid AI looks, talks, thinks, which plan it is on,
 
 -   The model picker starts on **Auto**: "Picks the best model for each message". Auto can pick a different model
     for each message.
--   Groups in the picker: **Claude** (Haiku, Sonnet, Opus, Fable), **DeepSeek**, and **More models** (GPT-OSS,
-    Kimi, GLM, Qwen, Gemma, Nemotron, Llama, Mistral). New models show a **New** badge for a short time.
+-   Groups in the picker: **Claude** (Haiku, Sonnet, Opus, Fable), **Gemini**, **Kimi and Amazon** (Kimi, Nova,
+    Ergo), **DeepSeek**, and **More models** (Gemma, Llama, Mistral). Every model sees images but Ergo 1.0. New
+    models show a **New** badge for a short time.
 -   You can switch model for any message, even mid-chat. The new model sees the whole chat.
 -   Your pick is remembered in this browser until you change it.
 -   The model changes how the agent thinks and writes, not which tools it can use.

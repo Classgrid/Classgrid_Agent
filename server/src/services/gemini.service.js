@@ -25,6 +25,9 @@ const apiKey = () => String(process.env.GEMINI_CLOUD_API_KEY || "").trim();
 const host = () => (location() === "global" ? "aiplatform.googleapis.com" : `${location()}-aiplatform.googleapis.com`);
 
 export const geminiEnabled = () => !!apiKey();
+// (the same key and project call the other models Google Cloud serves: services/google-deepseek.service.js)
+export const googleCloudKey = apiKey;
+export const googleCloudProject = project;
 
 /**
  * The Gemini chat models Classgrid offers, with what the model picker shows. Tested one by one with Classgrid's key

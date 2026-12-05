@@ -136,7 +136,7 @@ async function pdfText(buffer) {
     }
     const text = String(data.text || "").trim();
     if (text.length <= 50) {
-        throw new DocumentReadError("This PDF seems to be scanned and contains no extractable text. Use the analyze_image tool if you need to read it via vision AI.");
+        throw new DocumentReadError("This PDF seems to be scanned and contains no extractable text. To read it, turn its pages into pictures in the Sandbox (for example with pdftoppm) and look at them with view_image.");
     }
     return { kind: "PDF", text: tidy(text), detail: `${data.numpages} pages` };
 }
@@ -191,7 +191,7 @@ export async function extractDocumentText(buffer, { fileName = "", contentType =
     }
 
     if (/^(\x89PNG|\xFF\xD8\xFF|GIF8|RIFF)/.test(head.toString("latin1"))) {
-        throw new DocumentReadError("This is an image, not a document. Use the analyze_image tool for images.");
+        throw new DocumentReadError("This is an image, not a document. Look at an image with the view_image tool (its link as url).");
     }
     throw new DocumentReadError("This file type can't be read as a document. Supported: PDF, Word (.docx), PowerPoint (.pptx), Excel (.xlsx, .xls), CSV and text files.");
 }

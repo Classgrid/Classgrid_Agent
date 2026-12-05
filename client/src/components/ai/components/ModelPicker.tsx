@@ -101,35 +101,50 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
     // ids). `efforts`: the thinking levels each one really has, tested one by one that day; the Effort menu blocks
     // the others while the model is picked (owner: "which levels are not there you can block"). Ergo 1.0 has none
     // and reads no pictures (owner: "mention in the dropdown that it does not support vision").
-    label: "Kimi, Qwen and Amazon",
+    // (Qwen3 VL 235B was in this group until the owner took the Qwen models out the same day: "remove all Qwen models")
+    label: "Kimi and Amazon",
     models: [
       { id: "kimi-k3", name: "Kimi K3", description: "Moonshot's strongest model, sees images", provider: "bedrock", logo: LOGOS.kimi, addedAt: "2026-12-05", efforts: ["fast", "normal", "deep"] },
-      { id: "qwen3-vl-235b", name: "Qwen3 VL 235B", description: "Large Qwen model, sees images", provider: "bedrock", logo: LOGOS.qwen, addedAt: "2026-12-05", efforts: ["normal", "deep"] },
       { id: "kimi-k2.5", name: "Kimi K2.5", description: "Lower cost Kimi, sees images", provider: "bedrock", logo: LOGOS.kimi, addedAt: "2026-12-05", efforts: ["normal", "deep"] },
       { id: "nova-2-lite", name: "Nova 2 Lite", description: "Amazon's fast, low cost model, sees images", provider: "bedrock", logo: LOGOS.amazon, addedAt: "2026-12-05", efforts: ["fast", "normal", "deep"] },
       { id: "ergo-1.0", name: "Ergo 1.0", description: "Amazon's text model. Does not see images", provider: "bedrock", logo: LOGOS.amazon, addedAt: "2026-12-05", efforts: ["normal"] },
     ],
   },
   {
+    // The two under the first one are the same DeepSeek V4.1 Flash from Classgrid's second source (owner,
+    // 2026-12-05: "add both"; server services/google-deepseek.service.js GOOGLE_DEEPSEEK_MODELS, the same ids and
+    // names). The names say nothing of where a model runs.
     label: "DeepSeek",
     models: [
       { id: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash", description: "Newest DeepSeek: fast, low cost and sees images", provider: "cloudflare", logo: LOGOS.deepseek, addedAt: "2026-10-29" },
+      { id: "deepseek-v4.1-flash-1017", name: "DeepSeek V4.1 Flash 1017", description: "The same DeepSeek V4.1 Flash, its 1017 release: sees images", provider: "google", logo: LOGOS.deepseek, addedAt: "2026-12-05" },
+      { id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash Preview", description: "DeepSeek V4.1 Flash, the preview release: sees images", provider: "google", logo: LOGOS.deepseek, addedAt: "2026-12-05" },
     ],
   },
   {
+    // Every model here sees images (each answered a picture test on 2026-12-05). GPT-OSS 120B and 20B, GLM 5.3,
+    // GLM 4.7 Flash and Qwen 3.8 27B were in this group until that day (owner: "remove all text models right now,
+    // keep Ergo only", "remove all Qwen models"); their names stay in RETIRED_MODEL_NAMES for the usage history.
     label: "More models",
     models: [
-      { id: "@cf/openai/gpt-oss-120b", name: "GPT-OSS 120B", description: "OpenAI open-weight model", provider: "cloudflare", logo: LOGOS.openai },
-      { id: "@cf/openai/gpt-oss-20b", name: "GPT-OSS 20B", description: "Small and fast OpenAI open-weight model", provider: "cloudflare", logo: LOGOS.openai },
-      { id: "@cf/zai-org/glm-5.3", name: "GLM 5.3", description: "Large Z.ai model", provider: "cloudflare", logo: LOGOS.glm },
-      { id: "@cf/zai-org/glm-4.7-flash", name: "GLM 4.7 Flash", description: "Lowest cost Z.ai model", provider: "cloudflare", logo: LOGOS.glm },
-      { id: "@cf/qwen/qwen3.8-27b", name: "Qwen 3.8 27B", description: "Alibaba Qwen model", provider: "cloudflare", logo: LOGOS.qwen },
-      { id: "@cf/google/gemma-4-26b-a4b-it", name: "Gemma 4 26B", description: "Google open model", provider: "cloudflare", logo: LOGOS.google },
-      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout", description: "Meta open model", provider: "cloudflare", logo: LOGOS.meta },
-      { id: "@cf/mistralai/mistral-small-3.1-24b-instruct", name: "Mistral Small 3.1", description: "Mistral open model", provider: "cloudflare", logo: LOGOS.mistral },
+      { id: "@cf/google/gemma-4-26b-a4b-it", name: "Gemma 4 26B", description: "Google open model, sees images", provider: "cloudflare", logo: LOGOS.google },
+      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", name: "Llama 4 Scout", description: "Meta open model, sees images", provider: "cloudflare", logo: LOGOS.meta },
+      { id: "@cf/mistralai/mistral-small-3.1-24b-instruct", name: "Mistral Small 3.1", description: "Mistral open model, sees images", provider: "cloudflare", logo: LOGOS.mistral },
     ],
   },
 ];
+
+// Models that were in the picker once: their names, for the usage history and the plans saved with them
+export const RETIRED_MODEL_NAMES: Record<string, string> = {
+  "@cf/openai/gpt-oss-120b": "GPT-OSS 120B",
+  "@cf/openai/gpt-oss-20b": "GPT-OSS 20B",
+  "@cf/zai-org/glm-5.3": "GLM 5.3",
+  "@cf/zai-org/glm-5.3-flash": "GLM 5.3 Flash",
+  "@cf/zai-org/glm-5.2": "GLM 5.2",
+  "@cf/zai-org/glm-4.7-flash": "GLM 4.7 Flash",
+  "@cf/qwen/qwen3.8-27b": "Qwen 3.8 27B",
+  "qwen3-vl-235b": "Qwen3 VL 235B",
+};
 
 const ALL_MODELS = MODEL_GROUPS.flatMap((g) => g.models);
 const STORAGE_KEY = "classgrid-ai-selected-model";

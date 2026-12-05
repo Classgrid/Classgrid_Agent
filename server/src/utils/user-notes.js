@@ -40,13 +40,13 @@ export const USER_NOTE_MAX_PASTED = 5;
 // A message with files or pasted text joins the running answer too (owner, 2026-11-27: "remove the queue for uploads
 // too"; before, only plain words could, and a message with a file waited in the queue). The model reads it the way it
 // reads a question: pasted text as "[PASTED TEXT n]:" blocks, files as an "Attached Files:" list of links that it
-// opens with its tools (analyze_image, parse_document; a desktop picture is its desktop-image: link).
+// opens with its tools (view_image, parse_document; a desktop picture is its desktop-image: link).
 export function noteBody(n) {
     const parts = [String(n?.text || "").trim()];
     const pasted = Array.isArray(n?.pasted) ? n.pasted : [];
     if (pasted.length) parts.push(pasted.map((t, i) => `[PASTED TEXT ${i + 1}]:\n${t}`).join("\n\n"));
     const files = Array.isArray(n?.files) ? n.files : [];
-    if (files.length) parts.push(`Attached Files:\n${files.map((f) => f.url).join("\n")}\n(The pictures among them are attached to this message when you can see pictures: look at them yourself. Open any other file with your file tools: analyze_image for a picture, parse_document for a document.)`);
+    if (files.length) parts.push(`Attached Files:\n${files.map((f) => f.url).join("\n")}\n(The pictures among them are attached to this message when you can see pictures: look at them yourself. Open any other file with your file tools: view_image (the link as url) for a picture, parse_document for a document.)`);
     return parts.filter(Boolean).join("\n\n");
 }
 

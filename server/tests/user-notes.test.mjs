@@ -168,7 +168,7 @@ test("the app's 'say' reaches the running answer; it is refused once the answer 
 // ── 3. The model loops ──
 
 const termTool = [{ type: "function", function: { name: "computer_terminal", description: "Run a command on the user's computer", parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] } } }];
-const cfProvider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/zai-org/glm-5.3" };
+const cfProvider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017" };
 const messages = [{ role: "system", content: "You are the assistant." }, { role: "user", content: "Clean my desktop." }];
 const cfToolRound = (id) => [
     { choices: [{ delta: { content: "Cleaning up. ", tool_calls: [{ index: 0, id, function: { name: "computer_terminal", arguments: JSON.stringify({ command: `del ${id}.txt` }) } }] } }], usage: { prompt_tokens: 100, completion_tokens: 5, total_tokens: 105 } },

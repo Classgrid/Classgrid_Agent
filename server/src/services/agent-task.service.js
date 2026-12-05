@@ -50,6 +50,7 @@ import {
 import * as record from "./call-record.service.js";
 import { sleepWords } from "../utils/stop-answer.js";
 import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
+import { googleDeepseekFetch } from "./google-deepseek.service.js";
 
 const MAX_WORK_MS = 48 * 60 * 60 * 1000;
 const ALARM_MS = 5 * 60 * 1000;
@@ -61,7 +62,10 @@ const RETRY_MS = 5 * 60 * 1000;
 const STALE_MS = 5 * 60 * 1000; // a run that hasn't checked in for this long has stopped (server restart)
 const NO_PROGRESS_LIMIT = 5;
 const OPEN = ["working", "sleeping", "waiting_tokens"];
-const CHECK_MODEL = "@cf/zai-org/glm-4.7-flash";
+// (GLM 4.7 Flash until 2026-12-05, when the models that read no pictures were taken out: owner, "remove all text
+// models right now, keep Ergo only". DeepSeek V4.1 Flash checks now, at its least thinking ("low": GLM 4.7 Flash
+// thought before it answered too, and a check decides whether a task goes on))
+const CHECK_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const CHAT_URL = "https://chat.classgrid.in";
 
 const india = (d) => new Date(d).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "medium", timeStyle: "short" });
@@ -120,6 +124,49 @@ async function smallModel(user, system, text) {
             return null;
         }
     };
+    // The request, as Cloudflare's and Google Cloud's OpenAI-shaped addresses both take it
+    const checkBody = {
+        model: CHECK_MODEL, temperature: 0, max_tokens: 1500, reasoning_effort: "low",
+        messages: [{ role: "system", content: system }, { role: "user", content: text }],
+    };
+    // What a check on DeepSeek V4.1 Flash used is charged to the user and kept in the usage log, at the rate and
+    // under the name of where it ran (Cloudflare, or the same model on Google Cloud)
+    const countCheck = (usage, model, provider) => {
+        if (!(usage.total_tokens || usage.prompt_tokens)) return;
+        deductTokens(user._id, user.organization_id || null, chargeableTokens(usage, model), tokens.source, { label: { model, what: "Chat" } }).catch(() => {});
+        AiUsageLog.create({
+            organization_id: user.organization_id || null, userId: user._id, provider, model, feature: "other",
+            promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0,
+            totalTokens: usage.total_tokens || (usage.prompt_tokens || 0) + (usage.completion_tokens || 0), success: true,
+        }).catch((e) => console.error("[agent task] usage log failed:", e.message));
+    };
+    const answerOf = (data) => {
+        const msg = data.choices?.[0]?.message || {};
+        return { answer: String(msg.content || ""), thinking: String(msg.reasoning_content || msg.reasoning || "") };
+    };
+    // The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to
+    // GCP DeepSeek, keep the same model"): on a used-up day, and when the cap refuses this request, DeepSeek V4.1
+    // Flash checks on Google Cloud before any Gemini model is asked. Null when it can't be used there or failed.
+    const sameChecks = async (same) => {
+        if (!same) return null;
+        try {
+            const r = await googleDeepseekFetch(same, checkBody, { signal: AbortSignal.timeout(45000) });
+            if (!r.ok) throw new Error(`HTTP ${r.status}`);
+            const data = await r.json();
+            const usage = data.usage || {};
+            // (Google's own prompt cache, billed at its cache price)
+            const cached = Number(usage.prompt_tokens_details?.cached_tokens) || 0;
+            countCheck(cached > 0 ? { ...usage, cache_read_input_tokens: Math.min(cached, usage.prompt_tokens || 0) } : usage, same, "google");
+            const out = answerOf(data);
+            return out.answer.trim() ? out : null;
+        } catch (e) {
+            console.warn(`[agent task] ${same} could not check (${e.message}); the next model checks`);
+            return null;
+        }
+    };
+    const sameWhenCapped = await capFallback.sameModelWhenCapped(CHECK_MODEL, switches).catch(() => null);
+    const bySame = await sameChecks(sameWhenCapped);
+    if (bySame) return bySame;
     const geminiWhenCapped = await capFallback.geminiWhenCapped("small", switches).catch(() => null);
     const byGemini = await geminiChecks(geminiWhenCapped);
     if (byGemini) return byGemini;
@@ -131,13 +178,13 @@ async function smallModel(user, system, text) {
         res = await cfAiFetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/v1/chat/completions`, {
             method: "POST",
             headers: { Authorization: `Bearer ${process.env.CLOUDFLARE_WORKERS_AI_TOKEN}`, "Content-Type": "application/json" },
-            body: JSON.stringify({
-                model: CHECK_MODEL, temperature: 0, max_tokens: 1500,
-                messages: [{ role: "system", content: system }, { role: "user", content: text }],
-            }),
+            body: JSON.stringify(checkBody),
             signal: AbortSignal.timeout(45000),
         }); // (room under the daily Neuron cap is held first and the usage counted after, cf-neuron-cap.service.js)
     } catch (e) {
+        // (the cap had no room for this request: the same model on Google Cloud first)
+        const bySameAfter = isCfNeuronCapError(e) ? await sameChecks(capFallback.sameModelOnGoogle(CHECK_MODEL, switches)) : null;
+        if (bySameAfter) return bySameAfter;
         // The cap had no room for this request, or Cloudflare failed (an error, a timeout): Gemini checks, then
         // Claude Haiku (owner, 2026-11-28: whenever Cloudflare fails, Haiku; 2026-12-03: Gemini first)
         const byGeminiAfter = await geminiChecks(capFallback.geminiFor("small", switches));
@@ -156,17 +203,8 @@ async function smallModel(user, system, text) {
         }
     }
     const data = await res.json().catch(() => ({}));
-    const usage = data.usage || {};
-    if (usage.total_tokens || usage.prompt_tokens) {
-        deductTokens(user._id, user.organization_id || null, chargeableTokens(usage, CHECK_MODEL), tokens.source, { label: { model: CHECK_MODEL, what: "Chat" } }).catch(() => {});
-        AiUsageLog.create({
-            organization_id: user.organization_id || null, userId: user._id, provider: "cloudflare", model: CHECK_MODEL, feature: "other",
-            promptTokens: usage.prompt_tokens || 0, completionTokens: usage.completion_tokens || 0,
-            totalTokens: usage.total_tokens || (usage.prompt_tokens || 0) + (usage.completion_tokens || 0), success: true,
-        }).catch((e) => console.error("[agent task] usage log failed:", e.message));
-    }
-    const msg = data.choices?.[0]?.message || {};
-    return { answer: String(msg.content || ""), thinking: String(msg.reasoning_content || msg.reasoning || "") };
+    countCheck(data.usage || {}, CHECK_MODEL, "cloudflare");
+    return answerOf(data);
 }
 
 // done: finished (or it can't be done and the Agent said why) · wait_user: it asked the user something or waits

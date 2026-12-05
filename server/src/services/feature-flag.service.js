@@ -124,7 +124,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "model_auto",
         name: "Auto model",
         group: "chat",
-        description: "Classgrid AI picks the model for each message (DeepSeek or GLM).",
+        description: "Classgrid AI picks the model for each message (DeepSeek V4.1 Flash).",
         message: "Auto is turned off for now. Please pick a model in the model menu, or try again later.",
         // checked in streamAskAi (ai-chat.controller.js) from body.selectedModel
     },
@@ -146,7 +146,7 @@ export const FEATURE_FLAG_CATALOG = Object.freeze([
         key: "model_open",
         name: "Other models",
         group: "chat",
-        description: "DeepSeek, GLM, GPT-OSS, Qwen, Gemma, Llama and Mistral when picked by name.",
+        description: "DeepSeek, Gemini, Kimi, Nova, Ergo, Gemma, Llama and Mistral when picked by name.",
         message: "This model is turned off for now. Please pick another model, or try again later.",
     },
     {

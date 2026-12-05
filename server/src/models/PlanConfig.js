@@ -95,10 +95,14 @@ const planConfigSchema = new mongoose.Schema(
 // Every model that is not Claude is on Free (owner, 2026-11-15: "all of them on the Free plan, everywhere"); Claude
 // stays Pro and Max (Free has no weekly Claude credits). The Gemini models (2026-12-03) follow the same rule.
 // (These are the first fill only: the live plans are rows in the database, changed in the super admin dashboard.)
-const FREE_MODELS = ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "@cf/zai-org/glm-5.3-flash", "claude-haiku-5-5", "@cf/google/gemma-4-26b-a4b-it", "@cf/zai-org/glm-4.7-flash", "@cf/openai/gpt-oss-20b", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/zai-org/glm-5.3", "@cf/openai/gpt-oss-120b", "@cf/qwen/qwen3.8-27b", "@cf/mistralai/mistral-small-3.1-24b-instruct",
+// (2026-12-05, owner: the models that read no pictures are taken out, but Ergo, and so are the Qwen models: GLM 5.3,
+// GLM 5.3 Flash, GLM 4.7 Flash, GPT-OSS 120B and 20B, Qwen 3.8 27B and Qwen3 VL 235B are no longer in this fill.
+// DeepSeek V4.1 Flash on Google Cloud, both, is in it: services/google-deepseek.service.js. A saved plan needs no
+// change for those two: a plan that has Cloudflare's DeepSeek V4.1 Flash has them, model-access.service.js.)
+const FREE_MODELS = ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash", "claude-haiku-5-5", "@cf/google/gemma-4-26b-a4b-it", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/mistralai/mistral-small-3.1-24b-instruct",
     "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
-    // (Amazon Bedrock, 2026-12-05: the lower-cost four)
-    "qwen3-vl-235b", "kimi-k2.5", "nova-2-lite", "ergo-1.0"];
+    // (Amazon Bedrock, 2026-12-05: the lower-cost three)
+    "kimi-k2.5", "nova-2-lite", "ergo-1.0"];
 // (Gemini 3.1 Pro: Pro and Max only, owner 2026-12-03: one of its messages could use a Free user's whole 5-hour limit)
 // (Kimi K3: Pro and Max in this first fill, for the same reason: it costs more than Claude Sonnet)
 const PRO_MODELS = [...FREE_MODELS, "gemini-3.1-pro-preview", "kimi-k3", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"];

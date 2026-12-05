@@ -301,6 +301,9 @@ async function summarizeWithFlash(input, desktop = false) {
     });
     // (its Cloudflare tokens are not written to AiUsageLog; the Cloudflare daily Neuron cap counts them itself, when the
     // request is sent: cfAiFetch. They used to be counted here a second time.)
+    // (the cap refused it and the same model on Google Cloud wrote it, llm-stream.js: Google's tokens are counted
+    // nowhere else, so they are kept in the usage log like a Gemini summary's)
+    if (result.standIn?.provider === "google-deepseek") logSummaryUsage(result.servedModel || result.standIn.model, result.usage, "google");
     return String(result.answer || "").trim();
 }
 

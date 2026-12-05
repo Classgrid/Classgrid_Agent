@@ -39,8 +39,16 @@
 //     (geminiWhenCapped before the job, geminiFor after a refusal), then on Claude as before.
 // Like Claude's, a Gemini stand-in is the system's choice: no plan gate, counted on the person's normal limits at the
 // Gemini model's own rate, and the chat does not say which model answered.
+//
+// The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to GCP
+// DeepSeek, keep the same model"). Google Cloud serves DeepSeek V4.1 Flash too (services/google-deepseek.service.js),
+// so a job of Cloudflare's DeepSeek V4.1 Flash that the cap refuses goes on with that same model on Google Cloud,
+// before any Gemini or Claude model is asked: the chat loop moves there by itself (llm-stream.js), and a job that is
+// one single request asks sameModelOnGoogle / sameModelWhenCapped below first. A model Google does not serve, the
+// same model turned off in the Model manager, or a failure there: Gemini, then Claude, as before.
 import { capSettings, spokenForToday } from "./cf-neuron-cap.service.js";
 import { geminiEnabled, geminiStreamProvider } from "./gemini.service.js";
+import { googleDeepseekEnabled, googleDeepseekFor } from "./google-deepseek.service.js";
 
 export const CAP_SONNET = "claude-sonnet-5-5";
 export const CAP_HAIKU = "claude-haiku-5-5";
@@ -103,6 +111,26 @@ export function geminiFor(job, { disabled = [] } = {}) {
     const off = Array.isArray(disabled) ? disabled : [];
     const model = GEMINI_BY_JOB[job] || GEMINI_SMALL;
     return off.includes(model) ? null : model;
+}
+
+/**
+ * The same model on Google Cloud for the Cloudflare model `model` (Classgrid's id of it, e.g.
+ * "deepseek-v4.1-flash-1017"), or null when Google Cloud has no such model, there is no Google Cloud key, or that
+ * model is turned off in the Model manager. Asked BEFORE geminiFor for a job of that Cloudflare model the cap
+ * refused. Like geminiFor it does not look at the cap.
+ */
+export function sameModelOnGoogle(model, { disabled = [] } = {}) {
+    if (!googleDeepseekEnabled()) return null;
+    const same = googleDeepseekFor(model);
+    const off = Array.isArray(disabled) ? disabled : [];
+    return same && !off.includes(same) ? same : null;
+}
+
+/** sameModelOnGoogle while Cloudflare is capped, else null (Cloudflare is used as usual). Asked before a single request. */
+export async function sameModelWhenCapped(model, opts = {}) {
+    const same = sameModelOnGoogle(model, opts);
+    if (!same) return null;
+    return (await cloudflareCapped()) ? same : null;
 }
 
 /**
@@ -209,8 +237,11 @@ export async function geminiSeesImage(model, buffer, question) {
     return { answer, usage };
 }
 
-/** Whose model it is, as the usage log names it: "google" for a Gemini model, "anthropic" for a Claude one */
-export const standInProvider = (standIn) => (standIn?.provider === "gemini" ? "google" : "anthropic");
+/**
+ * Whose model it is, as the usage log names it: "google" for a model on Google Cloud (a Gemini model, or DeepSeek
+ * there: the same model going on for Cloudflare's), "anthropic" for a Claude one
+ */
+export const standInProvider = (standIn) => (standIn?.provider === "gemini" || standIn?.provider === "google-deepseek" ? "google" : "anthropic");
 
 /** Everything the models before a stand-in used (a chain: Cloudflare, then perhaps Gemini before Claude), in tokens */
 export function standInBeforeTokens(standIn) {
@@ -224,7 +255,8 @@ export function standInBeforeTokens(standIn) {
  * for a job a stand-in finished (result.standIn, llm-stream.js), the Cloudflare model's rounds before the cap
  * refused one, then the stand-in's rounds. Two stand-ins in a row (Gemini went on, failed, and Claude finished) make
  * three parts: standIn.before is then the Gemini model's part and carries the Cloudflare model's in its own
- * `before`. Oldest first. Parts that used nothing are left out.
+ * `before`. The same goes for any longer chain (Cloudflare's DeepSeek, the same model on Google Cloud, Gemini,
+ * Claude: four parts). Oldest first. Parts that used nothing are left out.
  */
 export function usageParts(result, model) {
     if (!result?.standIn) return [{ usage: result?.usage, model }].filter((p) => p.usage?.total_tokens > 0);

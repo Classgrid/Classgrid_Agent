@@ -58,7 +58,7 @@ Type **@** in the box to open a quick menu:
 ### The model picker
 
 - It sits next to the mic and starts on **Auto** ("Picks the best model for each message").
-- Groups: **Claude** (Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2 and Fable 5.1), **DeepSeek** (V4.1 Flash, V4 Pro, V4 Flash) and **More models** (GPT-OSS, Kimi, GLM, Qwen, Gemma, Nemotron, Llama, Mistral). New models show a **New** badge.
+- Groups: **Claude** (Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2 and Fable 5.1), **Gemini**, **Kimi and Amazon** (Kimi K3, Kimi K2.5, Nova 2 Lite, Ergo 1.0), **DeepSeek** (V4.1 Flash, V4.1 Flash 1017, V4.1 Flash Preview) and **More models** (Gemma, Llama, Mistral). Every model sees images but Ergo 1.0. New models show a **New** badge.
 - Classgrid can turn any model off. A model that is off is not shown; if it was picked, the chat goes back to Auto.
 - Your plan decides which models you can pick. Claude models come with **Pro** and **Max** (Free has none), and **Claude Fable 5.2 and Fable 5.1** can use a share of the plan's weekly Claude limit. A model outside your plan has a lock and a tag with the plans that include it; clicking it shows how to upgrade.
 - The pick is remembered, and you can change it for any message mid-chat. Every model keeps the same tools.

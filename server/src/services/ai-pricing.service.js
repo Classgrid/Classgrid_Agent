@@ -5,7 +5,8 @@
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
 import Organization from "../models/Organization.js";
 import { resolveResetPeriod } from "./ai-feature-limits.js";
-import { planAllowsModel, isFableModel } from "./model-access.service.js";
+import { planAllowsModel, isFableModel, shownPlanModels } from "./model-access.service.js";
+import { GOOGLE_DEEPSEEK_MODELS } from "./google-deepseek.service.js";
 import { TOPUP_MIN_INR, TOPUP_MAX_INR } from "../controllers/ai-credits-topup.controller.js";
 import { CREDIT_PACKS_INR } from "./google-play-rules.js";
 import { CHAT_PUBLIC_ORG_ID } from "../utils/chat-onboarding.js";
@@ -55,7 +56,8 @@ export async function aiPricingData() {
       studentPriceInrMonthly: p.student_price_inr_monthly, studentPriceInrYearly: p.student_price_inr_yearly,
       features: p.features_text || [],
       // The models the plan lets a person pick (empty = every model); the picker's plan tags come from modelPlans below
-      modelsAllowed: Array.isArray(p.models_allowed) ? p.models_allowed : [],
+      // (without the models taken out of Classgrid since the plan was saved: model-access.service.js)
+      modelsAllowed: shownPlanModels(p.models_allowed),
       limits: { chatsPerWindow: p.chats_per_window, chatsPerWeek: p.chats_per_week, windowHours: p.window_reset_unit === "hour" ? p.window_reset_value : null, sessionUsageX: sessionX(p), weeklyUsageX: weeklyX(p), claudeUsageX: claudeX(p), fableSharePercent: p.fable_share_percent, contextTokens: p.context_tokens, helpersPerChat: p.helpers_per_chat, imagesPerPeriod: p.images_per_period, imagesPeriod: `${p.images_reset_value} ${p.images_reset_unit}`, voiceRepliesPerDay: p.voice_replies_per_day, voiceInputMinutesPerDay: p.voice_input_minutes_per_day, callMinutesPerPeriod: p.call_minutes_per_period, callsPerDay: p.calls_per_day, callMaxMinutes: p.call_max_minutes, callsPerWeek: p.calls_per_week, callsPerMonth: p.calls_per_month, callTasksPerCall: p.call_tasks_per_call, callTasksAtOnce: p.call_tasks_at_once, callTaskMaxMinutes: p.call_task_max_minutes, whatsappPerDay: p.whatsapp_per_day, projectsMax: p.projects_max, sandboxHoursPerMonth: p.sandbox_hours_per_month, sandboxSessions: p.sandbox_sessions, uploadMaxMb: p.upload_max_mb, filesPerMessage: p.files_per_message, uploadsPerWindow: p.uploads_per_window, libraryStorageMb: p.library_storage_mb, devicesMax: p.devices_max, support: p.support_level },
     }));
     // For every model, the plans (in plan order) that include it, by the same rules POST /api/ai/ask uses
@@ -63,7 +65,8 @@ export async function aiPricingData() {
     // weekly Claude credits are not 0, and Claude Fable only when the plan gives Fable a share. The model
     // pickers on the website, the desktop app and the phone draw their "Pro, Max or Ultra" tags from this.
     const pickable = Object.values(plansNow.plans || {}).filter((p) => p.is_public !== false && !p.coming_soon).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
-    const everyModel = [...new Set([...pickable.flatMap((p) => (Array.isArray(p.models_allowed) ? p.models_allowed : [])), "claude-fable-5-1", "claude-fable-5-2"])].filter((m) => m !== "auto");
+    // (DeepSeek V4.1 Flash on Google Cloud is in every plan that has Cloudflare's, listed or not: planAllowsModel)
+    const everyModel = [...new Set([...pickable.flatMap((p) => shownPlanModels(p.models_allowed)), "claude-fable-5-1", "claude-fable-5-2", ...GOOGLE_DEEPSEEK_MODELS.keys()])].filter((m) => m !== "auto");
     const modelPlans = {};
     for (const model of everyModel) {
       modelPlans[model] = pickable.filter((p) => {

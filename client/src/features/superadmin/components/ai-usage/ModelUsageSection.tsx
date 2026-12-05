@@ -17,7 +17,7 @@ import { Button } from "@/components/marketing_ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/marketing_ui/select";
 import { Skeleton } from "@/components/marketing_ui/skeleton";
 import { NikhilTimeCalendar } from "@/components/marketing_ui/nikhil_time_calendar";
-import { MODEL_GROUPS } from "@/components/ai/components/ModelPicker";
+import { MODEL_GROUPS, RETIRED_MODEL_NAMES } from "@/components/ai/components/ModelPicker";
 import { useAiModelBreakdown, type ModelUsageTotals } from "@/features/superadmin/queries/useAiUsage";
 import { cn } from "@/lib/utils";
 
@@ -31,9 +31,10 @@ const PALETTE = [
 const OTHER_COLOR = "#94a3b8";
 const TIMELINE_TOP_MODELS = 6;
 
-const MODEL_NAMES: Record<string, string> = Object.fromEntries(
-  MODEL_GROUPS.flatMap((g) => g.models.map((m) => [m.id, m.name])),
-);
+const MODEL_NAMES: Record<string, string> = {
+  ...RETIRED_MODEL_NAMES,
+  ...Object.fromEntries(MODEL_GROUPS.flatMap((g) => g.models.map((m) => [m.id, m.name]))),
+};
 const modelName = (id: string) => MODEL_NAMES[id] || id.split("/").pop() || id;
 
 const METRIC_LABELS: Record<Metric, string> = { requests: "Requests", tokens: "Tokens", costUSD: "Cost ($)" };

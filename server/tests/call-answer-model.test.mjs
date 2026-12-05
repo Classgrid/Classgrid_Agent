@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { callAnswerModel, claudeOnCredits, claudeRanOutOnCall, voiceModelRefusal } from "../src/services/voice-model.service.js";
 
 const CLAUDE = "claude-haiku-5-5";
-const STAND_IN = "@cf/zai-org/glm-5.3";
+const STAND_IN = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const models = ["auto", STAND_IN, CLAUDE];
 const free = { key: "free", name: "Free", models_allowed: models, claude_credits_per_week: 0, fable_share_percent: 0 };
 const pro = { key: "pro", name: "Pro", models_allowed: models, claude_credits_per_week: 1000, fable_share_percent: 20 };

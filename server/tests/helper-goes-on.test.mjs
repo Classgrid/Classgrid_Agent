@@ -40,7 +40,7 @@ const { streamChat } = await import("../src/services/llm-stream.js");
 const restart = await import("../src/utils/helper-restart.js");
 const words = await import("../src/utils/plan-words.js");
 
-const provider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/zai-org/glm-5.3" };
+const provider = { name: "cloudflare", url: "https://api.cloudflare.com/client/v4/accounts/acc/ai/v1/chat/completions", apiKey: "k", model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017" };
 const tools = [{ type: "function", function: { name: "lookup", description: "look something up", parameters: { type: "object", properties: { q: { type: "string" } } } } }];
 const messages = [{ role: "system", content: "You are a helper." }, { role: "user", content: "Explore the project." }];
 const toolRound = (id) => [

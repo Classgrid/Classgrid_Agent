@@ -478,7 +478,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
         try {
             const { uploadBufferToR2 } = await import("../config/r2Client.js");
             const links = await Promise.all(first.images.map((b64, n) => uploadBufferToR2(Buffer.from(b64, "base64"), `local-pdf-page-${first.pdfPages.first + n}.jpg`, "image/jpeg")));
-            linkText = ` If no pictures are shown to you below, read each page with analyze_image (ask it to write out all the text and tables on the page): ${links.map((l, n) => `page ${first.pdfPages.first + n}: ${l}`).join(", ")}`;
+            linkText = ` If no pictures are shown to you below, read each page with view_image, its link as url (ask it to write out all the text and tables on the page): ${links.map((l, n) => `page ${first.pdfPages.first + n}: ${l}`).join(", ")}`;
         } catch (e) {
             console.warn(`[read_local_file] could not upload the PDF's pages for analyze_image: ${e.message}`);
         }
@@ -502,7 +502,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
         const frames = first.video.frames;
         const shown = first.video.sheet ? [first.video.sheet, ...frames] : frames;
         const order = first.video.sheet ? " The first picture is a sheet with all of them, in order, left to right, top to bottom; then each one bigger, in order." : "";
-        return { text: `${first.text}${order}${link ? ` If no pictures are shown to you below, use analyze_image with this link (all the pictures on one sheet, in order, left to right, top to bottom): ${link}` : ""}${heard}`, images: shown.map((data) => ({ data })) };
+        return { text: `${first.text}${order}${link ? ` If no pictures are shown to you below, use view_image with this link as url (all the pictures on one sheet, in order, left to right, top to bottom): ${link}` : ""}${heard}`, images: shown.map((data) => ({ data })) };
     }
     const file = first.file;
     if (!file || typeof file.data !== "string") return first.text;
@@ -520,7 +520,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
     const size = sizeOf(buf.length);
 
     if (file.kind === "image") {
-        // A model that can't see pictures uses analyze_image on a Classgrid link, like an uploaded picture. A model that
+        // A model that can't see pictures uses view_image (or analyze_image, Ergo's own) on a Classgrid link, like an uploaded picture. A model that
         // sees pictures gets the picture itself below, so it doesn't wait for that upload (2026-11-09).
         let link = "";
         if (!seesImages) {
@@ -531,7 +531,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
                 console.warn(`[read_local_file] could not upload the picture for analyze_image: ${e.message}`);
             }
         }
-        const text = `Picture ${file.path} (${size}${buf.length !== file.size ? ", made smaller to show it" : ""}) is attached below. Look at it yourself; describe only what you actually see.${link ? ` If no picture is shown to you below, use analyze_image with this link: ${link}` : ""}`;
+        const text = `Picture ${file.path} (${size}${buf.length !== file.size ? ", made smaller to show it" : ""}) is attached below. Look at it yourself; describe only what you actually see.${link ? ` If no picture is shown to you below, use view_image with this link as url: ${link}` : ""}`;
         return { text, images: [{ data: buf.toString("base64") }] };
     }
 
@@ -568,7 +568,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
                         console.warn(`[read_local_file] could not upload the PDF's pages for analyze_image: ${err.message}`);
                     }
                     const last = first + images.length - 1;
-                    const linkText = links.length ? ` If no pictures are shown to you below, read each page with analyze_image (ask it to write out all the text and tables on the page): ${links.map((l, n) => `page ${first + n}: ${l}`).join(", ")}` : "";
+                    const linkText = links.length ? ` If no pictures are shown to you below, read each page with view_image, its link as url (ask it to write out all the text and tables on the page): ${links.map((l, n) => `page ${first + n}: ${l}`).join(", ")}` : "";
                     const more = last < pages ? ` To see pages ${last + 1}-${Math.min(pages, last + 20)}, call read_local_file again with start_page: ${last + 1}. Don't use the terminal for this PDF.` : "";
                     return { text: `${file.path} is a scanned PDF with no text inside (${pages} page${pages === 1 ? "" : "s"}). ${images.length === pages ? `Its ${pages === 1 ? "page is" : `${pages} pages are`}` : `Pages ${first}-${last} of ${pages} are`} attached below as ${images.length === 1 ? "a picture; read it" : "pictures; read them"} yourself.${more}${linkText}`, images: images.map((jpg) => ({ data: jpg.toString("base64") })) };
                 }
@@ -576,6 +576,7 @@ export async function readLocalFile(userId, args = {}, { seesImages = false, cha
                 console.warn(`[read_local_file] could not draw the PDF's pages: ${err.message}`);
             }
         }
-        return `Error: ${file.path}: ${e.message.replace(/ Use the analyze_image tool.*$/, "")}`;
+        // (the document reader's hints are for a link, not for a file on the computer: left out)
+        return `Error: ${file.path}: ${e.message.replace(/ (To read it, turn its pages into pictures|Look at an image with the view_image tool).*$/, "")}`;
     }
 }

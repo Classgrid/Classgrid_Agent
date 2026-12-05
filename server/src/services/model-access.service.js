@@ -32,6 +32,7 @@
 // 2026-11-15: "Fable comes with the Pro and Max plans, not with Rs 299"). Super admins and Classgrid team accounts
 // (@classgrid.in) can always use it.
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
+import { isGoogleDeepseekModel, CLOUDFLARE_DEEPSEEK } from "./google-deepseek.service.js";
 
 // Models the super admin turned off in Model manager (AI Usage & Credits -> Models). Nobody can use them,
 // staff included. Read from the global AI settings and kept for 30 seconds.
@@ -52,10 +53,33 @@ export const isFableModel = (model) => typeof model === "string" && /^claude-fab
 
 // Whether a plan's models_allowed lets a person pick a model (empty = every model). A plan that lists any Fable
 // includes the whole Fable family, so a plan saved before a new Fable came out includes it too.
+// A plan that lists Cloudflare's DeepSeek V4.1 Flash includes that model on Google Cloud too (owner, 2026-12-05:
+// "add both"; services/google-deepseek.service.js): it is the same model at the same price, so the plans saved
+// before that day need no change for it.
 export function planAllowsModel(modelsAllowed, model) {
     const list = Array.isArray(modelsAllowed) ? modelsAllowed : [];
     if (!list.length || list.includes(model)) return true;
+    if (isGoogleDeepseekModel(model) && list.includes(CLOUDFLARE_DEEPSEEK)) return true;
     return isFableModel(model) && list.some(isFableModel);
+}
+
+// Models taken out of Classgrid on 2026-12-05 (owner: "remove all text models right now, keep Ergo only", "also
+// remove all Qwen models"), with the older ones Cloudflare removed before. The live plans are rows in the database,
+// saved before that day, and may still list them: what a plan shows (the pricing page's feed, the Usage page, the
+// AI's own answer about plans) is its list without them. The saved rows are not changed here; the super admin's plan
+// page lists such a model under "Other models on this plan" with a Remove button.
+export const REMOVED_MODELS = new Set([
+    "@cf/openai/gpt-oss-120b", "@cf/openai/gpt-oss-20b", "@cf/zai-org/glm-5.3", "@cf/zai-org/glm-5.3-flash", "@cf/zai-org/glm-5.2",
+    "@cf/zai-org/glm-4.7-flash", "@cf/qwen/qwen3.8-27b", "qwen3-vl-235b",
+]);
+/**
+ * A plan's models_allowed as it is shown: without the models that are no longer in Classgrid. An empty list means
+ * "every model", so a list that only had such models is shown as Auto alone, never as empty.
+ */
+export function shownPlanModels(modelsAllowed) {
+    const list = Array.isArray(modelsAllowed) ? modelsAllowed : [];
+    const kept = list.filter((m) => !REMOVED_MODELS.has(m));
+    return list.length && !kept.length ? ["auto"] : kept;
 }
 
 function isExempt(user) {

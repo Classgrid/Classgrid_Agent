@@ -203,9 +203,11 @@ test("the thinking level each model has", () => {
     assert.equal(thinkingFields("qwen", "").tail, false);
     assert.equal(thinkingFields("nova", "").bare, false);
     assert.deepEqual(thinkingFields(undefined, "max"), { fields: null }, "a model with no thinking level (Ergo 1.0) is sent none");
-    // (the list itself: five models, each with a price of its own, four of them reading pictures)
-    assert.deepEqual([...BEDROCK_CHAT_MODELS.keys()], ["kimi-k3", "qwen3-vl-235b", "kimi-k2.5", "nova-2-lite", "ergo-1.0"]);
-    assert.deepEqual(BEDROCK_VISION_MODELS, ["kimi-k3", "qwen3-vl-235b", "kimi-k2.5", "nova-2-lite"]);
+    // (the list itself: four models, each with a price of its own, three of them reading pictures; Qwen3 VL 235B
+    // was taken out on 2026-12-05, owner: "remove all Qwen models")
+    assert.deepEqual([...BEDROCK_CHAT_MODELS.keys()], ["kimi-k3", "kimi-k2.5", "nova-2-lite", "ergo-1.0"]);
+    assert.deepEqual(BEDROCK_VISION_MODELS, ["kimi-k3", "kimi-k2.5", "nova-2-lite"]);
+    assert.notEqual(pricesFor("qwen3-vl-235b"), pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813"), "its price row stays for the usage history");
     const main = pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813");
     for (const id of BEDROCK_CHAT_MODELS.keys()) assert.notEqual(pricesFor(id), main, `${id} has its own price row`);
     assert.ok(isBedrockModel("kimi-k3") && !isBedrockModel("@cf/moonshotai/kimi-k2.6") && !isBedrockModel(undefined));
@@ -361,7 +363,7 @@ test("bedrockFetch: a quick round, a model with no temperature, an unknown model
     await (await bedrockFetch("", openAi("kimi-k3", { reasoning_effort: "none" }))).text();
     assert.deepEqual(sentToBedrock[0].body.additionalModelRequestFields, { reasoning_effort: "none" });
     assert.deepEqual(sentToBedrock[0].body.inferenceConfig, { maxTokens: 900 }, "AWS refuses a temperature for Kimi K3");
-    await (await bedrockFetch("", openAi("qwen3-vl-235b", { reasoning_effort: "high", chat_template_kwargs: { thinking: false } }))).text();
+    await (await bedrockFetch("", openAi("kimi-k2.5", { reasoning_effort: "high", chat_template_kwargs: { thinking: false } }))).text();
     assert.equal(sentToBedrock[1].body.additionalModelRequestFields, undefined, "the older no-thinking switch is a quick round too");
     const refused = await bedrockFetch("", openAi("ergo-1.0"));
     assert.equal(refused.status, 429);
@@ -487,8 +489,8 @@ test("the cache: which models get markers, a refused marker is sent again withou
     const fixed = "FIXED RULES. ".repeat(20);
     const ask = (model) => ({ method: "POST", body: JSON.stringify({ model, system_cache_boundary: fixed.length, max_tokens: 100, stream: true, messages: [{ role: "system", content: fixed + "personal" }, { role: "user", content: "hi" }] }) });
     upstream = [textAnswer("a"), textAnswer("b"), textAnswer("c"), textAnswer("d"), textAnswer("e")];
-    for (const model of ["ergo-1.0", "nova-2-lite", "kimi-k3", "kimi-k2.5", "qwen3-vl-235b"]) await (await bedrockFetch("", ask(model))).text();
-    assert.deepEqual(sentToBedrock.map((s) => marksIn(s.body)), [2, 3, 0, 0, 0], "Ergo: the system prompt's two; Nova: and the newest message; the others none");
+    for (const model of ["ergo-1.0", "nova-2-lite", "kimi-k3", "kimi-k2.5"]) await (await bedrockFetch("", ask(model))).text();
+    assert.deepEqual(sentToBedrock.map((s) => marksIn(s.body)), [2, 3, 0, 0], "Ergo: the system prompt's two; Nova: and the newest message; the others none");
     assert.deepEqual(sentToBedrock[0].body.system, [{ text: fixed }, CP, { text: "personal" }, CP]);
     assert.ok(sentToBedrock.every((s) => !("system_cache_boundary" in s.body)), "the boundary itself is not sent to Bedrock");
 

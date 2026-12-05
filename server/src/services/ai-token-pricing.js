@@ -39,6 +39,13 @@ const PRICES = {
     "@cf/deepseek-ai/deepseek-v4-pro-0813": { input: 1.32, output: 3.96, cacheRead: 0.044 },
     "@cf/deepseek-ai/deepseek-v4-flash-0731": { input: 0.44, output: 1.32, cacheRead: 0.014 },
     "@cf/deepseek-ai/deepseek-v4.1-flash-1017": { input: 0.3, output: 1.2, cacheRead: 0.006 },
+    // DeepSeek V4.1 Flash on Google Cloud (services/google-deepseek.service.js), from Google's own price list
+    // (cloud.google.com/model-garden/partner-models/pricing, read 2026-12-05): the 1017 one costs what Cloudflare's
+    // does; the other one's cache hit is dearer. Output includes the thinking.
+    "deepseek-v4.1-flash-1017": { input: 0.3, output: 1.2, cacheRead: 0.006 },
+    "deepseek-v4.1-flash": { input: 0.3, output: 1.2, cacheRead: 0.03 },
+    // (GPT-OSS, GLM 5.3, GLM 4.7 Flash, Qwen 3.8 27B and Qwen3 VL 235B were taken out of Classgrid on 2026-12-05;
+    // their rows stay for what was used before, in the usage history)
     "@cf/openai/gpt-oss-120b": { input: 0.35, output: 0.75 },
     "@cf/openai/gpt-oss-20b": { input: 0.2, output: 0.3 },
     "@cf/moonshotai/kimi-k2.6": { input: 0.95, output: 4, cacheRead: 0.16 },

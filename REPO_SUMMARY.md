@@ -31,7 +31,7 @@
   - `src/routes/` — API routes (chat, Grids, voice, connectors).
   - `src/models/` — ~150 Mongoose models (users, orgs, billing, chat, exams, fees).
   - `src/queues/` — BullMQ jobs (alarms, builds).
-- **AI:** multi-model streaming across Claude, DeepSeek, GLM, Kimi, Qwen, Mistral, OpenAI, Gemini, Groq.
+- **AI:** multi-model streaming across Claude, Gemini, DeepSeek, Kimi, Nova, Gemma, Llama and Mistral.
 
 ## Supporting pieces
 

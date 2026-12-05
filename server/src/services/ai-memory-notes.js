@@ -288,7 +288,7 @@ async function askReader(input) {
     });
     if (result.standIn && result.usage?.total_tokens > 0) {
         import("../models/AiUsageLog.js").then(({ default: AiUsageLog }) => AiUsageLog.create({
-            organization_id: null, userId: null, provider: result.standIn.provider === "gemini" ? "google" : "anthropic", model: result.servedModel || result.standIn.model, feature: "other",
+            organization_id: null, userId: null, provider: result.standIn.provider === "gemini" || result.standIn.provider === "google-deepseek" ? "google" : "anthropic", model: result.servedModel || result.standIn.model, feature: "other",
             promptTokens: result.usage.prompt_tokens || 0, completionTokens: result.usage.completion_tokens || 0,
             totalTokens: result.usage.total_tokens, success: true, metadata: { purpose: "memory_notes" },
         })).catch((e) => console.error("[Memory notes] usage log failed:", e.message));

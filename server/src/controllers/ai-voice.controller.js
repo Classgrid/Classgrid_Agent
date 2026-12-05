@@ -15,7 +15,7 @@
 // - the model is asked directly and streamed, with its thinking off and a short spoken prompt. The user picks the
 //   model in voice mode (owner: "let people choose the text model, from the dropdown"): a Claude model
 //   answers through the call's claudeVoiceAnswer (thinking off) and counts on the plan's Claude credits (Fable also
-//   on Fable's share), any other model through fallbackVoiceAnswer; nothing picked (Auto) is GLM 5.3. One model answers a turn: there is no backup model (owner, 2026-11-15).
+//   on Fable's share), any other model through fallbackVoiceAnswer; nothing picked (Auto) is DeepSeek V4.1 Flash (GLM 5.3 until 2026-12-05). One model answers a turn: there is no backup model (owner, 2026-11-15).
 //   The full Agent
 //   (memory, every tool, the long rulebook) is not in the way of the first word: the model reaches it through
 //   ask_classgrid only when it needs the user's account or the web.
@@ -43,7 +43,7 @@
 //   language   the recogniser's language (BCP-47, like "hi-IN"), so the AI knows what the user speaks
 //   speak      false for a turn with no voice (the app's voice is switched off): text only, no voice reply counted
 //   model      the model picked in voice mode's dropdown (the chat picker's ids). The answer AND ask_classgrid's
-//              Agent work use that model only. Left out, "auto", unknown or turned off by the super admin: GLM 5.3,
+//              Agent work use that model only. Left out, "auto", unknown or turned off by the super admin: DeepSeek V4.1 Flash,
 //              alone (no backup model), and the Agent on Auto
 //
 // Refused before the answer starts (plain JSON, { error, message, code }): 400 nothing_said, 401 not_signed_in,
@@ -86,6 +86,8 @@ import { spokenText, voiceReplyGate, countVoiceReply, chargeSpeech } from "./ai-
 import { generateSessionTitle, touchChat, TITLE_REFRESH_EVERY, CF_PICKER_MODELS, MODEL_DISPLAY_NAMES } from "./ai-chat.controller.js";
 import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
 import { isGeminiModel } from "../services/gemini.service.js";
+import { isGoogleDeepseekModel } from "../services/google-deepseek.service.js";
+import { isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
 import { CLAUDE_CHAT_MODELS } from "../services/llm-stream-anthropic.js";
 import { disabledModels, fableAccess, isFableModel } from "../services/model-access.service.js";
 import { voiceModelRefusal, claudeOnCredits, dailyMessageRefusal } from "../services/voice-model.service.js";
@@ -96,9 +98,11 @@ import { transcribeAudioDetailed } from "../services/ai/voice.service.js";
 import { spokenWords } from "../services/voice-heard.js";
 import SystemLog from "../models/SystemLog.js";
 
-// What "Auto" means in voice mode: GLM 5.3 (first words in about half a second with its thinking off). It answers
-// alone, like a picked model: voice mode has no backup model (owner, 2026-11-15)
-const VOICE_MODEL = FALLBACK_MODEL; // "@cf/zai-org/glm-5.3"
+// What "Auto" means in voice mode: DeepSeek V4.1 Flash, its thinking off (first words in about a second). It was
+// GLM 5.3 until 2026-12-05, when the models that read no pictures were taken out (whatsapp-call.service.js
+// FALLBACK_MODEL has the measured times). It answers alone, like a picked model: voice mode has no backup model
+// (owner, 2026-11-15)
+const VOICE_MODEL = FALLBACK_MODEL; // "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
 import { runVoiceTurn, toVoiceMessages, VOICE_AUDIO } from "../services/voice-turn.service.js";
 
 const MAX_HEARD_CHARS = 4000; // one spoken turn (the recogniser gives a sentence or two)
@@ -297,7 +301,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         return refusal(res, 503, "We couldn't check your AI usage balance right now, so this was not sent. Please try again in a minute.", "usage_check_failed");
     }
     // The picked model (the voice dropdown): one the chat picker has and the super admin has not turned off, else
-    // Auto's GLM 5.3 (alone, no backup). A Claude model on a plan with Claude counts on the plan's Claude credits
+    // Auto's DeepSeek V4.1 Flash (alone, no backup). A Claude model on a plan with Claude counts on the plan's Claude credits
     // (and Fable's share) and on the session window and the week, as in a typed chat (owner, 2026-11-21: the session
     // limit and the weekly limit are for every model; the Claude limit is only a cap inside them).
     const picked = isVoiceModel(askedModel) && !(offModels || []).includes(askedModel) ? askedModel : "";
@@ -445,7 +449,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
     // ── The model: ONE model answers the whole turn, the one the user picked in voice mode's dropdown (owner,
     // 2026-11-15: "I said pick the model, not fallback. The user decides, as per their plan"). There is no backup
     // model and no switch: if it fails, the turn ends with model_failed and the user says it again or picks another.
-    // Nothing sent, "auto" or a model turned off: Auto's voice model (GLM 5.3), alone too. ──
+    // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
     const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || "") });
     const messages = toVoiceMessages(trimHistory(history), said);
     let answerModel = picked || VOICE_MODEL;
@@ -458,10 +462,16 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
     // Cloudflare"): on a used-up day a Gemini model answers the turn in place of the Cloudflare model, and Claude Haiku
     // only when Gemini can't be used (claudeWhenCapped answers null while Gemini can). A turn whose picked model is
     // a Gemini model is not moved.
-    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel)) {
+    // The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to
+    // GCP DeepSeek, keep the same model"): on a used-up day a turn of Cloudflare's DeepSeek V4.1 Flash is answered by
+    // that same model on Google Cloud, and by Gemini only when it can't be used there. A turn whose picked model is
+    // one of Google Cloud's DeepSeek models is not on Cloudflare: it is not moved.
+    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel)) {
         const capFallback = await import("../services/cap-fallback.service.js");
-        const gemini = await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
-        if (gemini) answerModel = gemini;
+        const same = await capFallback.sameModelWhenCapped(answerModel, capSwitches || {}).catch(() => null);
+        const gemini = same ? null : await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
+        if (same) answerModel = same;
+        else if (gemini) answerModel = gemini;
         else {
             const stand = await capFallback.claudeWhenCapped("simple", capSwitches).catch(() => null);
             if (stand) { answerModel = stand; claudeByCap = true; }
@@ -483,6 +493,19 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
                 // (owner, 2026-11-28: "whenever Cloudflare fails send it to Haiku"; before, only the cap moved it)
                 // Since 2026-12-03 a Gemini model is asked first, for this request and the rest of the turn; when it
                 // can't be used or fails too (now, or in a later request of the turn), Claude Haiku answers as before.
+                // (the cap refused Cloudflare's DeepSeek V4.1 Flash in the middle of the day: the same model on Google
+                // Cloud answers this request and the rest of the turn, before any Gemini model is asked)
+                if (!abort.signal.aborted && isCfNeuronCapError(e)) {
+                    const same = await import("../services/cap-fallback.service.js").then((m) => m.sameModelOnGoogle(answerModel, capSwitches || {})).catch(() => null);
+                    if (same) {
+                        answerModel = same;
+                        try {
+                            return await fallbackVoiceAnswer({ ...ask, model: answerModel });
+                        } catch (sameErr) {
+                            console.warn(`[voice turn] ${same} could not answer (${String(sameErr?.message || sameErr).slice(0, 160)}); Gemini is asked`);
+                        }
+                    }
+                }
                 if (!abort.signal.aborted && !CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel)) {
                     const gemini = await import("../services/cap-fallback.service.js").then((m) => m.geminiFor("simple", capSwitches || {})).catch(() => null);
                     if (gemini) {
@@ -532,7 +555,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             }).catch((e) => console.error("[voice turn] token charge failed:", e.message));
         }
         AiUsageLog.create({
-            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : isGeminiModel(model) ? "google" : "cloudflare", model, feature: "chat_ai",
+            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : isGeminiModel(model) || isGoogleDeepseekModel(model) ? "google" : "cloudflare", model, feature: "chat_ai",
             promptTokens: usage?.prompt_tokens || 0, completionTokens: usage?.completion_tokens || 0, totalTokens: (usage?.prompt_tokens || 0) + (usage?.completion_tokens || 0), success: true,
             metadata: { poolTokens: credits, voiceTurn: true, ...(usage?.cache_read_input_tokens !== undefined ? { cacheReadTokens: usage.cache_read_input_tokens, cacheWriteTokens: usage.cache_creation_input_tokens } : {}) },
         }).catch((err) => console.error("AiUsageLog Error:", err));

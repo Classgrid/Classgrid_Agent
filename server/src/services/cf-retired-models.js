@@ -2,23 +2,32 @@
 // developers.cloudflare.com/changelog/post/2026-11-05-planned-model-deprecations/). Classgrid already uses the
 // replacements; this map still sends any old id (an older desktop app, a chat saved with an old model) to its
 // replacement, so nothing breaks.
+//
+// 2026-12-05 (owner: "remove all text models right now, keep Ergo only", "also remove all Qwen models"): GLM 5.3,
+// GLM 4.7 Flash, GPT-OSS 120B, GPT-OSS 20B and Qwen 3.8 27B are taken out of Classgrid. Cloudflare still serves them,
+// but nothing in Classgrid asks them any more: a request that still names one (an older app, a saved setting) goes to
+// DeepSeek V4.1 Flash here, and so does every older model that used to go to GLM 5.3 or Qwen 3.8 27B.
 
 const DEEPSEEK_FLASH = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
-const GLM = "@cf/zai-org/glm-5.3";
-const QWEN = "@cf/qwen/qwen3.8-27b";
 const GEMMA = "@cf/google/gemma-4-26b-a4b-it";
 
 export const CF_REPLACEMENTS = {
     "@cf/deepseek-ai/deepseek-v4-pro-0813": DEEPSEEK_FLASH,
     "@cf/deepseek-ai/deepseek-v4-flash-0731": DEEPSEEK_FLASH,
     "@cf/deepseek-ai/deepseek-r1-distill-qwen-32b": DEEPSEEK_FLASH,
-    "@cf/moonshotai/kimi-k2.6": GLM,
-    "@cf/moonshotai/kimi-k2.7-code": GLM,
-    "@cf/zai-org/glm-5.2": GLM,
-    "@cf/zai-org/glm-5.3-flash": GLM,
-    "@cf/nvidia/nemotron-3-120b-a12b": GLM,
-    "@cf/qwen/qwq-32b": QWEN,
-    "@cf/qwen/qwen3-30b-a3b-fp8": QWEN,
+    "@cf/moonshotai/kimi-k2.6": DEEPSEEK_FLASH,
+    "@cf/moonshotai/kimi-k2.7-code": DEEPSEEK_FLASH,
+    "@cf/zai-org/glm-5.2": DEEPSEEK_FLASH,
+    "@cf/zai-org/glm-5.3-flash": DEEPSEEK_FLASH,
+    "@cf/nvidia/nemotron-3-120b-a12b": DEEPSEEK_FLASH,
+    "@cf/qwen/qwq-32b": DEEPSEEK_FLASH,
+    "@cf/qwen/qwen3-30b-a3b-fp8": DEEPSEEK_FLASH,
+    // (taken out of Classgrid on 2026-12-05, see the top of this file)
+    "@cf/zai-org/glm-5.3": DEEPSEEK_FLASH,
+    "@cf/zai-org/glm-4.7-flash": DEEPSEEK_FLASH,
+    "@cf/openai/gpt-oss-120b": DEEPSEEK_FLASH,
+    "@cf/openai/gpt-oss-20b": DEEPSEEK_FLASH,
+    "@cf/qwen/qwen3.8-27b": DEEPSEEK_FLASH,
     "@cf/meta/llama-3.1-8b-instruct-fp8": GEMMA,
     "@cf/meta/llama-3.2-1b-instruct": GEMMA,
     "@cf/meta/llama-3.2-3b-instruct": GEMMA,

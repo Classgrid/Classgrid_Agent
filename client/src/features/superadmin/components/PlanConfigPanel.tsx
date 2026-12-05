@@ -22,7 +22,7 @@ import { Label } from "@/components/marketing_ui/label";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { Skeleton } from "@/components/marketing_ui/skeleton";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/marketing_ui/select";
-import { MODEL_GROUPS, AUTO_MODEL_ID, ModelLogoImg } from "@/components/ai/components/ModelPicker";
+import { MODEL_GROUPS, RETIRED_MODEL_NAMES, AUTO_MODEL_ID, ModelLogoImg } from "@/components/ai/components/ModelPicker";
 
 type Plan = Record<string, any> & { key: string; name: string };
 type FieldType = "number" | "text" | "bool" | "list" | "period" | "modes" | "models" | "model";
@@ -40,7 +40,7 @@ const inr = (n: any) => (Number(n) < 0 ? "Contact us" : Number(n) === 0 ? "Free"
 const readable = (n: any) => (Number.isFinite(Number(n)) ? Number(n).toLocaleString("en-IN") : "");
 
 const SECTIONS: Section[] = [
-  { title: "Credits for everyday models", icon: Cpu, note: "DeepSeek, GLM, Gemma, Llama, GPT-OSS, Mistral and Auto share these credits. Claude has its own credits below.", fields: [
+  { title: "Credits for everyday models", icon: Cpu, note: "DeepSeek, Gemini, Kimi, Nova, Ergo, Gemma, Llama, Mistral and Auto share these credits. Claude has its own credits below.", fields: [
     { key: "tokens_per_window", label: "Credits per session", type: "number", unlimited: true },
     { key: "window_reset_value", label: "A session lasts", type: "period", unitKey: "window_reset_unit" },
     { key: "tokens_per_week", label: "Credits per week (the most in 7 days)", type: "number", unlimited: true },
@@ -125,7 +125,7 @@ const pick = (plan: Plan) => Object.fromEntries(EDITABLE_KEYS.map((k) => [k, pla
 // The chat's own model list (names and logos), with Auto first
 const AUTO_OPTION = { id: AUTO_MODEL_ID, name: "Auto", description: "Classgrid picks the right model for each message" };
 const KNOWN_MODEL_IDS = new Set([AUTO_MODEL_ID, ...MODEL_GROUPS.flatMap((g) => g.models.map((m) => m.id))]);
-const modelName = (id: string) => (id === AUTO_MODEL_ID ? "Auto" : MODEL_GROUPS.flatMap((g) => g.models).find((m) => m.id === id)?.name || id);
+const modelName = (id: string) => (id === AUTO_MODEL_ID ? "Auto" : MODEL_GROUPS.flatMap((g) => g.models).find((m) => m.id === id)?.name || RETIRED_MODEL_NAMES[id] || id);
 
 export function PlanConfigPanel() {
   const queryClient = useQueryClient();

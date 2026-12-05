@@ -45,7 +45,7 @@ test("every helper the plan allows is working: the plan's number is named and no
 });
 
 test("a helper that runs on another model than the one asked for: the reason", () => {
-    const base = { asked: "Claude Opus 5.5", askedId: "claude-opus-5-5", ran: "@cf/zai-org/glm-5.3", claude: true, planName: "Free" };
+    const base = { asked: "Claude Opus 5.5", askedId: "claude-opus-5-5", ran: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", claude: true, planName: "Free" };
     assert.equal(w.helperModelWhy({ ...base, planHasClaude: false }), "Claude models are not in the person's Free plan");
     assert.equal(w.helperModelWhy({ ...base, planAllows: false }), "that model is not in the person's Free plan");
     assert.equal(w.helperModelWhy({ ...base, planName: "Pro", claudeLeft: false }), "this week's Claude credits of the person's Pro plan are used up");
@@ -60,10 +60,10 @@ test("a helper that runs on another model than the one asked for: the reason", (
 test("the note under 'Started N helper(s)' lists only the helpers whose model changed", () => {
     assert.equal(w.helperModelNote([{ no: 1, askedName: "", ranName: "DeepSeek V4.1 Flash", why: "" }]), "");
     const note = w.helperModelNote([
-        { no: 1, askedName: "Claude Opus 5.5", ranName: "GLM 5.3", why: "Claude models are not in the person's Free plan" },
+        { no: 1, askedName: "Claude Opus 5.5", ranName: "DeepSeek V4.1 Flash", why: "Claude models are not in the person's Free plan" },
         { no: 2, askedName: "", ranName: "DeepSeek V4.1 Flash", why: "" },
     ]);
-    assert.equal(note, "\n\nNot on the model you asked for:\nHelper 1 runs on GLM 5.3, not Claude Opus 5.5: Claude models are not in the person's Free plan.\nGo on with these helpers as they are. Tell the user about it only if they asked for that model themselves.");
+    assert.equal(note, "\n\nNot on the model you asked for:\nHelper 1 runs on DeepSeek V4.1 Flash, not Claude Opus 5.5: Claude models are not in the person's Free plan.\nGo on with these helpers as they are. Tell the user about it only if they asked for that model themselves.");
 });
 
 test("High effort not in the plan, and older messages left out for the plan's context size", () => {

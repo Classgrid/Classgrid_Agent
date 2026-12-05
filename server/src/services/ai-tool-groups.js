@@ -154,8 +154,10 @@ export const TOOL_GROUPS = [
     },
     {
         id: "image_media",
-        description: "Generate images, edit a given image (image to image) and analyze images by URL.",
-        tools: ["generate_image", "edit_image", "analyze_image"],
+        description: "Generate images, edit a given image (image to image) and look at an image by its link.",
+        // (view_image: every model's way to look at an image by its link or in the Sandbox. analyze_image is sent
+        // only to a model that can't see images, Ergo: owner, 2026-12-05, ai-chat.controller.js NO_ANALYZE_IMAGE)
+        tools: ["generate_image", "edit_image", "analyze_image", "view_image"],
         pattern: /\b(images?|photos?|pictures?|pics?|poster|banner|logo|thumbnail|illustrat\w*|draw\w*|art|screenshot|tasve?e?r|tasvir)\b|फोटो|तस्वीर|चित्र/i,
         // Any attachment: an image can arrive with an empty or unusual type (e.g. HEIC).
         onAttachment: true,
@@ -371,24 +373,29 @@ export function getGroup(id) {
 //   a|b|c        sent when any of these groups is loaded ("connector:*" = any connector group)
 //   cf+...       only for Cloudflare models (DeepSeek and co.), claude+... only for Claude
 //   staff+...    only for staff (database role super_admin / co_super_admin)
-//   cf / claude / staff on their own: that condition alone
+//   sees+...     only for a model that sees images itself; blind+... only for a model that can't (Ergo). The rules
+//                about pictures differ: analyze_image is sent only to a model that can't see (owner, 2026-12-05),
+//                so only its prompt may name it. `sees` not given in the context counts as a model that sees.
+//   cf / claude / staff / sees / blind on their own: that condition alone
 //   off          kept in the code, never sent (exact duplicates, rules for tools that have no handler)
 // Untagged text is always sent.
 const BLOCK_RE = /<<G:([^>]+)>>([\s\S]*?)<<\/G>>/g;
 
 export const promptBlock = (tags, text) => `<<G:${tags}>>${text}<</G>>`;
 
-function blockApplies(tags, { activeGroups, isClaude, isStaff }) {
+function blockApplies(tags, { activeGroups, isClaude, isStaff, sees }) {
     if (tags === "off") return false;
     const parts = tags.split("+");
     const groupPart = parts.pop();
     const conditions = parts;
-    // A part that is itself a condition word ("cf", "claude", "staff") with no groups after it.
-    const groupList = ["cf", "claude", "staff"].includes(groupPart) ? (conditions.push(groupPart), []) : groupPart.split("|");
+    // A part that is itself a condition word ("cf", "claude", "staff", "sees", "blind") with no groups after it.
+    const groupList = ["cf", "claude", "staff", "sees", "blind"].includes(groupPart) ? (conditions.push(groupPart), []) : groupPart.split("|");
     for (const c of conditions) {
         if (c === "cf" && isClaude) return false;
         if (c === "claude" && !isClaude) return false;
         if (c === "staff" && !isStaff) return false;
+        if (c === "sees" && sees === false) return false;
+        if (c === "blind" && sees !== false) return false;
     }
     if (groupList.length === 0) return true;
     return groupList.some((g) => g === "connector:*" ? [...activeGroups].some((a) => a.startsWith("connector:")) : activeGroups.has(g));

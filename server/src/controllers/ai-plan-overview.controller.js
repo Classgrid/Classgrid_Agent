@@ -10,6 +10,7 @@ import IdeProject from "../models/IdeProject.js";
 import AiUsageLog from "../models/AiUsageLog.js";
 import AiCreditSpend from "../models/AiCreditSpend.js";
 import { planOf, planKeyOf, plansEnabled, filesPerMessage, DEFAULT_FILES_PER_MESSAGE } from "../services/plan-limits.service.js";
+import { shownPlanModels } from "../services/model-access.service.js";
 import { playRefreshDue, planSourceAndTerm } from "../services/google-play-rules.js";
 import { freeWindow, weekCounters, tokenWindowEnd } from "../services/ai-credits.service.js";
 import { resolveFeatureLimit, resolveResetPeriod, checkWhatsappLimit, formatPeriodLength } from "../services/ai-feature-limits.js";
@@ -128,6 +129,8 @@ export async function planOverviewFor(userId) {
         const subscribed = enabled && !!plan && plan.key !== "free" && (mine.status || "active") === "active" && (!mine.expires_at || new Date(mine.expires_at).getTime() > now);
         const limits = {};
         if (plan) for (const f of PLAN_FIELDS) limits[f] = plan[f];
+        // (without the models taken out of Classgrid since the plan was saved: model-access.service.js)
+        if (plan) limits.models_allowed = shownPlanModels(plan.models_allowed);
 
         return {
             enabled,

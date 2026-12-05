@@ -243,8 +243,8 @@ function imageBlockFromBuffer(buf) {
     return { type: "image", source: { type: "base64", media_type: mediaType, data: buf.toString("base64") } };
 }
 
-// Images that come back from tools (view_image, a Classgrid image link in a tool's output, analyze_image on
-// a Classgrid link) are shown to Claude as real images. Every image is re-sent with the rest of the chat on
+// Images that come back from tools (view_image, a Classgrid image link in a tool's output) are shown to Claude as
+// real images. Every image is re-sent with the rest of the chat on
 // later rounds, so a run is capped by count and size (the API allows 32 MB per request).
 const TRUSTED_IMAGE_URL = /https:\/\/[^\s"'<>()\]]+?\.(?:png|jpe?g|gif|webp)(?:\?[^\s"'<>()\]]*)?/gi;
 // Only tools that make or upload an image have their image links shown; database, log, web and other
@@ -284,8 +284,8 @@ async function toAttachmentBlocks(attachments, signal) {
 }
 
 // Tool images for Cloudflare models that see images, the same ones Claude gets (OpenAI-style image parts with
-// data URLs): images a handler returned (view_image), Classgrid image links in the output of image tools, and
-// analyze_image on a Classgrid link shown as the image itself. Same caps as Claude per result and per run.
+// data URLs): images a handler returned (view_image: a Sandbox picture or an image link) and Classgrid image links in
+// the output of image tools. Same caps as Claude per result and per run.
 export function makeToolImageCollector(signal, conversation = null) {
     let sent = 0;
     let bytes = 0;
@@ -317,12 +317,6 @@ export function makeToolImageCollector(signal, conversation = null) {
         out.push({ type: "image_url", image_url: { url: `data:${mediaType};base64,${b64}` } });
     };
     return {
-        async nativeImage(url) {
-            if (!isTrustedAttachmentUrl(String(url || ""))) return null;
-            const out = [];
-            take(out, await fetchTrustedFile(String(url), signal).catch(() => null));
-            return out[0] || null;
-        },
         async fromResult(toolName, result, text) {
             const out = [];
             for (const img of result?.images || []) {
@@ -700,8 +694,8 @@ export async function streamClaudeChat({
     const attachmentBlocks = await toAttachmentBlocks(attachments, signal);
     const resumed = resumeProvider === "claude" && Array.isArray(resumeConversation) && resumeConversation.length > 0;
     const conversation = resumed ? resumeConversation : toClaudeMessages(messages, attachmentBlocks);
-    // (analyze_image stays in the list on picture turns too: a tool list that differs from the last message's empties
-    // the prompt cache; Claude looks at an attached picture directly anyway)
+    // (the tool list is the same on picture turns as on any other: a list that differs from the last message's empties
+    // the prompt cache. analyze_image is never in it: Claude sees images itself, ai-chat.controller.js claudeToolSetup)
     const toolsOfRound = () => { const list = toClaudeTools(toolsNow()); return withToolSearch(list, new Set(list.map((t) => t.name))); };
     let claudeTools = toolsNow ? toolsOfRound() : withToolSearch(toClaudeTools(tools), loadedToolNames);
     // What really went to the model, for the cache log: the two system blocks and the loaded tools (depth 0 only)
@@ -1063,16 +1057,12 @@ export async function streamClaudeChat({
                     const isLoader = call.name === LOAD_TOOLS_TOOL;
                     if (!isLoader) { onStatus?.(call.name.replace(/_/g, " ")); toolsRun++; }
                     try {
-                        // analyze_image on a Classgrid image: Claude looks at the image itself instead of
-                        // reading another model's description of it.
-                        const nativeImage = call.name === "analyze_image" && isTrustedAttachmentUrl(String(call.input?.url || ""))
-                            ? imageBlockFromBuffer(await fetchTrustedFile(String(call.input.url), signal).catch(() => null))
-                            : null;
-                        content = nativeImage
-                            ? { text: `The image is attached below; look at it yourself to answer: ${String(call.input?.question || "describe it").slice(0, 500)}`, imageBlocks: [nativeImage] }
-                            // (sleep_until is told what the AI wrote in this answer before the call: with nothing
-                            // written and no message it does not sleep, it asks for the AI's own words)
-                            : await toolHandlers[call.name](call.input ?? {}, call.name === "sleep_until" ? { said: String(text || "").trim() } : undefined);
+                        // (Claude has no analyze_image any more: since 2026-12-05 that tool goes only to a model
+                        // that can't see images, Ergo. Claude opens an image link with view_image, whose handler
+                        // hands back the image itself)
+                        // (sleep_until is told what the AI wrote in this answer before the call: with nothing
+                        // written and no message it does not sleep, it asks for the AI's own words)
+                        content = await toolHandlers[call.name](call.input ?? {}, call.name === "sleep_until" ? { said: String(text || "").trim() } : undefined);
                     } catch (e) {
                         content = `Tool error: ${e instanceof Error ? e.message : String(e)}`;
                         isError = true;

@@ -3,15 +3,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { voiceModelRefusal } from "../src/services/voice-model.service.js";
 
-const free = { key: "free", name: "Free", models_allowed: ["auto", "@cf/zai-org/glm-5.3-flash", "claude-haiku-5-5"], claude_credits_per_week: 0, fable_share_percent: 0 };
-const pro = { key: "pro", name: "Pro", models_allowed: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "@cf/zai-org/glm-5.3"], claude_credits_per_week: 1000, fable_share_percent: 20 };
+const free = { key: "free", name: "Free", models_allowed: ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "claude-haiku-5-5"], claude_credits_per_week: 0, fable_share_percent: 0 };
+const pro = { key: "pro", name: "Pro", models_allowed: ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "@cf/google/gemma-4-26b-a4b-it"], claude_credits_per_week: 1000, fable_share_percent: 20 };
 const proNoFable = { ...pro, fable_share_percent: 0 };
 
 test("a model the plan does not list is locked", () => {
-    const r = voiceModelRefusal({ model: "@cf/openai/gpt-oss-120b", isClaude: false, modelName: "GPT-OSS 120B", plan: free });
+    const r = voiceModelRefusal({ model: "@cf/meta/llama-4-scout-17b-16e-instruct", isClaude: false, modelName: "Llama 4 Scout", plan: free });
     assert.equal(r.status, 402);
     assert.equal(r.code, "model_locked");
-    assert.match(r.message, /GPT-OSS 120B is not in your Free plan/);
+    assert.match(r.message, /Llama 4 Scout is not in your Free plan/);
 });
 
 test("Claude on a plan with 0 Claude credits is locked, even when listed", () => {
@@ -21,7 +21,7 @@ test("Claude on a plan with 0 Claude credits is locked, even when listed", () =>
 });
 
 test("a listed non-Claude model and Claude on Pro are allowed", () => {
-    assert.equal(voiceModelRefusal({ model: "@cf/zai-org/glm-5.3", isClaude: false, plan: pro }), null);
+    assert.equal(voiceModelRefusal({ model: "@cf/google/gemma-4-26b-a4b-it", isClaude: false, plan: pro }), null);
     assert.equal(voiceModelRefusal({ model: "claude-opus-5-5", isClaude: true, plan: pro, counters: { claude_week_used: 10, fable_week_used: 0 } }), null);
 });
 

@@ -609,7 +609,7 @@ export const getMcpTools = () => [
               title: { type: 'string', description: 'A short name for this helper job, 3 to 6 words, shown to the user (e.g. "Check the login page", "Research context.dev guides").' },
               task: { type: 'string', description: 'One clear task for this helper, with the files it owns when it edits. With restart_helper it is not needed: give it only to tell the helper something new.' },
               restart_helper: { type: 'number', description: 'The number of a helper of this chat that stopped or failed before it finished: that same helper is started again (same number, task, tools and model) and carries on from where it stopped, with everything it did still in front of it. Give nothing else with it, or task with new words for it.' },
-              model: { type: 'string', description: 'Model for this helper, by its name in the model list (e.g. "DeepSeek V4.1 Flash", "Claude Sonnet 5.5", "GLM 5.3", "Kimi K2.7 Code"). Pick a cheap fast model for simple work and a stronger one for hard work. Empty = a default.' },
+              model: { type: 'string', description: 'Model for this helper, by its name in the model list (e.g. "DeepSeek V4.1 Flash", "Claude Sonnet 5.5", "Gemini 4 Hydrogen", "Kimi K3"). Pick a cheap fast model for simple work and a stronger one for hard work. Empty = a default.' },
               can_edit: { type: 'boolean', description: 'true = it may write and edit files and run commands; false (default) = read only.' },
               browser: { type: 'boolean', description: 'Chat page with the side pane: true = this helper is the Browser worker. It drives the user\'s live browser (open, click, type, read pages) instead of working on files.' },
               type: { type: 'string', description: 'A helper type made with define_helper (its name): the helper gets that type\'s role and, unless given here, its model and can_edit.' },
@@ -1150,7 +1150,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'read_whatsapp_messages',
-    description: "Read the latest messages the user sent to the Classgrid WhatsApp chat from their own verified WhatsApp number (newest first, with the time). Files they sent (photos, PDFs, documents, voice notes) come back as links you can open with parse_document, analyze_image or transcribe_audio. Use it to see follow-ups, extra details or files the user added on WhatsApp.",
+    description: "Read the latest messages the user sent to the Classgrid WhatsApp chat from their own verified WhatsApp number (newest first, with the time). Files they sent (photos, PDFs, documents, voice notes) come back as links you can open with parse_document, view_image or transcribe_audio. Use it to see follow-ups, extra details or files the user added on WhatsApp.",
     inputSchema: {
       type: 'object',
       properties: {

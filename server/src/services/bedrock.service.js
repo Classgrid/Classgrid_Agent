@@ -20,7 +20,7 @@
 //   same for everyone with those tools: another person's first message read it) and one after the whole system
 //   prompt (the next message of the chat reads it). Nova 2 Lite caches nothing by itself, so it also gets one at the
 //   end of the newest message a person wrote (the rounds of that answer read up to it; a marker after a tool's result
-//   is refused). Kimi K2.5 and Qwen3 VL 235B have no cache. A marker in front of a small part does nothing and is
+//   is refused). Kimi K2.5 has no cache. A marker in front of a small part does nothing and is
 //   no error; Nova takes four at most (three are set); a request refused over a marker is sent again without them.
 //   What was read from and written to the cache is in the usage (cache_read_input_tokens,
 //   cache_creation_input_tokens), so the person's credits and the month's count use the cache prices.
@@ -61,7 +61,8 @@ export const bedrockEnabled = () => !!apiKey();
  */
 export const BEDROCK_CHAT_MODELS = new Map([
     ["kimi-k3", { name: "Kimi K3", callId: "global.moonshotai.kimi-k3", maxOutput: 100000, thinking: "kimi-k3", noTemperature: true }],
-    ["qwen3-vl-235b", { name: "Qwen3 VL 235B", callId: "qwen.qwen3-vl-235b-a22b", thinking: "qwen" }],
+    // (Qwen3 VL 235B was the second model of this list until 2026-12-05, owner: "also remove all Qwen models, they
+    // are of no use". Its price row and name stay for the usage history: ai-token-pricing.js)
     ["kimi-k2.5", { name: "Kimi K2.5", callId: "moonshotai.kimi-k2.5", thinking: "on-off" }],
     ["nova-2-lite", { name: "Nova 2 Lite", callId: "global.amazon.nova-2-lite-v1:0", maxOutput: 60000, thinking: "nova", hiddenThinking: true, cache: "markers", newestMarker: true }],
     // Ergo 1.0 (owner, same day: "add Ergo too, but mention in the dropdown that it does not support vision"): text
@@ -108,8 +109,9 @@ export function bedrockStreamProvider(model, { effort, systemBoundary } = {}) {
  * The model's own thinking setting for a level. `level`: "none" (a quick round: no thinking, llm-stream.js
  * noThinkingFor), "low", "" (the usual level), "high", "xhigh" or "max". Read live on 2026-12-05, one model at a time:
  *  - Kimi K3 thinks by itself; reasoning_effort "none" stops it, "low" and "high" are taken
- *  - Kimi K2.5 and Qwen3 VL 235B answer without thinking unless reasoning_effort is "high" ("low" and "medium" change
- *    nothing); Qwen then writes its thinking in front of the answer and closes it with "</think>" (tail: true)
+ *  - Kimi K2.5 answers without thinking unless reasoning_effort is "high" ("low" and "medium" change nothing).
+ *    Qwen3 VL 235B, in the list until 2026-12-05, did the same and wrote its thinking in front of the answer, closed
+ *    with "</think>" (the "qwen" style, tail: true; no model of the list uses it now)
  *  - Nova 2 Lite takes reasoningConfig low / medium / high, the menu's Low, Medium and High. Its high is slow and long
  *    (a three-word answer took 50 s and 11,000 thinking tokens), and AWS refuses maxTokens and temperature beside it
  *    (bare: true)

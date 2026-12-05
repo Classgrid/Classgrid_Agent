@@ -330,7 +330,8 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
                 if (e && typeof e === "object" && (usage || writtenTokens > 0)) {
                     const written = Math.max(usage?.completion_tokens || 0, writtenTokens);
                     e.partialUsage = { ...(usage || {}), prompt_tokens: usage?.prompt_tokens || 0, completion_tokens: written, total_tokens: (usage?.prompt_tokens || 0) + written };
-                } else if (e && typeof e === "object" && (provider.name === "gemini" || provider.name === "bedrock")) {
+                } else if (e && typeof e === "object" && (provider.name === "gemini" || provider.name === "bedrock" || provider.name === "google-deepseek")) {
+                    // (DeepSeek on Google Cloud the same: its usage comes in the last chunk only, read live 2026-12-05)
                     // Gemini on Google Cloud and Amazon Bedrock report a round's usage only when it ends. A round cut
                     // before that (Stop, a dropped connection) left no count at all, so nothing was charged for it
                     // while Google and AWS still bill what they had read and written (owner, 2026-12-05: "fix it").
@@ -419,8 +420,10 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
         // at its cache price (a tenth of the input price). They are counted as cache reads, so the person's credits
         // pay the cache price too (ai-token-pricing.js cacheRead), as with Claude. Cloudflare's cached tokens stay at
         // the full price, as Cloudflare bills them.
+        // (DeepSeek on Google Cloud the same: Google's own cache, billed at its cache price, read live 2026-12-05:
+        // 8,960 of 9,009 input tokens on the second request; services/google-deepseek.service.js)
         const cachedTokens = Number(usage?.prompt_tokens_details?.cached_tokens) || 0;
-        if (provider.name === "gemini" && usage && cachedTokens > 0) {
+        if ((provider.name === "gemini" || provider.name === "google-deepseek") && usage && cachedTokens > 0) {
             usage = { ...usage, cache_read_input_tokens: Math.min(cachedTokens, usage.prompt_tokens || 0) };
         }
 
@@ -447,24 +450,36 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
  * stand-in's does: `standIn: { model, provider: "gemini", before: { model, usage } }` with `usage` the Gemini model's
  * own and `before.usage` the Cloudflare model's, so every caller counts each part at its own model's rate
  * (cap-fallback.service.js usageParts).
+ * The same when the same model on Google Cloud took it over (DeepSeek V4.1 Flash, when Cloudflare's cap refuses a
+ * round: `provider: "google-deepseek"`), and when a Gemini model then took over from that one: each model before the
+ * last is a part of its own in the chain of `before`s, with only its own usage.
  */
+// What a chain of earlier parts used, added up (before, before.before, ...)
+const chainUsage = (before) => {
+    const out = {};
+    for (let b = before; b; b = b.before) for (const [k, v] of Object.entries(b.usage || {})) if (typeof v === "number") out[k] = (out[k] || 0) + v;
+    return out;
+};
 export async function streamChat(args) {
-    const state = { gemini: null };
+    // stand: the model that took the answer over inside the loop (the same model on Google Cloud, or a Gemini model)
+    const state = { stand: null };
     const minus = (all, part) => {
         const out = { ...(all || {}) };
         for (const k of ["prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens"]) out[k] = Math.max(0, (Number(all?.[k]) || 0) - (Number(part?.[k]) || 0));
+        // (cache reads and writes billed at a price of their own: only where a part before had some)
+        for (const k of ["cache_read_input_tokens", "cache_creation_input_tokens"]) if (Number(part?.[k]) > 0) out[k] = Math.max(0, (Number(all?.[k]) || 0) - Number(part[k]));
         return out;
     };
     try {
         const result = await streamChatLoop(args, state);
         // (a Claude stand-in that finished after Gemini has the whole chain in its own standIn already)
-        if (!state.gemini || result?.standIn) return result;
-        return { ...result, usage: minus(result.usage, state.gemini.before.usage), servedModel: state.gemini.model, standIn: state.gemini };
+        if (!state.stand || result?.standIn) return result;
+        return { ...result, usage: minus(result.usage, chainUsage(state.stand.before)), servedModel: state.stand.model, standIn: state.stand };
     } catch (err) {
-        if (state.gemini && err && !err.standIn) {
-            err.usage = minus(err.usage, state.gemini.before.usage);
-            err.servedModel = state.gemini.model;
-            err.standIn = state.gemini;
+        if (state.stand && err && !err.standIn) {
+            err.usage = minus(err.usage, chainUsage(state.stand.before));
+            err.servedModel = state.stand.model;
+            err.standIn = state.stand;
         }
         throw err;
     }
@@ -502,7 +517,8 @@ async function streamChatLoop({
     onToken,
     onThought,
     onStatus,
-    // Tool names never sent to this model (e.g. analyze_image for a model that sees images itself)
+    // Tool names never sent to this model (analyze_image for every model that sees images itself: owner, 2026-12-05,
+    // "only and only Ergo will get analyze_image", the one model that can't see)
     excludeTools,
     // Other models a failed round moves to (same API), so the answer keeps going when one model is down
     fallbackProviders = [],
@@ -586,8 +602,33 @@ async function streamChatLoop({
         for (const k of Object.keys(usage)) out[k] = Math.max(0, usage[k] - (Number(from?.[k]) || 0));
         return out;
     };
+    // The model's name as Classgrid knows it ("google/gemini-4-hydrogen", what Google's address takes, is
+    // "gemini-4-hydrogen" in the price list; DeepSeek on Google Cloud carries Classgrid's id as provider.id)
+    const ownName = (p) => (p?.name === "gemini" ? String(p.model || "").replace(/^google\//, "") : p?.name === "google-deepseek" ? p.id || p.model : p?.model);
+    // The same model on Google Cloud goes on with the answer (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand
+    // Neurons are ended, transfer it to GCP DeepSeek, keep the same model"): when Cloudflare's daily cap refuses a
+    // round of a model Google Cloud serves too (DeepSeek V4.1 Flash, services/google-deepseek.service.js), `provider`
+    // becomes Google's for that same model, from this very round: the conversation, the tools, the thinking level and
+    // what was written stay as they are. Asked BEFORE the Gemini stand-in. state.stand says so in the shape of every
+    // stand-in, so each part is counted under its own name. The live token check stays the caller's: it is the same
+    // model at the same price. False when there is no such model on Google Cloud, no Google Cloud key, the super
+    // admin turned that model off, or the answer already is a stand-in's: Gemini is asked then, as before.
+    const moveToSameOnGoogle = async (why) => {
+        if (state.stand || signal?.aborted || !String(provider?.model || "").startsWith("@cf/")) return false;
+        const { googleDeepseekFor, googleDeepseekEnabled, googleDeepseekStreamProvider } = await import("./google-deepseek.service.js");
+        const same = googleDeepseekEnabled() ? googleDeepseekFor(cfSwapProvider(provider).model) : null;
+        if (!same) return false;
+        let off = [];
+        try { off = await (await import("./model-access.service.js")).disabledModels(); } catch { off = []; }
+        if (Array.isArray(off) && off.includes(same)) return false;
+        console.warn(`[AI-STREAM] ${provider.model}: ${why} (toolsRun=${toolsRun}); the same model on Google Cloud (${same}) goes on with the answer`);
+        state.stand = { model: same, provider: "google-deepseek", before: { model: provider.model, usage: { ...usage } } };
+        // (the level this answer's rounds are sent with: none sent is Cloudflare's own default, "high")
+        provider = googleDeepseekStreamProvider(same, { reasoningEffort: provider.body?.reasoning_effort || "high" });
+        return true;
+    };
     const moveToGemini = async (why) => {
-        if (!geminiStandIn || state.gemini || signal?.aborted || provider?.name === "gemini") return false;
+        if (!geminiStandIn || signal?.aborted || provider?.name === "gemini" || state.stand?.provider === "gemini") return false;
         let stand = null;
         try { stand = await geminiStandIn(); } catch { stand = null; }
         if (!stand?.model) return false;
@@ -596,7 +637,12 @@ async function streamChatLoop({
         // (the tool calls made so far are the other model's: Google refuses the conversation unless each carries a
         // thought signature, gemini.service.js)
         signTakenOverCalls(conversation);
-        state.gemini = { model: stand.model, provider: "gemini", before: { model: provider.model, usage: { ...usage } } };
+        // (after the same model on Google Cloud: its rounds are a part of their own, with the Cloudflare model's
+        // rounds kept in its `before`)
+        const before = state.stand
+            ? { model: state.stand.model, usage: usedSince(chainUsage(state.stand.before)), before: state.stand.before }
+            : { model: provider.model, usage: { ...usage } };
+        state.stand = { model: stand.model, provider: "gemini", before };
         provider = geminiStreamProvider(stand.model);
         if (stand.onRoundUsage) onRoundUsage = stand.onRoundUsage;
         if (stand.tokensLeft) tokensLeft = stand.tokensLeft;
@@ -605,9 +651,6 @@ async function streamChatLoop({
         if (stand.beforeRound) beforeRound = stand.beforeRound;
         return true;
     };
-    // The model's name as Classgrid knows it ("google/gemini-4-hydrogen", what Google's address takes, is
-    // "gemini-4-hydrogen" in the price list)
-    const ownName = (p) => (p?.name === "gemini" ? String(p.model || "").replace(/^google\//, "") : p?.model);
     // A Gemini model that started no reply twice in a row (e.silent: not one byte within provider.silenceMs,
     // streamOneRound; owner, 2026-12-04, after Gemini 4 Hydrogen sat silent for 90 seconds on a message Gemini 3.8
     // Flash then answered at once): Gemini 3.8 Flash goes on with the answer from this very round, with the same
@@ -617,22 +660,23 @@ async function streamChatLoop({
     // already on that model or already a stand-in's, nor when the super admin turned the model off: the caller then
     // goes on as before (the next backup, or the Claude stand-in).
     const moveToSilentStandIn = async (e) => {
-        if (!e?.silent || provider?.name !== "gemini" || state.gemini || signal?.aborted) return false;
+        if (!e?.silent || provider?.name !== "gemini" || state.stand || signal?.aborted) return false;
         const { geminiStreamProvider, GEMINI_SILENT_STAND_IN } = await import("./gemini.service.js");
         if (ownName(provider) === GEMINI_SILENT_STAND_IN) return false;
         let off = [];
         try { off = await (await import("./model-access.service.js")).disabledModels(); } catch { off = []; }
         if (Array.isArray(off) && off.includes(GEMINI_SILENT_STAND_IN)) return false;
         console.warn(`[AI-STREAM] ${provider.model}: ${e.message}, twice (toolsRun=${toolsRun}); ${GEMINI_SILENT_STAND_IN} goes on with the answer`);
-        state.gemini = { model: GEMINI_SILENT_STAND_IN, provider: "gemini", before: { model: ownName(provider), usage: { ...usage } } };
+        state.stand = { model: GEMINI_SILENT_STAND_IN, provider: "gemini", before: { model: ownName(provider), usage: { ...usage } } };
         provider = { ...geminiStreamProvider(GEMINI_SILENT_STAND_IN), body: provider.body };
         return true;
     };
     const finishWithClaude = async (stand, saved = null) => {
-        // (what the models before Claude used: the Cloudflare model's rounds, or, after a Gemini stand-in, Gemini's
-        // rounds with the Cloudflare model's kept in their own `before`)
-        const beforeNow = state.gemini
-            ? { model: state.gemini.model, usage: usedSince(state.gemini.before.usage), before: state.gemini.before }
+        // (what the models before Claude used: the Cloudflare model's rounds, or, after a stand-in inside this loop
+        // (the same model on Google Cloud, a Gemini model), that stand-in's rounds with the earlier models' kept in
+        // their own `before`)
+        const beforeNow = state.stand
+            ? { model: state.stand.model, usage: usedSince(chainUsage(state.stand.before)), before: state.stand.before }
             : { model: ownName(provider), usage: { ...usage } };
         const before = saved?.before?.model ? saved.before : beforeNow;
         const standIn = { model: stand.model, before };
@@ -643,7 +687,7 @@ async function streamChatLoop({
             // (with its own list, the tools this answer already used are in its context from the start)
             const usedNames = conversation.flatMap((m) => (Array.isArray(m?.tool_calls) ? m.tool_calls : []).map((tc) => tc?.function?.name)).filter((n) => toolNames.has(n));
             const ownSystem = typeof stand.system === "string" && stand.system.trim() ? stand.system : null;
-            console.warn(`[AI-STREAM] ${provider.model}: ${saved ? "going on after a restart" : provider?.name === "gemini" ? "Gemini could not go on" : "the Cloudflare daily cap refused the round"} (toolsRun=${toolsRun}); ${stand.model} finishes the answer`);
+            console.warn(`[AI-STREAM] ${provider.model}: ${saved ? "going on after a restart" : provider?.name === "gemini" ? "Gemini could not go on" : provider?.name === "google-deepseek" ? "DeepSeek on Google Cloud could not go on" : "the Cloudflare daily cap refused the round"} (toolsRun=${toolsRun}); ${stand.model} finishes the answer`);
             const r = await streamClaudeChat({
                 model: stand.model,
                 // (the system messages in front are the system prompt; the conversation itself is resumeConversation)
@@ -727,8 +771,11 @@ async function streamChatLoop({
                 let shownText = "";
                 if (String(roundProviders[at]?.model || "").startsWith("@cf/")) keepNewestImages(conversation);
                 try {
+                    // (provider.excludeTools: tool names this one model is never sent, whatever the answer's own list
+                    // has: a backup model that sees images gets no analyze_image, even in an answer of Ergo's)
+                    const skip = roundProviders[at]?.excludeTools;
                     round = await streamOneRound({
-                        provider: roundProviders[at], messages: conversation, tools: roundTools, temperature, maxTokens: roundMax, timeoutMs, signal,
+                        provider: roundProviders[at], messages: conversation, tools: skip?.size ? roundTools.filter((t) => !skip.has(t?.function?.name)) : roundTools, temperature, maxTokens: roundMax, timeoutMs, signal,
                         onToken: (piece) => { shownText += piece; onToken?.(piece); },
                         onThought: separateThought,
                         inputTooBig,
@@ -740,8 +787,9 @@ async function streamChatLoop({
                     // The Cloudflare daily Neuron cap is reached (Global AI Config): no retry on that model; the next
                     // model that is not on Cloudflare takes over at once, and with none the answer stops
                     if (isCfNeuronCapError(e)) {
-                        // (Gemini first: the same loop goes on with it, from this very round)
-                        if (await moveToGemini("the Cloudflare daily cap refused the round")) {
+                        // (the same model on Google Cloud first, where Google serves it: DeepSeek V4.1 Flash; then
+                        // Gemini. The same loop goes on with it, from this very round)
+                        if (await moveToSameOnGoogle("the Cloudflare daily cap refused the round") || await moveToGemini("the Cloudflare daily cap refused the round")) {
                             roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model));
                             at = 0; tryNo = -1;
                             continue;
@@ -788,7 +836,10 @@ async function streamChatLoop({
                     // the Gemini stand-in (geminiStandIn); and a Gemini model that fails twice itself (as that
                     // stand-in, or as the model the answer started on) is finished by Claude Haiku the same way.
                     const onCloudflare = String(roundProviders[at]?.model || "").startsWith("@cf/");
-                    if (tryNo >= 1 && onCloudflare && await moveToGemini(`Cloudflare failed (${String(e?.message || e).slice(0, 160)})`)) {
+                    // (DeepSeek on Google Cloud, the model picked or the same model going on for Cloudflare's, that
+                    // fails twice goes the same way: Gemini, then Claude Haiku)
+                    const onGoogleDeepseek = roundProviders[at]?.name === "google-deepseek";
+                    if (tryNo >= 1 && (onCloudflare || onGoogleDeepseek) && await moveToGemini(`${onGoogleDeepseek ? "DeepSeek on Google Cloud" : "Cloudflare"} failed (${String(e?.message || e).slice(0, 160)})`)) {
                         roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model));
                         at = 0; tryNo = -1;
                         continue;
@@ -799,7 +850,7 @@ async function streamChatLoop({
                         at = 0; tryNo = -1;
                         continue;
                     }
-                    if (capStandIn && tryNo >= 1 && (onCloudflare || roundProviders[at]?.name === "gemini")) {
+                    if (capStandIn && tryNo >= 1 && (onCloudflare || onGoogleDeepseek || roundProviders[at]?.name === "gemini")) {
                         e.cfFailed = true;
                         throw e;
                     }
@@ -966,16 +1017,12 @@ async function streamChatLoop({
                     const isLoader = toolName === "load_tools";
                     if (!isLoader) { onStatus?.(toolName.replace(/_/g, " ")); toolsRun++; }
                     try {
-                        // analyze_image on a Classgrid image: a model that sees images looks at it itself
-                        const nativeImage = toolImages && toolName === "analyze_image" ? await toolImages.nativeImage(args?.url) : null;
-                        if (nativeImage) {
-                            roundImages.push(nativeImage);
-                            toolResult = `The image is shown to you below; look at it yourself to answer: ${String(args?.question || "describe it").slice(0, 500)}`;
-                        } else {
-                            // (sleep_until is told what the AI wrote in this answer before the call: with nothing
-                            // written and no message it does not sleep, it asks for the AI's own words)
-                            toolResult = await handler(args, toolName === "sleep_until" ? { said: String(round.text || "").trim() } : undefined);
-                        }
+                        // (analyze_image is not looked at here any more: since 2026-12-05 it goes only to a model
+                        // that can't see images, Ergo; a model that sees opens an image link with view_image, whose
+                        // handler hands back the image itself)
+                        // (sleep_until is told what the AI wrote in this answer before the call: with nothing
+                        // written and no message it does not sleep, it asks for the AI's own words)
+                        toolResult = await handler(args, toolName === "sleep_until" ? { said: String(round.text || "").trim() } : undefined);
                     } catch (e) {
                         toolResult = `Tool error: ${e instanceof Error ? e.message : String(e)}`;
                     }
@@ -1073,7 +1120,7 @@ async function streamChatLoop({
         if (isCfNeuronCapError(err) || err?.cfFailed) {
             const stand = await askStandIn();
             if (stand) {
-                if (err?.cfFailed) console.warn(`[AI-STREAM] ${provider?.name === "gemini" ? "Gemini" : "Cloudflare"} failed (${String(err?.message || err).slice(0, 160)}); ${stand.model} finishes the answer`);
+                if (err?.cfFailed) console.warn(`[AI-STREAM] ${provider?.name === "gemini" ? "Gemini" : provider?.name === "google-deepseek" ? "DeepSeek on Google Cloud" : "Cloudflare"} failed (${String(err?.message || err).slice(0, 160)}); ${stand.model} finishes the answer`);
                 return finishWithClaude(stand);
             }
         }
