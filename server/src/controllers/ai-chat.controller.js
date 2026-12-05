@@ -90,6 +90,7 @@ import { GEMINI_CHAT_MODELS, isGeminiModel, geminiStreamProvider, geminiEnabled,
 import { BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel, bedrockStreamProvider } from "../services/bedrock.service.js";
 import { planOf, isUnlimited, filesPerMessage, messageFiles, libraryRoomFor, newChatAllowed, checkUploadAllowed, uploadsLeft, countUploads } from "../services/plan-limits.service.js";
 import { PLANNER_BROWSER_TOOLS, PLANNER_BLIND_TOOLS, WORKER_BROWSER_TOOLS, BROWSER_TOOL_NAMES, makeBrowserHandlers, BROWSER_WORKER_SYSTEM } from "../services/studio-browser-tools.js";
+import { setStudioBrowserTools } from "../utils/studio-tool-list.js";
 import { ensureBrowser } from "../services/studio-browser.service.js";
 import { gateHandlers, askPermission, PERMISSION_MODES } from "../services/permission-gate.js";
 import { buildEndConversationHandlers, reopenSession } from "../services/ai-end-conversation.service.js";
@@ -1497,7 +1498,7 @@ Do a web task in one answer, without stopping between steps; your answer ends on
 - Each screenshot result has a link, and every screenshot is saved in the chat's Screenshots tab. To show the user a screenshot, put it in your answer as ![short description](link).
 - At the end, tell the user what was done and found. Passwords, one-time codes and payments are typed by the user in the browser, never by an agent.`;
 const STUDIO_BROWSER_BLIND = `--- LIVE BROWSER ---
-The user has a real web browser beside the chat, ready to use; they watch it live in the Browser tab of the side pane. You cannot see images, so the clicking, typing and scrolling are done by the Browser worker: a helper on DeepSeek V4.1 Flash, which sees the page. You have browser_read (the page's text and links) and the shared scratchpad (scratchpad_read, scratchpad_write).
+The user has a real web browser beside the chat, ready to use; they watch it live in the Browser tab of the side pane. You have the whole browser, like every model: browser_open, browser_click, browser_select (dropdowns), browser_type, browser_press, browser_scroll, browser_back, browser_screenshot, browser_read (the page's text and links), browser_run_js (run your own JavaScript in the page), plus the shared scratchpad (scratchpad_read, scratchpad_write). You cannot see images, so you cannot see the screenshots these tools return: read the page with browser_read, and get an element's exact position with browser_run_js before you click it. Never click at a guessed position. A short task you can do yourself this way; for a long task, a form, or anything about how a page looks, the clicking, typing and scrolling are done by the Browser worker: a helper on DeepSeek V4.1 Flash, which sees the page.
 Do a web task in one answer, without stopping between steps; your answer ends only when the task is done:
 1. Write the plan as numbered steps in the scratchpad (scratchpad_write).
 2. Right away start the worker with run_project_helpers: one helper { task, browser: true, model: "DeepSeek V4.1 Flash" }. Give it one clear goal, where to start, and every detail it needs (for a form: the value for each field). Ask it to look at the page's design and UI/UX too, not only its text.
@@ -1536,16 +1537,19 @@ export const MODEL_DISPLAY_NAMES = {
 };
 const MODEL_IDENTITY_MARKER = "\n\nMODEL IN USE: ";
 
-// Sent to Claude models only: the image comes back as a real image (native vision), not as text.
+// Sent to EVERY model (owner, 2026-12-05: "all models get all tools, all means all"; it was sent to Claude and to the
+// models marked as seeing images only). A model that sees gets the image itself (native vision); a model that can't
+// see gets what is in it, in words, from the vision reader (the view_image handler).
 const VIEW_IMAGE_TOOL = {
     type: "function",
     function: {
         name: "view_image",
-        description: "Look at an image file in the Sandbox (.png, .jpg, .gif, .webp, up to 3.75 MB) with your own vision, e.g. video frames you extracted with ffmpeg or a chart you drew. The image itself is returned to you. Use this instead of analyze_image for Sandbox files; check the image before describing it to the user.",
+        description: "Look at an image file in the Sandbox (.png, .jpg, .gif, .webp, up to 3.75 MB), e.g. video frames you extracted with ffmpeg or a chart you drew. If you can see images, the image itself is returned to you; if you can't, what is in it is described to you in words. Use this instead of analyze_image for Sandbox files, and never upload a Sandbox image to an outside website to look at it; check the image before describing it to the user.",
         parameters: {
             type: "object",
             properties: {
-                sandboxFilePath: { type: "string", description: "Absolute path inside the Sandbox, e.g. /data/frames/f_03.jpg" }
+                sandboxFilePath: { type: "string", description: "Absolute path inside the Sandbox, e.g. /data/frames/f_03.jpg" },
+                question: { type: "string", description: "What you want to know about the image (used when you can't see images yourself), e.g. \"What colour is the shirt?\"" }
             },
             required: ["sandboxFilePath"]
         }
@@ -5929,7 +5933,8 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             return `FAILED to make the video: ${e.message}`;
                         }
                     },
-                    // Claude only (see VIEW_IMAGE_TOOL): returns the sandbox image itself so Claude sees it with its own vision.
+                    // Every model (see VIEW_IMAGE_TOOL): returns the sandbox image itself to a model that sees it with its
+                    // own vision, and what is in it, in words, to a model that can't see.
                     view_image: async (args) => {
                         const path = String(args?.sandboxFilePath || "").trim();
                         if (!/^\/data\/[\w./ -]+\.(png|jpe?g|gif|webp)$/i.test(path) || path.includes("..")) {
@@ -5954,6 +5959,16 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                 return `FAILED: ${path} is ${(size / 1048576).toFixed(1)} MB; the limit is 3.75 MB. Make a smaller copy first (e.g. ffmpeg -i in.jpg -vf scale=1600:-1 -q:v 3 out.jpg) and view that.`;
                             }
                             const { stdout } = await ssh.execCommand(`base64 -w0 '${hostFilePath}'`);
+                            // A model that can't see images gets what is in the picture, in words: the picture goes to
+                            // Classgrid's own storage and the vision reader looks at it (analyze_image). Every model has
+                            // this tool (owner, 2026-12-05), so it has to work for every model
+                            if (!modelSeesImages) {
+                                const mime = /\.png$/i.test(path) ? "image/png" : /\.gif$/i.test(path) ? "image/gif" : /\.webp$/i.test(path) ? "image/webp" : "image/jpeg";
+                                const { uploadBufferToR2 } = await import("../config/r2Client.js");
+                                const link = await uploadBufferToR2(Buffer.from(stdout.trim(), "base64"), path.split("/").pop(), mime);
+                                const seen = await llmConfig.toolHandlers.analyze_image({ url: link, question: String(args?.question || "").trim() || "Describe this image in detail: what it shows, the people and objects in it, their colours, and any text in it." });
+                                return `You can't see images yourself, so the vision reader looked at ${path} for you.\n${typeof seen === "string" ? seen : String(seen?.text ?? seen)}`;
+                            }
                             return { text: `Image ${path} (${Math.round(size / 1024)} KB) is attached below. Look at it yourself; describe only what you actually see.`, images: [{ data: stdout.trim() }] };
                         } catch (e) {
                             return `FAILED to read ${path}: ${e.message}`;
@@ -7887,7 +7902,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // when the daily cap refuses a round): every allowed tool, with only the loaded ones in its context; the rest
         // are deferred and reachable through tool search or load_tools
         const claudeToolSetup = () => {
-            // view_image is Claude-only (native vision); it is loaded whenever the sandbox tools are.
+            // view_image is every model's (the other models get it where their answer starts); it is loaded whenever the sandbox tools are.
             // (not on the desktop on the user's computer: view_image reads the cloud sandbox only)
             const sandboxImages = !(onComputer || chatProject?.location === "local");
             let tools = sandboxImages && toolPlan.allowedToolNames.has("run_code") ? [...fullToolList, VIEW_IMAGE_TOOL] : fullToolList;
@@ -8319,15 +8334,18 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                                     modelMessages[lastUser] = { ...m, content: [{ type: "text", text: typeof m.content === "string" ? m.content : JSON.stringify(m.content ?? "") }, ...imageParts] };
                                 }
                             }
-                            // view_image (look at a Sandbox image yourself) goes to a model that sees images, like Claude
-                            if (sees && !(onComputer || chatProject?.location === "local") && toolPlan.allowedToolNames.has("run_code") && !llmConfig.tools.some((t) => t?.function?.name === "view_image")) llmConfig.tools.push(VIEW_IMAGE_TOOL);
-                            // Studio: the main AI's browser tools. A model that can't see images gets no clicking tools: its
-                            // Browser worker on DeepSeek V4.1 Flash does the clicking
+                            // view_image (look at a Sandbox image) goes to every model, like Claude gets it (owner, 2026-12-05:
+                            // "all models get all tools"; it went to the models marked as seeing only). A model that can't
+                            // see gets what is in the picture, in words (the view_image handler)
+                            if (!(onComputer || chatProject?.location === "local") && toolPlan.allowedToolNames.has("run_code") && !llmConfig.tools.some((t) => t?.function?.name === "view_image")) llmConfig.tools.push(VIEW_IMAGE_TOOL);
+                            // Studio: the main AI's browser tools, the same for every model (owner, 2026-12-05: "all models
+                            // get all tools"; a model that can't see images had only the scratchpad and the page's text).
+                            // Its system prompt says how a model that can't see the screenshots uses them (withStudioBrowser)
                             if (body.appMode === "studio") {
                                 // (without the live browser's tools while that feature flag is off)
-                                const studioTools = (sees ? PLANNER_BROWSER_TOOLS : PLANNER_BLIND_TOOLS).filter((t) => !toolOff(t.function.name));
-                                llmConfig.tools = llmConfig.tools.filter((t) => !BROWSER_TOOL_NAMES.has(t?.function?.name) || studioTools.includes(t));
-                                for (const t of studioTools) if (!llmConfig.tools.includes(t)) llmConfig.tools.push(t);
+                                const studioTools = PLANNER_BROWSER_TOOLS.filter((t) => !toolOff(t.function.name));
+                                // (in place: the same array load_tools adds to; utils/studio-tool-list.js)
+                                setStudioBrowserTools(llmConfig.tools, studioTools, BROWSER_TOOL_NAMES);
                                 if (body.taskOrigin !== "whatsapp" && !flagsOff.has("live_browser")) modelMessages = withStudioBrowser(modelMessages, sees);
                             }
                             // The system prompt's fixed front (the rules for the loaded tools, the same for everyone):
