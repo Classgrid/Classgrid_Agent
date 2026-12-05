@@ -114,6 +114,7 @@ import { makeUserNotes, earlierMessages, turnWithEarlier } from "../utils/user-n
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
 import { askedThenShown } from "../utils/computer-file-steps.js";
+import { isComputerJobCall } from "../utils/computer-job-id.js";
 import { comesBackText, limitStopNote, libraryFullNote, paidFromCreditsNote, notTranscribedText, helperLimitReport, READER_LIMIT_ERROR, usageUsedUpText, helpersBusyText, helpersNotInPlanText, helperModelWhy, helperModelNote, thinkingNotInPlanNote, contextCutNote } from "../utils/plan-words.js";
 import { parseHTML } from "linkedom";
 import { Readability } from "@mozilla/readability";
@@ -4758,6 +4759,10 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                         toolName,
                         async (args) => {
                             touchStudio(req.user?._id).catch(() => {}); // the project's code is in use: not cleaned up while the agent works
+                            // A job on the user's own computer (a computer_terminal command that went on in the background:
+                            // its id is the desktop app's, utils/computer-job-id.js) is checked and stopped there. The cloud
+                            // project's job tools do not know it and answered "Error: unknown job_id" (owner, 2026-12-05).
+                            if (isComputerJobCall(toolName, args) && body.clientApp === "desktop" && !body.taskOrigin && !fromWebsite) return runOnComputer(req.user?._id || req.user?.id, toolName, args, sessionId);
                             const text = (await handleToolCall(toolName, args, { sessionId, desktop: !fromWebsite })).content[0].text;
                             // In a big file the main model reads only small pieces (up to READER_PIECE_LINES at a time, and
                             // READER_FILE_LINES in all per answer); for more it asks the file reader. Classgrid's own guide is read as before.
