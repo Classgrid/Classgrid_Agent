@@ -196,9 +196,14 @@ You can also type the whole command yourself without the list, for example `/goa
 ### `/compact`: shrink the chat's memory now
 
 -   **What happens:** in long chats, Classgrid already keeps a short summary of the earlier messages in the
-    background, so the agent does not have to reread everything. `/compact` makes that summary **right now**, using
-    the same background summary as always. The agent then continues from the summary plus your newest messages.
-    You see "Compacting chat memory..." while it works.
+    background, so the agent does not have to reread everything. `/compact` makes that summary **right now**, up to
+    your newest message. From then on the agent gets the summary and only the messages after it (plus the last
+    exchange before it), so every later message is much lighter. You see "Compacting the chat…" while it works, and
+    the agent tells you about how many tokens were freed.
+-   **It also happens by itself.** In the desktop app a chat that has grown very long is compacted automatically,
+    and the agent says so in one line. You can keep one chat for a whole project.
+-   **Nothing is deleted.** Every message stays in the chat. The agent can look up the exact text of an older
+    message when it needs it.
 -   **Use it when:** the chat has become long and you want the agent to work from a fresh, short summary.
 -   **Example:** `/compact now let's start on the settings page`
 -   **Very short chats have nothing to compact.** If the chat is too short for a summary, the message is answered

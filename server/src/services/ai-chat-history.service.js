@@ -82,6 +82,9 @@ const DESKTOP_TOOL_NOTE_CHARS = 6000;
 // The most tool notes one answer gives back in all (a step gets an equal share, at least 300 characters)
 const TOOL_NOTES_TOTAL = 60000;
 const CACHE_TTL_SECONDS = 86400; // 24 hours
+// A compacted chat (utils/chat-compaction.js): the mark, kept for as long as the chat is used and 30 days after
+const COMPACTED_KEY_PREFIX = 'ai:chat:compacted:';
+const COMPACTED_TTL_SECONDS = 30 * 24 * 3600;
 
 /**
  * Adds a message's file links back to its text for the model ("Attached Files:" is the same format the
@@ -109,9 +112,13 @@ function redisKey(sessionId) {
  *
  * @param {string} sessionId
  * @param {number} depth - how many messages to return (default 25, max 500)
+ * @param {{ desktop?: boolean, exact?: boolean }} [options] exact: exactly the last `depth` messages, with no step
+ *   back to an anchored start. For a compacted chat (utils/chat-compaction.js): its window is the messages since its
+ *   summary, which starts at the same message on every turn by itself, and a step back would bring summarised
+ *   messages in again.
  * @returns {Promise<Array<{role: string, content: string}>>}
  */
-export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = false } = {}) {
+export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = false, exact = false } = {}) {
     if (!sessionId) return [];
     const noteTurns = desktop ? DESKTOP_TOOL_NOTE_TURNS : TOOL_NOTE_TURNS;
     const noteChars = desktop ? DESKTOP_TOOL_NOTE_CHARS : TOOL_NOTE_CHARS;
@@ -136,7 +143,7 @@ export async function getHistory(sessionId, depth = DEFAULT_DEPTH, { desktop = f
         // history is byte-identical and comes from the cache; the window is between depth and depth+ANCHOR_STEP-1 long.
         const ANCHOR_STEP = desktop ? 16 : 8;
         const wantedStart = Math.max(0, listLen - safeDepth);
-        const start = Math.floor(wantedStart / ANCHOR_STEP) * ANCHOR_STEP;
+        const start = exact ? wantedStart : Math.floor(wantedStart / ANCHOR_STEP) * ANCHOR_STEP;
         const raw = await redis.lrange(key, start, -1);
         // Tool notes are kept only for the last noteTurns assistant messages, from an anchored answer too (every 4
         // answers), so an older answer doesn't lose its notes on every turn and change the prefix
@@ -251,10 +258,48 @@ export async function appendToHistory(sessionId, role, content, fileUrls = []) {
         await redis.rpush(key, item);
         await redis.ltrim(key, -MAX_HISTORY, -1); // Keep only the last 500
         await redis.expire(key, CACHE_TTL_SECONDS); // Reset 24h TTL
+        // A compacted chat counts the messages that came since its summary (getCompaction below)
+        const mark = `${COMPACTED_KEY_PREFIX}${sessionId}`;
+        if (await redis.exists(mark)) {
+            await redis.hincrby(mark, 'since', 1);
+            await redis.expire(mark, COMPACTED_TTL_SECONDS);
+        }
     } catch (err) {
         // Non-fatal — history is already saved to Supabase separately
         console.warn(`[ChatHistory] Failed to append to Redis for session ${sessionId}:`, err?.message);
     }
+}
+
+/**
+ * A compacted chat's mark: { covered, since }, or null for a chat that was never compacted (or whose mark ran out,
+ * which only means it is treated as not compacted again). covered: the newest message its summary had read when it
+ * was compacted. since: how many messages were added to the chat after that, counted as they are added
+ * (appendToHistory), not worked out from the list's length: the list holds only the last 500 messages, so in a chat
+ * longer than that its length stops growing.
+ */
+export async function getCompaction(sessionId) {
+    if (!sessionId) return null;
+    try {
+        const row = await redis.hgetall(`${COMPACTED_KEY_PREFIX}${sessionId}`);
+        if (!row || row.covered === undefined) return null;
+        return { covered: Number(row.covered) || 0, since: Math.max(0, Number(row.since) || 0) };
+    } catch {
+        return null;
+    }
+}
+
+/** Marks the chat as compacted up to message `covered`, with no message since. Returns the mark. */
+export async function setCompaction(sessionId, covered) {
+    const mark = { covered: Math.max(0, Number(covered) || 0), since: 0 };
+    if (!sessionId) return mark;
+    try {
+        const key = `${COMPACTED_KEY_PREFIX}${sessionId}`;
+        await redis.hset(key, 'covered', String(mark.covered), 'since', '0');
+        await redis.expire(key, COMPACTED_TTL_SECONDS);
+    } catch (err) {
+        console.warn(`[ChatHistory] the compaction mark of ${sessionId} could not be saved:`, err?.message);
+    }
+    return mark;
 }
 
 /**

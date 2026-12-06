@@ -5644,7 +5644,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       event.label === "reading image" ? "Reading image" :
                         event.label === "reading document" ? "Reading document" :
                           event.label === "analyzing" ? "Analyzing results" :
-                            "Thinking"
+                            // (a chat being compacted, and what it freed: shown as the server says it, with its numbers)
+                            /^Compact(ing|ed) /.test(String(event.label || "")) ? String(event.label) :
+                              "Thinking"
                 );
               } else if (event.type === "title_updated") {
                 window.dispatchEvent(new Event("agent:refresh-sessions"));
@@ -6361,7 +6363,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             </div>
           </>
         ) : (() => {
-          const listDeps = [messages, thinking, submitting, priorityMessage, gridBlockedBy, localImagesFound, peerPending, sentNotes];
+          const listDeps = [messages, thinking, submitting, priorityMessage, gridBlockedBy, localImagesFound, peerPending, sentNotes, thinkingLabel];
           if (typingOnlyRender && chatListRef.current && chatListRef.current.deps.every((d, i) => d === listDeps[i])) return chatListRef.current.node;
           const node = (
           <>
@@ -7058,7 +7060,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {/* Phase 1 gap: Show CombinedReasoningBlock shimmer when thinking but no assistant message exists yet */}
             {thinking && (!messages.length || messages[messages.length - 1]?.role !== 'assistant') && (
               <div className="pl-1 mb-2">
-                <CombinedReasoningBlock sentences={[]} />
+                {/* (while the chat is being compacted the line says so, then what it freed: the server's own words) */}
+                <CombinedReasoningBlock sentences={[]} label={/^Compact(ing|ed) /.test(thinkingLabel) ? thinkingLabel : undefined} />
               </div>
             )}
           </>

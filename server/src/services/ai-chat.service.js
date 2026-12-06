@@ -517,6 +517,28 @@ export async function triggerMemoryAgent(sessionId, { force = false } = {}) {
 }
 
 /**
+ * Whether the chat's summary already covers every message saved so far: the number of the newest message it covers,
+ * or null when it is behind (or there is no summary, or the count could not be read). Asked when a compaction was
+ * wanted and triggerMemoryAgent wrote nothing: with the summary already up to date the chat can be compacted on the
+ * summary it has (utils/chat-compaction.js).
+ */
+export async function memoryUpToDate(sessionId) {
+    if (!sessionId) return null;
+    try {
+        const [{ count, error }, { data: session }] = await Promise.all([
+            primarySupabaseClient.from('ai_chat_messages').select('id', { count: 'exact', head: true }).eq('session_id', sessionId),
+            primarySupabaseClient.from('ai_chat_sessions').select('long_term_memory').eq('id', sessionId).single(),
+        ]);
+        if (error || typeof count !== 'number' || !session?.long_term_memory) return null;
+        const covered = memoryCoverage(session.long_term_memory);
+        // (a message being saved at this moment, the one that asked, may not be in the summary yet: one behind is up to date)
+        return covered !== null && covered >= count - 1 ? covered : null;
+    } catch {
+        return null;
+    }
+}
+
+/**
  * Retrieves all non-incognito sessions for a user.
  */
 export async function getSessions(userEmail) {

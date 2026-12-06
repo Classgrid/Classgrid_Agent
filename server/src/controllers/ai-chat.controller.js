@@ -78,7 +78,8 @@ import {
     memoryText,
     triggerMemoryAgent
 } from "../services/ai-chat.service.js";
-import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript } from "../services/ai-chat-history.service.js";
+import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
+import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
 import { editorContextFor, rememberProjectSnapshot, sandboxDataDir, startCheckpoint, finishCheckpoint, linkChatToProject, chatOwnProjectId, forgetChatScreenProject, putChatOnCloudCopy, parkedWorkNote, touchStudio, pcChatIds, masteroAutoPush, pullMastero, CLOUD_COPY_PROJECT_TOOLS } from "../services/ide-project.service.js";
@@ -2036,6 +2037,7 @@ export const streamAskAi = async (req, res) => {
     // to it as High (services/gemini.service.js); Cloudflare's models have nothing above High either (isHighEffort).
     let thinking = slashCommand === "boost" ? "high" : ["low", "high", "xhigh", "max"].includes(body.effort) ? body.effort : null;
     let compacted = false;
+    let compactionFreed = null; // what a compaction of this message freed: { before, after, freed } in tokens
 
     // Identity comes only from the auth middleware (the route requires a login), never from the body.
     const userId = req.user?.id || null;
@@ -2701,41 +2703,51 @@ export const streamAskAi = async (req, res) => {
                 return;
             }
 
-            // /compact: the chat's summary is written now (the same writer, models and checks as the background one)
-            if (slashCommand === "compact") {
-                res.write(`data: ${JSON.stringify({ type: "status", label: "Compacting chat memory..." })}\n\n`);
-                compacted = await triggerMemoryAgent(sessionId, { force: true }).catch(() => false);
-                if (compacted) await redis.del(`ai:ltm:${sessionId}`).catch(() => {}); // (the summary kept for the prompt, below)
-                if (compacted) { (await import("../services/ai-chat.service.js")).forgetSession(sessionId); sessionData.long_term_memory = (await getSessionById(sessionId))?.long_term_memory || sessionData.long_term_memory; }
-            }
+            // (/compact is done further down, where the chat is loaded: utils/chat-compaction.js)
 
             // The message count and the Share Grid labels are read together, not one after the other
             const historyCountP = sessionData.long_term_memory ? getHistoryCount(sessionId) : Promise.resolve(0);
             const gridP = gridLabelMap(sessionId);
-            // Inject Mistral long_term_memory if available
-            if (sessionData.long_term_memory) {
+            // The chat's summary and how many messages go with it. A plan, so it can be made again after a compaction
+            // (below, where the chat is loaded). compactedMark: this chat was compacted (utils/chat-compaction.js): only
+            // the messages since its summary are sent, and the exchange before it.
+            const maxDepth = desktopChat ? 60 : 30;
+            let compactedMark = sessionId && !hideFromUser ? await getCompaction(sessionId) : null;
+            const memoryPlan = async () => {
+                if (!sessionData.long_term_memory) return { block: "", depth: 0, exact: false };
                 // Every message after the summary is sent (+2 overlap), so nothing falls between the two.
                 // An older summary without the coverage header covered up to the previous 8-message mark.
                 // The summary is rewritten every 8 messages (ai-chat.service.js MEMORY_EVERY), but it sits in the prompt in
                 // front of the history: a new text there makes the model re-read the whole chat from scratch (prompt cache,
                 // 286 of 288 rewrites measured 2026-11-10). So the prompt keeps the summary it first used for as long as the
                 // history window can still hold every message after it (60 in the desktop app, 30 on the website), and only
-                // then takes the newer one. Every message after the summary is sent in full, so nothing is missed; /compact
-                // (above) starts over.
-                const total = await historyCountP;
-                const maxDepth = desktopChat ? 60 : 30;
+                // then takes the newer one. Every message after the summary is sent in full, so nothing is missed. A
+                // compaction starts over.
+                const total = await getHistoryCount(sessionId);
                 const depthFor = (upTo) => { const since = upTo !== null ? total - upTo : (total % 8) + 8; return desktopChat ? Math.min(Math.max(since + 2, 20), maxDepth) : Math.min(Math.max(since + 2, 4), maxDepth); };
                 let covered = memoryCoverage(sessionData.long_term_memory);
                 let summaryText = sessionData.long_term_memory;
                 const ltmKey = `ai:ltm:${sessionId}`;
+                // (a compacted chat whose messages since the summary no longer fit the history, and that was not
+                // compacted again, goes as a chat that was never compacted: the newest summary, the usual depth)
+                const inWindow = !!compactedMark && compactedDepth(compactedMark.since) <= maxDepth;
                 try {
                     const kept = JSON.parse((await redis.get(ltmKey)) || "null");
-                    if (kept?.text && typeof kept.covered === "number" && kept.text !== summaryText && total - kept.covered + 2 <= maxDepth) { covered = kept.covered; summaryText = kept.text; }
+                    // (a compacted chat keeps its compaction's summary until the next one: its messages are counted
+                    // from that summary, compactedMark.since)
+                    const stillHolds = inWindow || (!compactedMark && total - kept?.covered + 2 <= maxDepth);
+                    if (kept?.text && typeof kept.covered === "number" && kept.text !== summaryText && stillHolds) { covered = kept.covered; summaryText = kept.text; }
                 } catch { /* the newest summary */ }
                 if (summaryText === sessionData.long_term_memory && covered !== null) redis.set(ltmKey, JSON.stringify({ text: summaryText, covered }), "EX", 7 * 24 * 3600).catch(() => {});
-                historyDepth = depthFor(covered);
-                volatilePrompt += `\n\n<long_term_memory>\nA background model's summary of messages 1-${covered ?? "?"} of this chat (not their exact text; for the exact text of an older message call recall_chat or search_recall_chat). The messages after it follow in full.\n${memoryText(summaryText)}\n</long_term_memory>`;
-            }
+                return {
+                    depth: inWindow ? compactedDepth(compactedMark.since) : depthFor(covered),
+                    exact: inWindow,
+                    block: `\n\n<long_term_memory>\nA background model's summary of messages 1-${covered ?? "?"} of this chat (not their exact text; for the exact text of an older message call recall_chat or search_recall_chat). The messages after it follow in full.\n${memoryText(summaryText)}\n</long_term_memory>`,
+                };
+            };
+            let memory = await memoryPlan();
+            if (memory.depth) historyDepth = memory.depth;
+            volatilePrompt += memory.block;
 
             // Share Grid: the AI sees each user message as "Name: text" and knows who is in the chat
             const grid = await gridP;
@@ -2834,8 +2846,39 @@ export const streamAskAi = async (req, res) => {
                 body.taskOrigin !== "whatsapp" ? projectForChat(sessionId, { hint: openHint }).then((p) => (fromWebsite && p?.bothPlaces ? { ...p, location: "cloud", localPath: null, bothPlaces: false } : p)).then((p) => inChatWorktree(p, sessionId)).catch(() => null) : null,
             ]);
             // Ownership verified, safe to load history
-            messages = await getHistory(sessionId, historyDepth, { desktop: desktopChat });
+            messages = await getHistory(sessionId, historyDepth, { desktop: desktopChat, exact: memory.exact });
             console.log(`[AI-TIMING] history loaded at +${Date.now() - requestStartedAt}ms`);
+            // Compaction (utils/chat-compaction.js): asked for with /compact, or by itself in the desktop app when the
+            // chat that would be sent has grown too long. The summary is written up to the newest message, the chat is
+            // marked as compacted, and what goes to the model is made again: the summary, and only the last exchange.
+            // When the summary can't be written, nothing changes and the chat is sent as before.
+            if (sessionId && !hideFromUser && (slashCommand === "compact" || needsCompaction({ desktop: desktopChat, chars: historyChars(messages), count: messages.length, since: compactedMark ? compactedMark.since : null, maxDepth }))) {
+                try { res.write(`data: ${JSON.stringify({ type: "status", label: COMPACTING_LABEL })}\n\n`); } catch { /* the reader is gone */ }
+                const beforeChars = historyChars(messages) + memory.block.length;
+                const chat = await import("../services/ai-chat.service.js");
+                let written = await triggerMemoryAgent(sessionId, { force: true }).catch(() => false);
+                // (nothing new to summarise: a chat whose summary is already up to date is compacted on that summary)
+                const upTo = written ? null : await chat.memoryUpToDate(sessionId);
+                if (written || (upTo !== null && !(compactedMark && compactedMark.since === 0))) {
+                    await redis.del(`ai:ltm:${sessionId}`).catch(() => {}); // (the summary kept for the prompt: the newest one now)
+                    chat.forgetSession(sessionId);
+                    sessionData.long_term_memory = (await getSessionById(sessionId))?.long_term_memory || sessionData.long_term_memory;
+                    compactedMark = await setCompaction(sessionId, memoryCoverage(sessionData.long_term_memory) ?? upTo ?? 0);
+                    const next = await memoryPlan();
+                    volatilePrompt = memory.block && volatilePrompt.includes(memory.block) ? volatilePrompt.replace(memory.block, () => next.block) : volatilePrompt + next.block;
+                    memory = next;
+                    historyDepth = next.depth || historyDepth;
+                    messages = await getHistory(sessionId, historyDepth, { desktop: desktopChat, exact: next.exact });
+                    compactionFreed = freedTokens(beforeChars, historyChars(messages) + next.block.length);
+                    compacted = true;
+                    console.log(`[AI-COMPACT] ${sessionId}: ${slashCommand === "compact" ? "asked" : "by itself"}; about ${compactionFreed.before} -> ${compactionFreed.after} tokens (${compactionFreed.freed} freed), ${messages.length} messages sent`);
+                    try { res.write(`data: ${JSON.stringify({ type: "status", label: compactedLine(compactionFreed) })}\n\n`); } catch { /* the reader is gone */ }
+                } else if (slashCommand === "compact" && compactedMark && compactedMark.since === 0 && upTo !== null) {
+                    // (/compact in a chat that is compacted already, with nothing since: said as it is, nothing freed)
+                    compactionFreed = freedTokens(beforeChars, beforeChars);
+                    compacted = true;
+                }
+            }
             // The desktop app sees the chat word for word up to a size the model can hold (about 100,000 tokens);
             // older messages beyond that are covered by the summary and recall
             if (desktopChat) {
@@ -3271,7 +3314,9 @@ The user is in ${appMode === "agent" ? "a normal chat, without the side pane" : 
         // Every message, in the desktop app and on the website: a missing or failed tool goes straight to the terminal
         if (!awayTask) volatilePrompt += `\n\n${TERMINAL_RULE}`;
         // (the command and the speed the user picked change from one message to the next: they go with the message)
-        if (slashCommand && (slashCommand !== "compact" || compacted)) tailPrompt += `\n\n--- COMMAND ---\nThe user started this message with /${body.command}. ${SLASH_COMMAND_LINES[slashCommand]}`;
+        if (slashCommand && (slashCommand !== "compact" || compacted)) tailPrompt += `\n\n--- COMMAND ---\nThe user started this message with /${body.command}. ${SLASH_COMMAND_LINES[slashCommand]}${slashCommand === "compact" && compactionFreed ? compactionNote(compactionFreed, { asked: true }) : ""}`;
+        // (a compaction the desktop app made by itself: the model says so in one line and knows the older part is a summary)
+        if (compacted && compactionFreed && slashCommand !== "compact") tailPrompt += compactionNote(compactionFreed, { asked: false });
         if (deepNotInPlan) tailPrompt += thinkingNotInPlanNote(planRow?.name || "");
         // (the names the model menu's Effort shows since 2026-12-03: Low, Medium, High, Extra high, Max; the AI was told
         // Fast and Deep, the old names, and told the person "there is no Fast mode")
