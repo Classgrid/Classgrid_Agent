@@ -15,6 +15,18 @@
 /** What one normal round may write (real output tokens): the first round of an answer always has this room. */
 export const FIRST_ROUND_OUTPUT = 8192;
 
+/**
+ * The most one round of the answer may write, for every model: 32,000 tokens, about 2,500 lines of code or HTML in
+ * one step. It was 8,192 (600 to 800 lines) for every model but Claude, which already had 32,000
+ * (llm-stream-anthropic.js MIN_MAX_TOKENS): a longer file or page was cut off in the middle of a step. Owner,
+ * 2026-12-06, on hearing that this tool writes about 2,500 lines in a step: "make our limit 2500 only then".
+ * Checked the same day with one tiny request each: Cloudflare's and Google Cloud's DeepSeek V4.1 Flash and the five
+ * Gemini models all take max_tokens 32,000; the Bedrock models are lowered to their own limit by bedrock.service.js
+ * (60,000 and up). A user with less than this left may still write what they have left, and never less than
+ * FIRST_ROUND_OUTPUT.
+ */
+export const ROUND_OUTPUT_CAP = 32000;
+
 /** Whether this is the answer's own first round (`who` is "Agent" for the answer itself, a name for a helper). */
 export const isFirstRound = (meter, who = "Agent") => who === "Agent" && !meter.firstRoundDone;
 

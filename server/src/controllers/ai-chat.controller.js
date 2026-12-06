@@ -54,7 +54,7 @@ import { planToolsForMessage, buildLoadToolsTool, orderTools, groupOfTool, ageSt
 import { safetyRulesFor } from "../services/ai-safety-rules.js";
 import { cfModel } from "../services/cf-retired-models.js";
 import { chargeableTokens, pricesFor } from "../services/ai-token-pricing.js";
-import { FIRST_ROUND_OUTPUT, addRound, roundTokensLeft, roundMaxOutput, roundInputTooBig, answerOutputRoom, spillPastPool, claudeInsidePlan, noteSettled, meterLow, refillMeter, METER_REFRESH_MS } from "../services/answer-meter.js";
+import { FIRST_ROUND_OUTPUT, ROUND_OUTPUT_CAP, addRound, roundTokensLeft, roundMaxOutput, roundInputTooBig, answerOutputRoom, spillPastPool, claudeInsidePlan, noteSettled, meterLow, refillMeter, METER_REFRESH_MS } from "../services/answer-meter.js";
 import { withMadePictures as withMadePicturesOf } from "../utils/made-pictures.js";
 import { getPresignedUploadUrl, uploadBufferToR2, r2KeyOfUrl, r2ObjectSize } from "../config/r2Client.js";
 import { rememberStoredFile } from "../services/stored-files.service.js";
@@ -2172,7 +2172,7 @@ export const streamAskAi = async (req, res) => {
         if (!model || flagsOff.has(modelFlagKey(model))) return null;
         return { model, ...meterHooks(model, who), ...(extra ? extra(model) : {}) };
     };
-    let availableTokensToGenerate = 8192;
+    let availableTokensToGenerate = ROUND_OUTPUT_CAP; // (the most one round may write: services/answer-meter.js)
     let orgId = req.user?.organization_id || null;
 
     if (!userId) {
@@ -2495,7 +2495,7 @@ export const streamAskAi = async (req, res) => {
         }
         tokenSource = check.source;
         if (check.remaining !== undefined) {
-            availableTokensToGenerate = Math.max(FIRST_ROUND_OUTPUT, Math.min(8192, check.remaining));
+            availableTokensToGenerate = Math.max(FIRST_ROUND_OUTPUT, Math.min(ROUND_OUTPUT_CAP, check.remaining));
         }
     } catch (err) {
         console.error("Quota check error:", err);
@@ -5716,9 +5716,13 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             return `FAILED to make the file: ${e.message}`;
                         }
                     },
+                    // (a long page comes in parts and is published with its last part; a page cut off on the way is
+                    // not published: services/page-parts.service.js)
                     publish_page: async (args) => {
-                        try { return await runPublishPage(req.user, args || {}); }
-                        catch (e) { return `FAILED to publish the page: ${e.message}`; }
+                        try {
+                            const { publishPageInParts } = await import('../services/page-parts.service.js');
+                            return await publishPageInParts(req.user, args || {}, { redis, publish: runPublishPage });
+                        } catch (e) { return `FAILED to publish the page: ${e.message}`; }
                     },
                     read_page: async (args) => {
                         try { return await runReadPage(req.user, args || {}); }
@@ -7945,7 +7949,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             const spendable = check.spendable ?? check.remaining;
             // (never less than one normal round: the first round of the answer is not squeezed when little is left;
             // the rounds after it may write only what is really left, see meterHooks)
-            if (spendable !== undefined) llmConfig.defaultMaxTokens = Math.max(FIRST_ROUND_OUTPUT, Math.min(8192, spendable));
+            if (spendable !== undefined) llmConfig.defaultMaxTokens = Math.max(FIRST_ROUND_OUTPUT, Math.min(ROUND_OUTPUT_CAP, spendable));
             quotaRemaining = answerOutputRoom(spendable);
             liveMeter.spendable = spendable;
             liveMeter.refreshedAt = Date.now();

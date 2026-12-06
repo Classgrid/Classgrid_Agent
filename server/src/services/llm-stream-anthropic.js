@@ -42,6 +42,7 @@
 //   "drop_block" makes a prefix mismatch degrade instead of failing the request.
 
 import Anthropic from "@anthropic-ai/sdk";
+import { SEND_IN_PARTS } from "./page-parts.service.js";
 import { createHash } from "node:crypto";
 import { stopAnswerText } from "../utils/stop-answer.js";
 import { pricesFor } from "./ai-token-pricing.js";
@@ -1038,7 +1039,10 @@ export async function streamClaudeChat({
                 let isError = false;
 
                 if (truncated) {
-                    content = "Error: this tool call was cut off before its input was complete. Call it again with shorter input.";
+                    // (a page too long for one call: the model is told how to send it in parts, services/page-parts.service.js)
+                    content = call.name === "publish_page"
+                        ? `Error: this publish_page call was cut off before its input was complete, so nothing was published. ${SEND_IN_PARTS}`
+                        : "Error: this tool call was cut off before its input was complete. Call it again with shorter input.";
                     isError = true;
                 } else if ([...earlierCalls, ...callsThisRound].some((c) => c.name === call.name && c.input === inputKey)) {
                     content = `ERROR: You have ALREADY called ${call.name} with these exact arguments. Use the data you already have.`;

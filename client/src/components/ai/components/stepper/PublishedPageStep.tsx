@@ -22,7 +22,11 @@ export function PublishedPageStep({ step }: { step: Step }) {
   const result = String(step.result || '');
   const failed = step.status === 'error' || /^FAILED/i.test(result);
   const pageId = result.match(/\/p\/([a-f0-9]{24})\b/i)?.[1] || '';
-  const title = result.match(/^Published "([^"]*)"/)?.[1] || String(step.args?.title || 'page');
+  // A long page comes in parts (server: services/page-parts.service.js): a part that was kept is not a published
+  // page yet, so its line says "Kept part 2 of <title>", never "Published"
+  const partKept = Number(result.match(/^Part (\d+) kept/)?.[1] || 0);
+  const sendingPart = step.args?.more === true || String(step.args?.more) === 'true' || !!step.args?.draft_id;
+  const title = result.match(/^Published "([^"]*)"/)?.[1] || String(step.args?.title || (partKept ? 'the page' : 'page'));
   const version = Number(result.match(/\(version (\d+)/)?.[1] || 0);
   const shared = /anyone signed in with the link/i.test(result);
   const updated = version > 1;
@@ -48,7 +52,7 @@ export function PublishedPageStep({ step }: { step: Step }) {
         <div className="flex min-w-0 items-center gap-1.5 text-[14px] text-slate-500 dark:text-[#8a8a8a]">
           <PanelsTopLeft className="size-3.5 shrink-0" />
           <ShimmerText active={loading} className="shrink-0">
-            {loading ? 'Publishing page' : failed ? "Couldn't publish page" : updated ? 'Updated' : 'Published'}
+            {loading ? (sendingPart ? 'Sending a part of the page' : 'Publishing page') : failed ? "Couldn't publish page" : partKept ? `Kept part ${partKept} of` : updated ? 'Updated' : 'Published'}
           </ShimmerText>
           {!loading && !failed && <span className="font-medium text-foreground/90 truncate">{title}</span>}
           {loading && <Spinner className="size-3.5 shrink-0" />}
