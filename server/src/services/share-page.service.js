@@ -10,6 +10,41 @@ import {
 } from "./share-page.helpers.js";
 import { profilesOf } from "./live-doc-share.service.js";
 import { normEmail } from "./live-doc.helpers.js";
+import { putText, getText, dropText } from "./text-store.service.js";
+
+// A page's HTML and the HTML a video was made from are kept in file storage (services/text-store.service.js); a
+// record saved before 2026-12-07 that was not moved there yet still holds its own.
+/** The page's HTML */
+export const htmlOf = async (page) => (page?.htmlKey ? getText(page.htmlKey) : String(page?.html || ""));
+/** The HTML a video was made from ("" when none was kept) */
+export const videoSourceOf = async (video) => (video?.sourceKey ? getText(video.sourceKey) : String(video?.sourceHtml || ""));
+/** The keys in storage of everything this page keeps there */
+export const textKeysOf = (page) => [page?.htmlKey, page?.video?.sourceKey].filter(Boolean);
+
+// A new page with its HTML in storage, or a new video with the HTML it was made from there. The text is put in
+// storage first; when the record then can't be saved, the text is taken out again, so nothing is left behind.
+async function createPage(fields, html) {
+    const _id = new mongoose.Types.ObjectId();
+    const kept = await putText("page", _id, html);
+    try {
+        return await SharePage.create({ ...fields, _id, htmlKey: kept.key, htmlBytes: kept.bytes });
+    } catch (e) {
+        await dropText(kept.key);
+        throw e;
+    }
+}
+async function createVideo(fields, video, source) {
+    const _id = new mongoose.Types.ObjectId();
+    const kept = source ? await putText("video", _id, source) : null;
+    try {
+        return await SharePage.create({ ...fields, _id, kind: "video", video: { ...video, sourceHtml: "", ...(kept ? { sourceKey: kept.key } : {}) } });
+    } catch (e) {
+        await dropText(kept?.key);
+        throw e;
+    }
+}
+// (a video as it is saved, without the HTML it was made from: that goes to storage)
+const withoutSource = ({ sourceHtml: _html, sourceKey: _key, ...video }) => video;
 
 export const newCommentId = () => crypto.randomBytes(8).toString("hex");
 
@@ -42,14 +77,14 @@ export async function removeComment(pageId, commentId) {
  * video's copy is a video with the same video. The HTML the video was made from goes with the copy only when the
  * person copying is its owner or an editor (the people read_page gives it to): anyone else's copy has none.
  */
-export function duplicatePage(page, user) {
+export async function duplicatePage(page, user) {
     const base = { owner: user._id, title: copyPageTitle(page.title), visibility: "private" };
     // (a shared Library file's copy points to the same file)
     if (kindOf(page) === "file") return SharePage.create({ ...base, kind: "file", file: typeof page.file?.toObject === "function" ? page.file.toObject() : { ...page.file } });
-    if (kindOf(page) !== "video") return SharePage.create({ ...base, html: page.html });
+    // (the copy has its own text in storage: deleting one of the two never takes the other's)
+    if (kindOf(page) !== "video") return createPage(base, await htmlOf(page));
     const video = typeof page.video?.toObject === "function" ? page.video.toObject() : { ...page.video };
-    if (!canShare(page, user)) video.sourceHtml = "";
-    return SharePage.create({ ...base, kind: "video", video });
+    return createVideo(base, withoutSource(video), canShare(page, user) ? await videoSourceOf(video) : "");
 }
 
 /** The pages this person owns and the pages shared with them by name (not the ones only a link opens). */
@@ -213,14 +248,40 @@ export async function runPublishPage(user, args = {}) {
         if (!isOwner(page, user._id)) return "FAILED to publish the page: only the person who owns this page can change it.";
         if (kindOf(page) === "video") return `FAILED to publish the page: ${pageId} is a video, not a web page. To change the video, call make_video with artifactId ${pageId} (read_page gives the HTML it was made from).`;
         if (kindOf(page) === "file") return `FAILED to publish the page: ${pageId} is a Library file shared from the Library, not a web page. Leave page_id out to publish a new page.`;
-        const set = { html: args.html };
+        // The new version's HTML is put in storage first, then the record is pointed to it, then the HTML of the
+        // version before is deleted. (the record as it was before the change is asked for: it has the old key)
+        let kept;
+        try { kept = await putText("page", page._id, args.html); } catch (e) { return storageFailed(e); }
+        const set = { htmlKey: kept.key, htmlBytes: kept.bytes };
         if (String(args.title ?? "").trim()) set.title = cleanTitle(args.title);
         if (visibility) set.visibility = visibility;
-        const saved = await SharePage.findByIdAndUpdate(page._id, { $set: set, $inc: { versions: 1 } }, { new: true }).select("title visibility versions");
+        let before;
+        try {
+            before = await SharePage.findOneAndUpdate({ _id: page._id }, { $set: set, $unset: { html: "" }, $inc: { versions: 1 } }, { new: false }).select("title visibility versions htmlKey");
+        } catch (e) {
+            await dropText(kept.key);
+            throw e;
+        }
+        if (!before) {
+            await dropText(kept.key);
+            return `FAILED to publish the page: page ${pageId} was not found.`;
+        }
+        await dropText(before.htmlKey);
+        const saved = { _id: page._id, title: set.title || before.title, visibility: set.visibility || before.visibility, versions: (before.versions || 1) + 1 };
         return `Published "${saved.title}" (version ${saved.versions}, ${saved.visibility === "link" ? "anyone signed in with the link can open it" : "private"}). page_id: ${saved._id}\nLink: ${pageLink(saved._id)}\nPut this link in your reply.`;
     }
-    const page = await SharePage.create({ owner: user._id, title: cleanTitle(args.title), html: args.html, visibility: visibility || "private" });
+    let page;
+    try {
+        page = await createPage({ owner: user._id, title: cleanTitle(args.title), visibility: visibility || "private" }, args.html);
+    } catch (e) {
+        return storageFailed(e);
+    }
     return `Published "${page.title}" (version 1, ${page.visibility === "link" ? "anyone signed in with the link can open it" : "private"}). page_id: ${page._id}\nLink: ${pageLink(page._id)}\nPut this link in your reply.`;
+}
+// (what the AI is told when the page could not be saved: nothing was published, and it can send it again)
+function storageFailed(e) {
+    console.error("[share-pages] the page could not be saved:", e?.message || e);
+    return "FAILED to publish the page: it could not be saved just now. Nothing was published. Call publish_page again with the same page.";
 }
 
 // How much of a page's HTML one read_page call gives (the chat keeps up to 100,000 characters of its result,
@@ -236,7 +297,7 @@ export const READ_PAGE_PART = 90000;
 export async function runReadPage(user, args = {}) {
     if (!user?._id) return "FAILED: no signed-in user.";
     const pageId = idFrom(args.page_id);
-    const page = await findPage(pageId, "owner title kind visibility linkRole members versions html video file updatedAt");
+    const page = await findPage(pageId, "owner title kind visibility linkRole members versions html htmlKey video file updatedAt");
     if (!page) return `FAILED: page ${pageId || "(empty)"} was not found.`;
     if (!canView(page, user)) return "FAILED: this page is not shared with the user.";
     if (kindOf(page) === "video") return readVideoPage(page, user, args);
@@ -244,7 +305,7 @@ export async function runReadPage(user, args = {}) {
         const f = page.file || {};
         return `Shared Library file "${page.title}" (page_id: ${page._id}): ${f.name || "a file"}, ${f.mime || f.file_type || "unknown type"}, ${Math.round((Number(f.size) || 0) / 1024)} KB. Link: ${pageLink(page._id)}\nFile: ${f.url || ""}\nIt is a file, not HTML: it has no page code to read or publish.`;
     }
-    const html = String(page.html || "");
+    const html = await htmlOf(page);
     const start = Math.max(0, Math.min(html.length, Math.floor(Number(args.start) || 0)));
     const part = html.slice(start, start + READ_PAGE_PART);
     const end = start + part.length;
@@ -257,10 +318,10 @@ export async function runReadPage(user, args = {}) {
 // read_page on a video: what the video is, and the HTML it was recorded from (in parts, like a page's HTML). The
 // HTML is the owner's work: only the owner and the editors are given it; a person who may only open the video, or
 // comment on it, is given what the video is
-function readVideoPage(page, user, args) {
+async function readVideoPage(page, user, args) {
     const v = page.video || {};
     const mayRead = canShare(page, user);
-    const html = mayRead ? String(v.sourceHtml || "") : "";
+    const html = mayRead ? await videoSourceOf(v) : "";
     const start = Math.max(0, Math.min(html.length, Math.floor(Number(args.start) || 0)));
     const part = html.slice(start, start + READ_PAGE_PART);
     const end = start + part.length;
@@ -345,24 +406,38 @@ export async function videoArtifactProblem(user, artifactId) {
  * Saves a made video as an artifact: a new private page of kind "video" owned by `user`, or (artifactId) a new
  * version of the person's own video at the same link. `video`: { url, poster, stills, seconds, width, height, fps,
  * scenes: [{ title, start, end, thumb }], sourceHtml }. Answers { id, title, versions, link } or throws.
+ * The HTML it was made from goes to file storage (the record keeps its key, video.sourceKey).
  */
 export async function saveVideoArtifact(user, { artifactId = "", title = "", video }) {
     if (!user?._id) throw new Error("no signed-in user.");
-    // (the HTML it was made from is kept for the AI to change the video later, when it fits well inside the page's
-    // database record; a bigger one is left out and read_page says it was not kept)
-    if (byteSize(video?.sourceHtml) > VIDEO_SOURCE_MAX_BYTES) video = { ...video, sourceHtml: "" };
+    // (the HTML it was made from is kept for the AI to change the video later; one bigger than the limit is left
+    // out and read_page says it was not kept)
+    const source = byteSize(video?.sourceHtml) > VIDEO_SOURCE_MAX_BYTES ? "" : String(video?.sourceHtml || "");
+    const made = withoutSource(video || {});
     const id = idFrom(artifactId);
     if (id) {
         const problem = await videoArtifactProblem(user, id);
         if (problem) throw new Error(problem);
-        const set = { kind: "video", video };
+        const kept = source ? await putText("video", id, source) : null;
+        const set = { kind: "video", video: { ...made, sourceHtml: "", ...(kept ? { sourceKey: kept.key } : {}) } };
         if (String(title ?? "").trim()) set.title = cleanTitle(title);
-        // (the owner again in the filter: the video changes only while it is still theirs)
-        const saved = await SharePage.findOneAndUpdate({ _id: id, owner: user._id }, { $set: set, $inc: { versions: 1 } }, { new: true, runValidators: true }).select("title versions");
-        if (!saved) throw new Error("only the person who owns this video can change it.");
-        return { id: String(saved._id), title: saved.title, versions: saved.versions, link: pageLink(saved._id) };
+        // (the owner again in the filter: the video changes only while it is still theirs. The record as it was
+        // before the change is asked for: it has the key of the HTML the version before was made from)
+        let before;
+        try {
+            before = await SharePage.findOneAndUpdate({ _id: id, owner: user._id }, { $set: set, $inc: { versions: 1 } }, { new: false, runValidators: true }).select("title versions video.sourceKey");
+        } catch (e) {
+            await dropText(kept?.key);
+            throw e;
+        }
+        if (!before) {
+            await dropText(kept?.key);
+            throw new Error("only the person who owns this video can change it.");
+        }
+        await dropText(before.video?.sourceKey);
+        return { id: String(before._id), title: set.title || before.title, versions: (before.versions || 1) + 1, link: pageLink(before._id) };
     }
-    const page = await SharePage.create({ owner: user._id, title: cleanTitle(title), kind: "video", video, visibility: "private" });
+    const page = await createVideo({ owner: user._id, title: cleanTitle(title), visibility: "private" }, made, source);
     return { id: String(page._id), title: page.title, versions: page.versions, link: pageLink(page._id) };
 }
 

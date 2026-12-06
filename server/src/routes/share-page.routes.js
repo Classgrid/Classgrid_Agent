@@ -15,8 +15,9 @@ import {
 } from "../services/share-page.helpers.js";
 import {
     findPage, commentView, summaryView, addComment, setCommentResolved, removeComment, writeData, dataObject, pageFor, duplicatePage, pagesOf,
-    libraryFileShare, libraryShares, noteFileVisit, expiryFrom,
+    libraryFileShare, libraryShares, noteFileVisit, expiryFrom, htmlOf, textKeysOf,
 } from "../services/share-page.service.js";
+import { dropText } from "../services/text-store.service.js";
 import { requestOf } from "../services/live-doc.helpers.js";
 import {
     readingNow, stoppedReading, countView, claimMembership, inviteMembers, setMemberRole, removeMember, setGeneralAccess, requestAccess,
@@ -161,7 +162,17 @@ router.get("/:id", isAuthenticated, wrap(async (req, res) => {
         await claimMembership(page, req.user);
         views = await countView(page, req.user);
     }
-    const full = await pageFor(page, req.user, { views });
+    // (the page's HTML comes from file storage; a page not moved there yet still has its own)
+    let stored = {};
+    if (kindOf(page) === "page" && page.htmlKey) {
+        try {
+            stored = { html: await htmlOf(page) };
+        } catch (e) {
+            console.error(`[share-pages] the HTML of page ${page._id} could not be read:`, e?.message || e);
+            return fail(res, 502, "The page could not be loaded just now. Please try again.");
+        }
+    }
+    const full = await pageFor(page, req.user, { views, ...stored });
     const owner = await User.findById(page.owner).select("name email").lean().catch(() => null);
     res.json({
         page: { ...full, owner: { name: owner?.name || "", email: owner?.email || "" } },
@@ -201,6 +212,7 @@ router.delete("/:id", isAuthenticated, wrap(async (req, res) => {
     const page = await load(req, res, { check: isOwner, refused: "Only the owner can delete this page." });
     if (!page) return;
     await SharePage.deleteOne({ _id: page._id });
+    await dropText(textKeysOf(page));
     res.json({ ok: true });
 }));
 

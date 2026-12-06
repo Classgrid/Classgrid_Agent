@@ -46,8 +46,11 @@ const videoSchema = new mongoose.Schema({
     height: { type: Number, default: 0 },
     fps: { type: Number, default: 0 },
     scenes: { type: [sceneSchema], default: [] },
-    // The HTML the video was recorded from, so the AI can change it later (never sent to the screens)
+    // The HTML the video was recorded from, so the AI can change it later (never sent to the screens). It is kept in
+    // file storage: sourceKey is its key there (services/text-store.service.js). sourceHtml holds it only on a video
+    // saved before 2026-12-07 that was not moved to storage yet.
     sourceHtml: { type: String, default: "" },
+    sourceKey: { type: String },
 }, { _id: false });
 
 // A Library file shared with the Library's Share button (kind "file", owner, 2026-11-30: "the share button takes
@@ -103,7 +106,12 @@ const sharePageSchema = new mongoose.Schema({
     // "page": a web page in HTML; "video": a video the AI made (make_video); "file": a Library file shared from the
     // Library. A page from before kinds is a page.
     kind: { type: String, enum: ["page", "video", "file"], default: "page" },
-    html: { type: String, required: function () { return (this.kind || "page") === "page"; } },
+    // The page's HTML is kept in file storage, not here (owner, 2026-12-07: "take all to R2"; one person with many
+    // big pages could fill the database): htmlKey is its key there (services/text-store.service.js) and htmlBytes
+    // its size. html holds it only on a page saved before that day that was not moved to storage yet.
+    html: { type: String, required: function () { return (this.kind || "page") === "page" && !this.htmlKey; } },
+    htmlKey: { type: String },
+    htmlBytes: { type: Number },
     video: { type: videoSchema, default: undefined },
     file: { type: fileSchema, default: undefined },
     // Only on a shared Library file: who opened it, how often it was downloaded, whether the people it is shared

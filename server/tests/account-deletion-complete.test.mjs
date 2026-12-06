@@ -813,3 +813,32 @@ test("the marks of this person's deleted chats and files go with the account, ev
     assert.equal(report.usageMarks, 2);
     assert.deepEqual(rowsOf("UsageMark").map((r) => r.key), ["chat-b1", "file-b1"]);
 });
+
+test("the text of the person's pages and live docs in file storage goes with the account, everybody else's stays", async () => {
+    await fill();
+    // (services/text-store.service.js: a page's HTML, the HTML a video was made from, a live doc's text and versions)
+    const key = (folder, n, ext) => `${folder}/${String(n).repeat(24)}/mx${n}-${String(n).repeat(32)}.${ext}`;
+    const [pageHtml, videoSource, docNow, docBefore, hersPage, hersDoc] = [key("page-html", 1, "html"), key("video-source", 2, "html"), key("doc-text", 3, "md"), key("doc-text", 4, "md"), key("page-html", 5, "html"), key("doc-text", 6, "md")];
+    rowsOf("SharePage").push(
+        { owner: A, kind: "page", htmlKey: pageHtml },
+        { owner: A, kind: "video", video: { url: "https://cdn/x.mp4", sourceKey: videoSource } },
+        { owner: A, kind: "page", html: "<p>from before, still in its record</p>" },
+        { owner: A, kind: "page", htmlKey: `ai-library/${B}/photo.png` }, // (a key that is not a stored text is never listed)
+        { owner: B, kind: "page", htmlKey: hersPage },
+    );
+    rowsOf("LiveDoc").push(
+        { owner: A, textKey: docNow, versions: [{ key: docBefore }, { markdown: "from before" }, { key: docNow }] },
+        { owner: B, textKey: hersDoc, versions: [{ key: hersDoc }] },
+    );
+    const { report, files } = await deleteAccountData(person());
+    assert.equal(report.pageAndDocText, 4);
+    const texts = files.filter((f) => typeof f === "string" && /^(page-html|video-source|doc-text)\//.test(f));
+    assert.deepEqual(texts.sort(), [docNow, docBefore, pageHtml, videoSource].sort(), "each once: the doc's text and its newest version are one object");
+    assert.equal(files.includes(`ai-library/${B}/photo.png`), false);
+    assert.deepEqual(rowsOf("SharePage").map((r) => String(r.owner)), [B]);
+    assert.deepEqual(rowsOf("LiveDoc").map((r) => String(r.owner)), [B]);
+    r2Deleted.length = 0;
+    await deleteStoredFiles(A, files);
+    for (const mine of [pageHtml, videoSource, docNow, docBefore]) assert.ok(r2Deleted.includes(mine), mine);
+    assert.ok(!r2Deleted.includes(hersPage) && !r2Deleted.includes(hersDoc), "nobody else's text is deleted");
+});

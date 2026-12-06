@@ -2,7 +2,7 @@
 
 export const MAX_MARKDOWN = 1024 * 1024; // ~1 MB per doc
 export const MAX_VERSIONS = 20;
-export const MAX_VERSION_BYTES = 8 * 1024 * 1024; // all kept versions together stay well under Mongo's 16 MB
+export const MAX_VERSION_BYTES = 8 * 1024 * 1024; // all kept versions together
 export const MAX_TITLE = 200;
 export const MAX_COMMENT = 5000;
 export const MAX_QUOTE = 2000;
@@ -120,10 +120,11 @@ export function applyDocEdits(markdown, edits) {
 }
 
 // Adds a version and keeps only the newest MAX_VERSIONS, also dropping the oldest while all of them are too big.
+// (a version's text is in file storage and the version says its size, `bytes`; one from before that has its text)
 export function pushVersion(versions, entry, { max = MAX_VERSIONS, maxBytes = MAX_VERSION_BYTES } = {}) {
     const out = [...(versions || []), entry];
     while (out.length > max) out.shift();
-    const size = (v) => Buffer.byteLength(String(v?.markdown ?? ""), "utf8");
+    const size = (v) => (v?.key ? Number(v.bytes) || 0 : Buffer.byteLength(String(v?.markdown ?? ""), "utf8"));
     let total = out.reduce((n, v) => n + size(v), 0);
     while (out.length > 1 && total > maxBytes) total -= size(out.shift());
     return out;

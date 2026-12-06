@@ -27,6 +27,10 @@ mock.module("../src/services/live-doc-emails.js", {
     namedExports: { ...realEmails, sendDocEmail: async (to, email) => { sent.push({ to, ...email }); } },
 });
 mock.module("../src/config/redis.js", { defaultExport: { set: async () => "OK", hdel: async () => 1, multi: () => { throw new Error("no redis here"); } } });
+// (file storage, in memory: a page's HTML and the HTML a video was made from are kept there, not in the record)
+const { textStoreStandIn } = await import("./text-store-stand-in.mjs");
+const store = textStoreStandIn();
+mock.module("../src/services/text-store.service.js", { namedExports: store.namedExports });
 // (the routes, with the signed-in person given by the test: req.user is `signedIn`)
 let signedIn = null;
 mock.module("../src/middleware/auth.middleware.js", { namedExports: { isAuthenticated: (req, res, next) => { req.user = signedIn; next(); } } });
@@ -157,17 +161,32 @@ test("a copy of a video is the person's own video; the HTML it was made from goe
         await service.duplicatePage(videoPage({ visibility: "link" }), ASHA);
         assert.deepEqual([made.owner, made.title, made.visibility, made.kind, made.html], [ASHA._id, "Copy of Classgrid Studio Mode", "private", "video", undefined]);
         assert.equal(made.video.url, VIDEO.url);
-        assert.equal(made.video.sourceHtml, "");
+        assert.deepEqual([made.video.sourceHtml, made.video.sourceKey], ["", undefined]);
         assert.equal(made.video.scenes.length, 2);
         await service.duplicatePage(videoPage({ visibility: "link", linkRole: "commenter", members: [{ id: "m1", userId: ASHA._id, email: ASHA.email, role: "commenter" }] }), ASHA);
-        assert.equal(made.video.sourceHtml, "");
-        // (an editor's copy and the owner's own copy keep it)
+        assert.deepEqual([made.video.sourceHtml, made.video.sourceKey], ["", undefined]);
+        // (an editor's copy and the owner's own copy keep it: as the copy's own text in file storage, not in the record)
         await service.duplicatePage(videoPage({ members: [{ id: "m1", userId: ASHA._id, email: ASHA.email, role: "editor" }] }), ASHA);
-        assert.equal(made.video.sourceHtml, VIDEO.sourceHtml);
+        assert.equal(made.video.sourceHtml, "");
+        assert.ok(made.video.sourceKey.startsWith(`video-source/${made._id}/`));
+        assert.equal(store.kept.get(made.video.sourceKey), VIDEO.sourceHtml);
+        const editorsKey = made.video.sourceKey;
         await service.duplicatePage(videoPage(), OWNER);
-        assert.equal(made.video.sourceHtml, VIDEO.sourceHtml);
+        assert.equal(store.kept.get(made.video.sourceKey), VIDEO.sourceHtml);
+        assert.notEqual(made.video.sourceKey, editorsKey, "each copy has its own text in storage");
+        // (a copy of a video whose HTML is already in storage is given its own copy of it too)
+        const inStorage = videoPage();
+        inStorage.video.sourceHtml = "";
+        inStorage.video.sourceKey = (await store.namedExports.putText("video", inStorage._id, "<p>kept in storage</p>")).key;
+        await service.duplicatePage(inStorage, OWNER);
+        assert.notEqual(made.video.sourceKey, inStorage.video.sourceKey);
+        assert.equal(store.kept.get(made.video.sourceKey), "<p>kept in storage</p>");
+        // (a page's copy: its HTML is in storage, the record has its key and size)
         await service.duplicatePage(new SharePage({ owner: OWNER._id, title: "Tip", html: "<h1>Tip</h1>" }), ASHA);
-        assert.deepEqual(made, { owner: ASHA._id, title: "Copy of Tip", visibility: "private", html: "<h1>Tip</h1>" });
+        const { _id, htmlKey, htmlBytes, ...rest } = made;
+        assert.deepEqual(rest, { owner: ASHA._id, title: "Copy of Tip", visibility: "private" });
+        assert.ok(htmlKey.startsWith(`page-html/${_id}/`));
+        assert.deepEqual([store.kept.get(htmlKey), htmlBytes], ["<h1>Tip</h1>", 12]);
     } finally {
         SharePage.create = realCreate;
     }
@@ -209,7 +228,8 @@ function standIn(stored) {
     SharePage.findOneAndUpdate = (filter, update, options) => {
         calls.push({ filter, update, options });
         const doc = stored[String(filter._id)];
-        return q(doc && String(doc.owner) === String(filter.owner) ? { _id: doc._id, title: update.$set.title || doc.title, versions: (doc.versions || 1) + 1 } : null);
+        // (the record as it was before the change, which is what the service asks for: it has the old key)
+        return q(doc && String(doc.owner) === String(filter.owner) ? { _id: doc._id, title: doc.title, versions: doc.versions || 1, video: { sourceKey: doc.video?.sourceKey } } : null);
     };
     SharePage.create = async (doc) => { const d = new SharePage(doc); calls.push({ create: doc, valid: d.validateSync() }); return d; };
     return { calls, restore: () => Object.assign(SharePage, real) };
@@ -220,11 +240,19 @@ test("a made video is saved as a new private video artifact of the person, at it
     try {
         const a = await service.saveVideoArtifact(OWNER, { title: "Classgrid Studio Mode", video: VIDEO });
         assert.equal(db.calls[0].valid, undefined);
-        assert.deepEqual([db.calls[0].create.owner, db.calls[0].create.kind, db.calls[0].create.visibility, db.calls[0].create.video], [OWNER._id, "video", "private", VIDEO]);
+        const saved = db.calls[0].create;
+        assert.deepEqual([saved.owner, saved.kind, saved.visibility], [OWNER._id, "video", "private"]);
+        // (the HTML it was made from is in file storage; the record has its key, not the HTML)
+        const { sourceKey, ...video } = saved.video;
+        assert.deepEqual(video, { ...VIDEO, sourceHtml: "" });
+        assert.ok(sourceKey.startsWith(`video-source/${a.id}/`));
+        assert.equal(store.kept.get(sourceKey), VIDEO.sourceHtml);
         assert.deepEqual([a.title, a.versions, a.link], ["Classgrid Studio Mode", 1, `https://chat.classgrid.in/p/${a.id}`]);
-        // (an HTML too big to keep with it is left out; the video is still saved)
+        // (an HTML too big to keep is left out; the video is still saved)
+        const before = store.kept.size;
         await service.saveVideoArtifact(OWNER, { title: "Big", video: { ...VIDEO, sourceHtml: "x".repeat(helpers.VIDEO_SOURCE_MAX_BYTES + 1) } });
-        assert.equal(db.calls[1].create.video.sourceHtml, "");
+        assert.deepEqual([db.calls[1].create.video.sourceHtml, db.calls[1].create.video.sourceKey], ["", undefined]);
+        assert.equal(store.kept.size, before);
         await assert.rejects(service.saveVideoArtifact(null, { video: VIDEO }), /no signed-in user/);
     } finally {
         db.restore();
@@ -236,13 +264,23 @@ test("artifactId: a new version of the person's own video at the same link; some
     const hers = videoPage({ owner: ASHA._id });
     const page = new SharePage({ owner: OWNER._id, title: "Tip", html: "<h1>Tip</h1>" });
     const db = standIn({ [mine._id]: mine, [hers._id]: hers, [page._id]: page });
+    // (the HTML the version before was made from is in storage)
+    const old = await store.namedExports.putText("video", mine._id, "<p>the version before</p>");
+    mine.video.sourceKey = old.key;
     try {
         const a = await service.saveVideoArtifact(OWNER, { artifactId: `https://chat.classgrid.in/p/${mine._id}`, title: "", video: VIDEO });
         assert.deepEqual([a.id, a.versions, a.title, a.link], [String(mine._id), 3, "Classgrid Studio Mode", `https://chat.classgrid.in/p/${mine._id}`]);
         assert.deepEqual(db.calls[0].filter, { _id: String(mine._id), owner: OWNER._id });
-        assert.deepEqual(db.calls[0].update, { $set: { kind: "video", video: VIDEO }, $inc: { versions: 1 } });
-        await service.saveVideoArtifact(OWNER, { artifactId: String(mine._id), title: "New name", video: VIDEO });
+        const { sourceKey, ...video } = db.calls[0].update.$set.video;
+        assert.deepEqual({ ...db.calls[0].update, $set: { ...db.calls[0].update.$set, video } }, { $set: { kind: "video", video: { ...VIDEO, sourceHtml: "" } }, $inc: { versions: 1 } });
+        // (the new version's HTML is in storage, and the one of the version before was deleted from it)
+        assert.ok(sourceKey.startsWith(`video-source/${mine._id}/`));
+        assert.equal(store.kept.get(sourceKey), VIDEO.sourceHtml);
+        assert.equal(store.kept.has(old.key), false);
+        const a2 = await service.saveVideoArtifact(OWNER, { artifactId: String(mine._id), title: "New name", video: VIDEO });
         assert.equal(db.calls[1].update.$set.title, "New name");
+        assert.equal(a2.title, "New name");
+        const keptNow = store.kept.size;
 
         // (make_video asks this before it records, so nothing is recorded for a video it can't save)
         assert.equal(await service.videoArtifactProblem(OWNER, String(mine._id)), "");
@@ -251,6 +289,7 @@ test("artifactId: a new version of the person's own video at the same link; some
         assert.equal(await service.videoArtifactProblem(OWNER, "nope"), "artifact nope was not found.");
         await assert.rejects(service.saveVideoArtifact(OWNER, { artifactId: String(hers._id), video: VIDEO }), /only the person who owns this video/);
         assert.equal(db.calls.length, 2, "nothing was written for the refused ones");
+        assert.equal(store.kept.size, keptNow, "and nothing was put in storage for them");
     } finally {
         db.restore();
     }

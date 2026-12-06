@@ -154,6 +154,9 @@ server.listen(PORT, () => {
     import("./src/services/agent-task.service.js").then((m) => m.startAgentTaskAlarm()).catch((e) => console.error("[agent task] alarm failed to start:", e.message));
     // Emails to Classgrid AI's own inbox (agent@classgrid.in): checked every 45 seconds, handled like WhatsApp messages
     import("./src/services/agent-task.service.js").then((m) => m.startAgentEmailWatcher()).catch((e) => console.error("[agent task] email watcher failed to start:", e.message));
+    // The text of pages, videos and live docs saved inside the database before 2026-12-07 is moved to file storage,
+    // a few at a time, starting ten minutes after the server does (services/text-store-move.service.js)
+    import("./src/services/text-store-move.service.js").then((m) => m.startTextMove()).catch((e) => console.error("[text move] failed to start:", e.message));
   }
 });
 

@@ -21,8 +21,12 @@ const commentSchema = new mongoose.Schema({
   replies: { type: [replySchema], default: [] },
 }, { _id: false });
 
+// A version's text is kept in file storage: `key` is its key there (services/text-store.service.js) and `bytes` its
+// size. `markdown` holds the text only on a version saved before 2026-12-07 that was not moved to storage yet.
 const versionSchema = new mongoose.Schema({
-  markdown: { type: String, default: '' },
+  markdown: { type: String },
+  key: { type: String },
+  bytes: { type: Number },
   at: { type: Date, default: Date.now },
   by: { type: String, enum: ['user', 'ai'], default: 'user' },
 });
@@ -56,7 +60,12 @@ const liveDocSchema = new mongoose.Schema({
   owner: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
   ownerName: { type: String, default: '' },
   title: { type: String, default: 'Untitled' },
-  markdown: { type: String, default: '', maxlength: MAX_MARKDOWN },
+  // The doc's text is kept in file storage, not here (owner, 2026-12-07: "take all to R2"): textKey is its key there
+  // (services/text-store.service.js; the same object as its newest version) and textBytes its size. markdown holds
+  // the text only on a doc saved before that day that was not moved to storage yet. Read it with docText().
+  markdown: { type: String, maxlength: MAX_MARKDOWN },
+  textKey: { type: String },
+  textBytes: { type: Number },
   // General access: "private" (the owner and the people it is shared with) or "link" (any signed-in user with the
   // link, as linkRole). A doc from before roles has no linkRole: its link gives "commenter", as it always did.
   visibility: { type: String, enum: ['private', 'link'], default: 'private' },

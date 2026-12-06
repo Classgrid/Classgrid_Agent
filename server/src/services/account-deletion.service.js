@@ -46,6 +46,7 @@
 import { primarySupabaseClient as sb } from "../config/supabaseClient.js";
 import redis from "../config/redis.js";
 import { deleteFromR2, deletePrefixFromR2 } from "../config/r2Client.js";
+import { isTextKey } from "./text-store.service.js";
 import { AI_FILES_BUCKET, BUCKET_NAME as PHOTO_BUCKET, deleteFromS3, deletePrefixFromS3 } from "../config/s3Client.js";
 import { forgetSession } from "./ai-chat.service.js";
 import { invalidateHistoryCache } from "./ai-chat-history.service.js";
@@ -295,6 +296,20 @@ export async function deleteAccountData(user, { io = null } = {}) {
         return ids.length;
     });
     await step("projects", () => deleteProjects(userId));
+    // The text of the person's pages and live docs is in file storage (services/text-store.service.js): its keys
+    // are listed here, before the records that name them are deleted below.
+    await step("pageAndDocText", async () => {
+        const [pages, docs] = await Promise.all([
+            SharePage.find({ owner: user._id }).select("htmlKey video.sourceKey").lean(),
+            LiveDoc.find({ owner: user._id }).select("textKey versions.key").lean(),
+        ]);
+        const keys = [...new Set([
+            ...pages.flatMap((p) => [p.htmlKey, p.video?.sourceKey]),
+            ...docs.flatMap((d) => [d.textKey, ...(d.versions || []).map((v) => v.key)]),
+        ].filter(isTextKey))];
+        files.push(...keys);
+        return keys.length;
+    });
 
     const byUser = [
         ["skills", AiSkill, { userId: user._id }],

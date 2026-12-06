@@ -9,7 +9,7 @@ import crypto from "crypto";
 import LiveDoc from "../models/LiveDoc.js";
 import User from "../models/User.js";
 import redis from "../config/redis.js";
-import { createDoc, userName } from "./live-doc.service.js";
+import { createDoc, userName, docText } from "./live-doc.service.js";
 import {
     MAX_MEMBERS, MAX_REQUESTS, MAX_INVITES_AT_ONCE, MAX_REPORT, REQUEST_EMAIL_EVERY_MS,
     cleanRole, normEmail, splitEmails, memberOf, requestOf, roleOf, roleCovers, docForClient, copyTitle,
@@ -58,7 +58,8 @@ export async function profilesOf(doc) {
 /** The doc as the signed-in user gets it, with everyone's current name and photo. */
 export async function docFor(doc, user, extra = {}) {
     const profiles = await profilesOf(doc).catch(() => ({}));
-    return { ...docForClient(doc, user, profiles), ...extra };
+    // (the doc's text comes from file storage: live-doc.service.js docText)
+    return { ...docForClient(doc, user, profiles), markdown: await docText(doc), ...extra };
 }
 
 // ── Who is reading now, and views ──
@@ -290,7 +291,7 @@ export async function answerRequest(doc, requestId, { approve, role, by }) {
 // ── The doc's own menu ──
 
 /** A copy of the doc for this person: theirs, private, with the same text. */
-export const duplicateDoc = (doc, user) => createDoc({ user, title: copyTitle(doc.title), markdown: doc.markdown, by: "user" });
+export const duplicateDoc = async (doc, user) => createDoc({ user, title: copyTitle(doc.title), markdown: await docText(doc), by: "user" });
 
 /** Pins the doc in this person's own list, or takes the pin off. */
 export async function setPinned(doc, user, pinned) {
@@ -313,7 +314,7 @@ export async function reportDoc(doc, user, { reason, description }) {
         contentId: String(doc._id),
         contentPreview: isPage(doc)
             ? `Published ${kindOf(doc)} "${doc.title}": https://chat.classgrid.in/p/${doc._id}`
-            : `Live doc "${doc.title}": ${String(doc.markdown || "").replace(/\s+/g, " ").slice(0, 240)}`,
+            : `Live doc "${doc.title}": ${(await docText(doc).catch(() => "")).replace(/\s+/g, " ").slice(0, 240)}`,
         reportedUser: idOf(doc.owner) || null,
         reportedUserName: doc.ownerName || "",
         reason,

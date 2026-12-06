@@ -1,5 +1,5 @@
 // AI tools for live docs: create_doc, read_doc, edit_doc, doc_comments (group "live_docs" in ai-tool-groups.js)
-import { findDoc, createDoc, saveDoc, addReply, setResolved } from "./live-doc.service.js";
+import { findDoc, createDoc, saveDoc, addReply, setResolved, docText } from "./live-doc.service.js";
 import { applyDocEdits, canView, canEdit, canComment, canResolve, roleOf, roleWords, docLink, numberLines, commentsForAI } from "./live-doc.helpers.js";
 
 const fn = (name, description, properties, required) => ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
@@ -74,7 +74,7 @@ export function buildLiveDocHandlers({ user }) {
             try {
                 const doc = await open(args?.doc_id);
                 if (!doc) return notFound;
-                const lines = numberLines(doc.markdown, args?.start_line, args?.end_line);
+                const lines = numberLines(await docText(doc), args?.start_line, args?.end_line);
                 let text = lines.text;
                 const LIMIT = 120000;
                 if (text.length > LIMIT) text = `${text.slice(0, LIMIT)}\n... (cut here: read more with start_line/end_line)`;
@@ -99,7 +99,7 @@ export function buildLiveDocHandlers({ user }) {
                 let edits = args?.edits;
                 if (typeof edits === "string") { try { edits = JSON.parse(edits); } catch { edits = undefined; } }
                 if (edits && (!Array.isArray(edits) || edits.length > 0)) {
-                    const r = applyDocEdits(doc.markdown, edits);
+                    const r = applyDocEdits(await docText(doc), edits);
                     if (!r.ok) return r.error;
                     markdown = r.markdown;
                     what = `${r.count} change${r.count === 1 ? "" : "s"}`;

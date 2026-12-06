@@ -4,8 +4,8 @@ import {
 } from "./live-doc.helpers.js";
 
 export const PAGE_APP_URL = "https://chat.classgrid.in";
-// (15 MB since 2026-12-06, it was 2 MB: owner, "2 MB to 15 MB". He then asked for 50 and 200 MB, which a page can't
-// have here: its HTML is one MongoDB document, and a document holds 16 MB at the most)
+// (15 MB since 2026-12-06, it was 2 MB: owner, "2 MB to 15 MB". Since 2026-12-07 the HTML is kept in file storage,
+// not in the page's database record: services/text-store.service.js)
 export const PAGE_HTML_MAX_BYTES = 15 * 1024 * 1024;
 export const PAGE_TITLE_MAX = 200;
 export const DATA_MAX_KEYS = 200;

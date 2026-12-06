@@ -1,5 +1,5 @@
 // /api/docs: live docs the AI writes and the user keeps editing, sharing and commenting on
-import { findDoc, saveDoc, addComment, addReply, setResolved, removeComment, exportDocx, exportPdf, exportMarkdown, exportHtml } from "../services/live-doc.service.js";
+import { findDoc, saveDoc, addComment, addReply, setResolved, removeComment, exportDocx, exportPdf, exportMarkdown, exportHtml, versionText, deleteDoc as deleteDocAndText } from "../services/live-doc.service.js";
 import { canView, canEdit, canComment, canShare, canManage, canResolve, docRow, requestOf } from "../services/live-doc.helpers.js";
 import {
     docFor, readingNow, stoppedReading, countView, claimMembership, inviteMembers, setMemberRole, removeMember, setGeneralAccess,
@@ -64,7 +64,7 @@ export const getVersion = wrap(async (req, res) => {
     if (!doc) return;
     const v = doc.versions.find((x) => String(x._id) === String(req.params.vid));
     if (!v) return fail(res, 404, "That version was not found.");
-    res.json({ success: true, version: { id: String(v._id), at: v.at, by: v.by, markdown: v.markdown } });
+    res.json({ success: true, version: { id: String(v._id), at: v.at, by: v.by, markdown: await versionText(v) } });
 });
 
 export const updateDoc = wrap(async (req, res) => {
@@ -91,7 +91,7 @@ export const setVisibility = wrap(async (req, res) => {
 export const deleteDoc = wrap(async (req, res) => {
     const doc = await load(req, res, canManage, "Only the owner can delete this doc.");
     if (!doc) return;
-    await doc.deleteOne();
+    await deleteDocAndText(doc);
     res.json({ success: true });
 });
 
