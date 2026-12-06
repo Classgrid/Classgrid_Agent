@@ -198,7 +198,7 @@ You can also type the whole command yourself without the list, for example `/goa
 -   **What happens:** in long chats, Classgrid already keeps a short summary of the earlier messages in the
     background, so the agent does not have to reread everything. `/compact` makes that summary **right now**, up to
     your newest message. From then on the agent gets the summary and only the messages after it (plus the last
-    exchange before it), so every later message is much lighter. You see "Compacting the chat…" while it works, and
+    exchange before it), so every later message is much lighter. You see "Compacting the chat" while it works, and
     the agent tells you about how many tokens were freed.
 -   **It also happens by itself.** In the desktop app a chat that has grown very long is compacted automatically,
     and the agent says so in one line. You can keep one chat for a whole project.

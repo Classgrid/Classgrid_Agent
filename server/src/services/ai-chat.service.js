@@ -38,6 +38,7 @@
 
 import { primarySupabaseClient } from '../config/supabaseClient.js';
 import accessLogger from '../config/logger.js';
+import { cleanChatTitle, withCleanTitles } from '../utils/chat-title.js';
 
 /**
  * Creates a new AI chat session.
@@ -46,7 +47,8 @@ export async function createSession(userEmail, title, isIncognito = false) {
     // Incognito chats are saved like any chat but marked is_incognito: hidden from the user's lists, deleted when closed
     const { data, error } = await primarySupabaseClient
         .from('ai_chat_sessions')
-        .insert([{ user_email: userEmail, title, is_incognito: !!isIncognito }])
+        // (a title is plain words: no Markdown marks; utils/chat-title.js)
+        .insert([{ user_email: userEmail, title: cleanChatTitle(title), is_incognito: !!isIncognito }])
         .select()
         .single();
 
@@ -565,7 +567,8 @@ export async function getSessions(userEmail) {
         if (!data || data.length < PAGE) break;
     }
 
-    return all;
+    // (titles saved before 2026-12-06 may still carry Markdown marks: shown clean in every app)
+    return withCleanTitles(all);
 }
 
 /** How many messages a chat has: the database counts them, nothing is downloaded. */
@@ -764,7 +767,7 @@ async function readSessionRow(sessionId) {
         console.error("Error fetching session:", error);
         return null; // Might not exist
     }
-    return data;
+    return data && typeof data.title === "string" ? { ...data, title: cleanChatTitle(data.title) } : data;
 }
 
 // ─────────────────────────────────────────────────

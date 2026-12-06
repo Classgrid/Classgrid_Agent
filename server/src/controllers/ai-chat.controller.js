@@ -80,6 +80,7 @@ import {
 } from "../services/ai-chat.service.js";
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
 import { hiddenStepText } from "../utils/hidden-step-text.js";
+import { cleanChatTitle } from "../utils/chat-title.js";
 import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
@@ -868,10 +869,13 @@ export async function generateSessionTitle(sessionId, question, userId = null) {
                 .replace(/Title:/gi, '')
                 .replace(/["']/g, '')
                 .trim();
+            // (plain words: no Markdown marks; utils/chat-title.js. The title model once gave the start of
+            // a reply, and the chat was called "Assuming you can spend **up": owner, 2026-12-06)
+            cleanTitle = cleanChatTitle(cleanTitle);
 
             // Hard limit to 28 characters so it never overflows the sidebar, no manual dots
             if (cleanTitle.length > 28) {
-                cleanTitle = cleanTitle.substring(0, 28).trim();
+                cleanTitle = cleanChatTitle(cleanTitle.substring(0, 28));
             }
 
             // Still the same as another chat: number it ("PM2 Log Search 2"), within the 28 characters

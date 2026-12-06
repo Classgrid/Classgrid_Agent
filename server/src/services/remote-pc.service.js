@@ -1,3 +1,4 @@
+import { withCleanTitles } from "../utils/chat-title.js";
 // Remote PC (owner, 2026-11-18; plan: C:\CLASSGRIDPLATFORM\plans\remote-control.md): a chat on the person's computer
 // (the desktop app, Classgrid Code, the VS Code extension) is followed and answered from the phone, like Claude Code's
 // Remote Control. "/remote" in that chat turns it on (ai-chat.controller.js, before the model is called).
@@ -137,7 +138,7 @@ export async function listRemoteChats(user) {
     if (!rows.length) return [];
     const ids = rows.map((r) => r.sessionId);
     const { data } = await primarySupabaseClient.from("ai_chat_sessions").select("id, title, created_at").in("id", ids).eq("user_email", user.email);
-    const byId = new Map((data || []).map((c) => [c.id, c]));
+    const byId = new Map(withCleanTitles(data).map((c) => [c.id, c]));
     const { deviceStatus } = await import("./remote-device.service.js");
     const { chatAnswering } = await import("./chat-wake.service.js");
     // Each chat's own computer and app (a connection that did not say its computer counts for any of them):

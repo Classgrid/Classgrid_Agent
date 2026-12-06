@@ -59,7 +59,8 @@ export function freedTokens(beforeChars, afterChars) {
 
 const number = (n) => Number(n || 0).toLocaleString("en-IN");
 /** The line shown while it happens */
-export const COMPACTING_LABEL = "Compacting the chat…";
+// (no dots at its end: owner, 2026-12-06, "don't add ..., I hate dots, keep clean")
+export const COMPACTING_LABEL = "Compacting the chat";
 /** The line shown, and said, when it is done */
 export const compactedLine = (numbers) => `Compacted the chat: about ${number(numbers?.freed)} tokens freed.`;
 /** What the model is told after a compaction, so it says the numbers and knows the older messages are a summary now */

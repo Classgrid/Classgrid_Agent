@@ -1,3 +1,4 @@
+import { withCleanTitles } from "../utils/chat-title.js";
 /*
  * ─────────────────────────────────────────────────────────
  * 🚫 NO BLOCKS RULE (owner's order, 2026-10-23) 🚫
@@ -1535,7 +1536,7 @@ async function groupsJson(groups, email) {
   let chats = [];
   if (ids.length) {
     const { data } = await primarySupabaseClient.from("ai_chat_sessions").select("id, title, created_at, pinned").in("id", ids).eq("user_email", email);
-    chats = data || [];
+    chats = withCleanTitles(data);
   }
   const byId = new Map(chats.map((c) => [c.id, c]));
   return groups.map((g) => ({

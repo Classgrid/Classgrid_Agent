@@ -1,3 +1,4 @@
+import { withCleanTitles } from "../utils/chat-title.js";
 /*
  * ─────────────────────────────────────────────────────────
  * 🚫 NO BLOCKS RULE (owner's order, 2026-10-23) 🚫
@@ -140,7 +141,7 @@ export async function getSharedSessionsFor(email) {
         .select("id, title, created_at, pinned")
         .in("id", ids)
         .eq("is_incognito", false);
-    return (data || []).map((s) => ({ ...s, pinned: !!pinnedBy[s.id], shared: true }));
+    return withCleanTitles(data).map((s) => ({ ...s, pinned: !!pinnedBy[s.id], shared: true }));
 }
 
 /**

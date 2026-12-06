@@ -1,3 +1,4 @@
+import { withCleanTitles } from "../utils/chat-title.js";
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 /*
  * Tools that exist only on the remote MCP server (POST /mcp), for ChatGPT, Claude and other MCP clients.
@@ -472,7 +473,7 @@ async function ownChat(ctx, chatId) {
         .eq("is_incognito", false)
         .maybeSingle();
     if (error) throw error;
-    return data ? { chat: data } : { error: "No chat of yours has this id. Get the ids from list_my_chats." };
+    return data ? { chat: withCleanTitles([data])[0] } : { error: "No chat of yours has this id. Get the ids from list_my_chats." };
 }
 
 async function listMyChats(ctx, args) {
