@@ -37,7 +37,7 @@ import { parseResetPeriodInput } from "../../services/ai-feature-limits.js";
 import { getAiCreditGrantedHtml, getAiCreditGrantedPlainText, getSuperAdminSecurityOtpHtml, getSuperAdminSecurityOtpPlainText, USAGE_URL } from "../../services/email-templates.service.js";
 import { planOf } from "../../services/plan-limits.service.js";
 import { takeFromGifted, lowerGiftedTotal, ADMIN_USAGE_RESET } from "../../services/ai-credits.service.js";
-import { addToPool, giftInForce } from "../../services/credit-expiry.js";
+import { addToPool, addToModelPool, giftInForce } from "../../services/credit-expiry.js";
 import { makeSecurityCode, keepSecurityCode, takeSecurityCode } from "../../services/admin-security-code.service.js";
 import { CODE_TTL_MINUTES } from "../../utils/code-lifetime.js";
 
@@ -60,11 +60,17 @@ import { CODE_TTL_MINUTES } from "../../utils/code-lifetime.js";
 // by the gift, as before. The end date is checked inside the database update itself, so an answer charging the
 // balance at the same moment is not lost.
 // Returns { user, expired, refused }: user = the person after the gift (null: not found), refused = not an amount.
-const giveGift = (userId, amount, startDate, endDate) => addToPool(User, userId, "gifted", amount, {
-    now: new Date(),
-    startDate: new Date(startDate),
-    endDate: new Date(endDate),
-});
+const giveGift = (userId, amount, startDate, endDate, modelId = null) => {
+    const opts = {
+        now: new Date(),
+        startDate: new Date(startDate),
+        endDate: new Date(endDate),
+    };
+    if (modelId && modelId !== "all") {
+        return addToModelPool(User, userId, modelId, amount, opts);
+    }
+    return addToPool(User, userId, "gifted", amount, opts);
+};
 
 
 export const blockAiUser = async (req, res) => {
@@ -188,7 +194,7 @@ export const resetOrgUsage = async (req, res) => {
 export const grantCredits = async (req, res) => {
     try {
         const { userId } = req.params;
-        const { amount, sendEmail: shouldSendEmail = true, startDate, endDate } = req.body; // Token amount and options
+        const { amount, sendEmail: shouldSendEmail = true, startDate, endDate, modelId = "all" } = req.body; // Token amount and options
 
         if (!mongoose.Types.ObjectId.isValid(userId)) {
             return res.status(400).json({ success: false, error: "Invalid user ID" });
@@ -202,7 +208,7 @@ export const grantCredits = async (req, res) => {
         }
 
         // The gift goes on the balance by the rule in services/credit-expiry.js (see giveGift above)
-        const gift = await giveGift(userId, amount, startDate, endDate);
+        const gift = await giveGift(userId, amount, startDate, endDate, modelId);
         if (gift.refused) return res.status(400).json({ success: false, error: "Invalid amount" });
         const user = gift.user;
 
@@ -220,7 +226,8 @@ export const grantCredits = async (req, res) => {
             status: "success",
             userName: user.name || "",
             userEmail: user.email || "",
-            organizationName: user.organization_id ? "" : "Classgrid (Platform Team)"
+            organizationName: user.organization_id ? "" : "Classgrid (Platform Team)",
+            metadata: { modelId: modelId && modelId !== "all" ? modelId : "all" }
         });
 
         if (user.email && shouldSendEmail) {
@@ -264,7 +271,7 @@ export const grantCredits = async (req, res) => {
 export const grantOrgCredits = async (req, res) => {
     try {
         const { orgId } = req.params;
-        const { amount, sendEmail: shouldSendEmail = true, startDate, endDate } = req.body;
+        const { amount, sendEmail: shouldSendEmail = true, startDate, endDate, modelId = "all" } = req.body;
 
         if (typeof amount !== 'number' || amount <= 0) {
             return res.status(400).json({ success: false, error: "Invalid amount" });
@@ -313,7 +320,7 @@ export const grantOrgCredits = async (req, res) => {
         }
 
         // The gift goes on the balance by the rule in services/credit-expiry.js (see giveGift above)
-        const gift = await giveGift(user._id, amount, startDate, endDate);
+        const gift = await giveGift(user._id, amount, startDate, endDate, modelId);
         if (gift.refused) return res.status(400).json({ success: false, error: "Invalid amount" });
         user = gift.user;
         if (!user) return res.status(404).json({ success: false, error: "No owner or admin found for this organization to receive credits." });
@@ -330,7 +337,8 @@ export const grantOrgCredits = async (req, res) => {
             status: "success",
             userName: user.name || "",
             userEmail: user.email || "",
-            organizationName: orgNameStr
+            organizationName: orgNameStr,
+            metadata: { modelId: modelId && modelId !== "all" ? modelId : "all" }
         });
 
         if (user.email && shouldSendEmail) {

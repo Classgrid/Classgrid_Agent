@@ -171,3 +171,54 @@ export function giftInForce(status) {
     const s = String(status || "").toLowerCase();
     return s === "success" || s === "active";
 }
+
+// MongoDB field keys cannot contain "." (many model IDs like "gemini-3.1-pro-preview" or "kimi-k2.5" do).
+export function safeModelKey(modelId) {
+    return String(modelId || "").trim().replace(/\./g, "__dot__");
+}
+
+export async function addToModelPool(User, userId, modelId, amount, { now = new Date(), startDate = null, endDate } = {}) {
+    const key = safeModelKey(modelId);
+    if (!key) throw new Error("Invalid modelId");
+    if (!creditAmount(amount)) return { user: null, expired: false, refused: true };
+
+    const add = creditAmount(amount);
+    const at = now instanceof Date ? now : new Date(now);
+    if (!startDate) startDate = at;
+    const base = `ai_tokens.model_credits.${key}`;
+    const after = { returnDocument: "after" };
+
+    const whenExpired = {
+        filter: { _id: userId, [`${base}.end_date`]: { $lt: at } },
+        update: {
+            $set: {
+                [`${base}.balance`]: add,
+                [`${base}.start_date`]: startDate,
+                [`${base}.end_date`]: endDate,
+                [`${base}.paused`]: false,
+                [`${base}.revoked`]: false,
+                [`${base}.model_id`]: modelId,
+            },
+            $inc: { [`${base}.total_granted`]: add },
+        },
+    };
+    const whenAlive = {
+        filter: { _id: userId, [`${base}.end_date`]: { $not: { $lt: at } } },
+        update: {
+            $inc: { [`${base}.balance`]: add, [`${base}.total_granted`]: add },
+            $set: {
+                [`${base}.start_date`]: startDate,
+                [`${base}.end_date`]: endDate,
+                [`${base}.paused`]: false,
+                [`${base}.revoked`]: false,
+                [`${base}.model_id`]: modelId,
+            },
+        },
+    };
+
+    const reset = await User.findOneAndUpdate(whenExpired.filter, whenExpired.update, after);
+    if (reset) return { user: reset, expired: true, refused: false };
+    const added = await User.findOneAndUpdate(whenAlive.filter, whenAlive.update, after);
+    if (added) return { user: added, expired: false, refused: false };
+    return { user: null, expired: false, refused: false };
+}

@@ -13,7 +13,7 @@
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import React, { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ExternalLink, Coins } from "lucide-react";
+import { X, ExternalLink, Coins, Search, Sparkles } from "lucide-react";
 import { SuperadminFilterBar } from "@/features/superadmin/components/SuperadminFilterBar";
 import { BlueSlider } from "@/components/marketing_ui/BlueSlider";
 import { DataTable } from "@/components/marketing_ui/data-table";
@@ -21,6 +21,7 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectGroup, SelectI
 import { NikhilDateCalendar } from "@/components/marketing_ui/nikhil_date_calendar";
 import { Switch } from "@/components/marketing_ui/switch";
 import { useGrantAiCredits, useGrantOrgAiCredits, useRequestSecurityCode, useVerifySecurityCode } from "@/features/superadmin/queries/useAiUsage";
+import { MODEL_GROUPS } from "@/components/ai/components/ModelPicker";
 import { CODE_TTL_MINUTES } from "@/lib/codeLifetime";
 
 // ── Types ──────────────────────────────────────────────────────
@@ -61,6 +62,15 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
   
   const [dateRange, setDateRange] = useState<{ from?: Date; to?: Date } | undefined>();
   const [sendEmail, setSendEmail] = useState(true);
+  const [selectedModel, setSelectedModel] = useState<string>("all");
+  const [modelSearch, setModelSearch] = useState<string>("");
+  const allModels = useMemo(() => MODEL_GROUPS.flatMap((g) => g.models), []);
+  const selectedModelObj = useMemo(() => allModels.find((m) => m.id === selectedModel), [allModels, selectedModel]);
+  const filteredModels = useMemo(() => {
+    const q = modelSearch.trim().toLowerCase();
+    if (!q) return allModels;
+    return allModels.filter((m) => m.name.toLowerCase().includes(q) || m.id.toLowerCase().includes(q));
+  }, [allModels, modelSearch]);
   const grantCreditsMutation = useGrantAiCredits();
   const grantOrgCreditsMutation = useGrantOrgAiCredits();
   const requestSecurityCode = useRequestSecurityCode();
@@ -261,6 +271,61 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
                       <SelectItem value="all">Select All</SelectItem>
                       <SelectItem value="separate">Add Separate</SelectItem>
                       <SelectItem value="none">None</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <Select value={selectedModel} onValueChange={(val) => { setSelectedModel(val as string); setModelSearch(""); }}>
+                  <SelectTrigger className="h-9 px-3 w-[210px] rounded-full border border-dashed border-border bg-transparent shadow-sm">
+                    <div className="flex items-center gap-2 truncate">
+                      {selectedModelObj ? (
+                        <img
+                          src={selectedModelObj.logo.src}
+                          alt={selectedModelObj.name}
+                          className={`w-4 h-4 shrink-0 object-contain ${selectedModelObj.logo.monochrome ? "dark:invert" : ""}`}
+                        />
+                      ) : (
+                        <Sparkles className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+                      )}
+                      <span className="text-sm truncate">
+                        {selectedModelObj ? selectedModelObj.name : "All Models"}
+                      </span>
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent className="z-[500] max-h-[320px] w-[260px]">
+                    <div className="sticky top-0 z-10 bg-popover p-1.5 border-b border-border">
+                      <div className="relative flex items-center">
+                        <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
+                        <input
+                          type="text"
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          placeholder="Search models..."
+                          className="w-full h-8 pl-8 pr-2 text-xs rounded-md bg-muted/50 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                        />
+                      </div>
+                    </div>
+                    <SelectGroup>
+                      {(!modelSearch.trim() || "all models".includes(modelSearch.trim().toLowerCase())) && (
+                        <SelectItem value="all">
+                          <div className="flex items-center gap-2">
+                            <Sparkles className="w-4 h-4 shrink-0 text-muted-foreground" />
+                            <span>All Models</span>
+                          </div>
+                        </SelectItem>
+                      )}
+                      {filteredModels.map((m) => (
+                        <SelectItem key={m.id} value={m.id}>
+                          <div className="flex items-center gap-2">
+                            <img
+                              src={m.logo.src}
+                              alt={m.name}
+                              className={`w-4 h-4 shrink-0 object-contain ${m.logo.monochrome ? "dark:invert" : ""}`}
+                            />
+                            <span className="truncate">{m.name}</span>
+                          </div>
+                        </SelectItem>
+                      ))}
                     </SelectGroup>
                   </SelectContent>
                 </Select>
@@ -516,7 +581,8 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
                       const options = {
                         sendEmail,
                         startDate: dateRange?.from ? dateRange.from.toISOString() : undefined,
-                        endDate: dateRange?.to ? dateRange.to.toISOString() : undefined
+                        endDate: dateRange?.to ? dateRange.to.toISOString() : undefined,
+                        modelId: selectedModel,
                       };
 
                       if (isOrgMode) {

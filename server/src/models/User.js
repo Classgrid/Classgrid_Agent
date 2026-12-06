@@ -852,7 +852,9 @@ const userSchema = new mongoose.Schema(
       // Credits spent on Claude models (and on Fable within them) in the same 7-day stretch: the plan's Claude pool
       // and its Fable share
       claude_week_used: { type: Number, default: 0 },
-      fable_week_used: { type: Number, default: 0 }
+      fable_week_used: { type: Number, default: 0 },
+      // Model-specific gifted credits keyed by safeModelKey(modelId)
+      model_credits: { type: mongoose.Schema.Types.Mixed, default: {} }
     },
     ai_image_free_weekly_used: { type: Number },
     ai_image_reset_date: { type: Date },

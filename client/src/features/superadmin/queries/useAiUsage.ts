@@ -157,7 +157,7 @@ export const useBlockAiOrg = () => {
 export const useGrantAiCredits = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ userId, amount, options }: { userId: string, amount: number, options?: { sendEmail?: boolean; startDate?: string; endDate?: string } }) => aiUsageApi.grantCredits(userId, amount, options),
+    mutationFn: ({ userId, amount, options }: { userId: string, amount: number, options?: { sendEmail?: boolean; startDate?: string; endDate?: string; modelId?: string } }) => aiUsageApi.grantCredits(userId, amount, options),
     onSuccess: (_, { userId }) => {
       toast.success("Action completed.");
       queryClient.invalidateQueries({ queryKey: ["ai-usage-user", userId] });
@@ -169,7 +169,7 @@ export const useGrantAiCredits = () => {
 export const useGrantOrgAiCredits = () => {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ orgId, amount, options }: { orgId: string, amount: number, options?: { sendEmail?: boolean; startDate?: string; endDate?: string } }) => aiUsageApi.grantOrgCredits(orgId, amount, options),
+    mutationFn: ({ orgId, amount, options }: { orgId: string, amount: number, options?: { sendEmail?: boolean; startDate?: string; endDate?: string; modelId?: string } }) => aiUsageApi.grantOrgCredits(orgId, amount, options),
     onSuccess: (_, { orgId }) => {
       toast.success("Action completed.");
       queryClient.invalidateQueries({ queryKey: ["ai-usage-orgs"] });

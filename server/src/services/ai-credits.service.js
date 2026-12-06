@@ -40,6 +40,7 @@ import Organization from "../models/Organization.js";
  */
 
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
+import { safeModelKey } from "./credit-expiry.js";
 import AiCreditSpend from "../models/AiCreditSpend.js";
 import { enqueueEmail } from "./email-queue.service.js";
 import { resetPeriodMs, RESET_UNITS } from "./ai-feature-limits.js";
@@ -228,7 +229,7 @@ async function addDeviceFree(userId, tokens, periodMs) {
     await redis.hincrby(key, "used", Math.round(tokens)).catch(() => {});
 }
 
-export const hasEnoughTokens = async (userId, orgId, requiredTokens = 1, { paidOnly = false } = {}) => {
+export const hasEnoughTokens = async (userId, orgId, requiredTokens = 1, { paidOnly = false, modelId = null } = {}) => {
     // The three reads (user, global settings, organization) are 150 ms away each; they run together, not one after
     // another (measured 2026-11-10: 450 ms -> 150 ms)
     const [user, globalConfig, org] = await Promise.all([
@@ -332,16 +333,27 @@ export const hasEnoughTokens = async (userId, orgId, requiredTokens = 1, { paidO
     if (user.ai_tokens?.ai_credits_end_date && new Date(user.ai_tokens.ai_credits_end_date).getTime() < now) {
         paidBalance = 0; // Expired
     }
-    // spendable: what one answer may use in total: the free pool, then the granted credits, then the top-up credits
+    let modelBalance = 0;
+    if (modelId && modelId !== "all") {
+        const mc = user.ai_tokens?.model_credits?.[safeModelKey(modelId)];
+        if (mc && !mc.paused && !mc.revoked && (!mc.end_date || new Date(mc.end_date).getTime() >= now)) {
+            modelBalance = Math.max(0, Number(mc.balance) || 0);
+        }
+    }
+    // spendable: what one answer may use in total: the free pool, then model-specific granted credits, then granted credits, then top-up credits
     // (deductTokens spills from one into the next as each runs out). The live token check during an answer stops
     // only at this number, so an answer goes on across the pools and stops only when everything is used up.
     // planLeft (in every allowed answer below): what is left of the plan's own limits alone, the session window and
     // the week, without any credits. A Claude answer on the plan's Claude credits may use no more than this.
     const freeHeadroom = Math.max(0, freeLeft);
-    const spendable = freeHeadroom + promoBalance + paidBalance;
+    const spendable = freeHeadroom + modelBalance + promoBalance + paidBalance;
 
     if (requiredTokens <= freeLeft) {
         return { allowed: true, source: "weekly_free", remaining: freeLeft, spendable, planLeft: freeHeadroom };
+    }
+
+    if (modelBalance >= requiredTokens) {
+        return { allowed: true, source: "model_promotion", modelId, remaining: modelBalance, spendable, planLeft: freeHeadroom };
     }
 
     // 3. FIFO LOGIC: Determine which came FIRST between Top-Up (Paid) and Granted (Promotion)
@@ -511,11 +523,44 @@ async function spillToOtherPool(userId, orgId, rest, from, label = null) {
 
 // `label` ({ model, what, logId }, optional) says what the credits pay for; it only goes into the record of credits
 // spent (recordCreditSpend) and follows the charge when it spills into another pool.
-export const deductTokens = async (userId, orgId, tokenAmount, source, { noSpill = false, label = null } = {}) => {
+export const deductTokens = async (userId, orgId, tokenAmount, source, { noSpill = false, label = null, modelId = null } = {}) => {
     try {
         let result = { success: false, remaining: 0, type: "unknown" };
 
-        if (source === "personal") {
+        if (source === "model_promotion") {
+            const targetModel = modelId || label?.model;
+            const key = safeModelKey(targetModel);
+            const balPath = `ai_tokens.model_credits.${key}.balance`;
+            let user, currentBalance = 0, actualDeduction = 0, updatedUser = null;
+            if (key) {
+                for (let attempt = 0; attempt < 4 && !updatedUser; attempt++) {
+                    user = await User.findById(userId).select(balPath);
+                    currentBalance = Math.max(0, user?.ai_tokens?.model_credits?.[key]?.balance || 0);
+                    actualDeduction = Math.min(tokenAmount, currentBalance);
+                    if (actualDeduction <= 0) break;
+                    updatedUser = await User.findOneAndUpdate(
+                        { _id: userId, [balPath]: { $gte: actualDeduction } },
+                        { $inc: { [balPath]: -actualDeduction, "ai_tokens.total_ai_tokens_used": actualDeduction } },
+                        { returnDocument: "after" }
+                    );
+                }
+            }
+            if (actualDeduction <= 0 || !updatedUser) {
+                const next = !noSpill ? (await User.findById(userId).select("ai_tokens").then(pickCreditSource)) : null;
+                const spilled = next ? await deductTokens(userId, orgId, tokenAmount, next, { noSpill: false, label }) : null;
+                return { success: true, remaining: 0, limit: 0, type: "model_promotion", uncharged: spilled ? (spilled.uncharged || 0) : tokenAmount, ...(spilled ? { spilledTo: next, spilledTokens: tokenAmount, spill: spilled } : {}) };
+            }
+            recordCreditSpend(userId, orgId, actualDeduction, "gifted", label);
+            const remaining = Math.max(0, updatedUser.ai_tokens?.model_credits?.[key]?.balance || 0);
+            result = { success: true, remaining, limit: remaining + actualDeduction, type: "model_promotion", uncharged: tokenAmount - actualDeduction };
+            if (result.uncharged > 0 && !noSpill) {
+                const next = pickCreditSource(updatedUser);
+                if (next) {
+                    const spilled = await deductTokens(userId, orgId, result.uncharged, next, { noSpill: false, label });
+                    Object.assign(result, { spilledTo: next, spilledTokens: result.uncharged, spill: spilled, uncharged: spilled?.uncharged || 0 });
+                }
+            }
+        } else if (source === "personal") {
             // Read current balance FIRST, then cap the deduction. Several answers of the same user may end at the same
             // moment (desktop app, Classgrid Code and the website at once): the deduction only goes through while the
             // balance still covers it, else the balance is read again (never below zero, never charged twice)
