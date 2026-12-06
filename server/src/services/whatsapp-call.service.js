@@ -1633,7 +1633,7 @@ export async function handleCallsWebhook(value) {
             // and answered with the session at 100 percent.) The call minutes still say how long the calls of the
             // month may be in all.
             const free = await freeCallSeconds(user).catch(() => null);
-            const enough = await hasEnoughTokens(user._id, user.organization_id || null, 1).catch(() => null);
+            const enough = await hasEnoughTokens(user._id, user.organization_id || null, 1, { modelId: CALL_MODEL }).catch(() => null);
             if (!enough?.allowed || !free) {
                 await callAction(c.id, "reject").catch(() => {});
                 const { plan, paidNames } = await planWording(user).catch(() => ({ plan: null, paidNames: [] }));

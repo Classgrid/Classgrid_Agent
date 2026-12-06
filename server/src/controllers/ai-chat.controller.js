@@ -2444,7 +2444,7 @@ export const streamAskAi = async (req, res) => {
             // The plan's Claude credits have room (checked above). The session window and the week must have room
             // too: a Claude answer is inside both (see claudePooled). Always asked for real: what is left decides how
             // far this answer may go.
-            const inside = claudeInsidePlan(claudePoolLeft, await hasEnoughTokens(userId, orgId, 1));
+            const inside = claudeInsidePlan(claudePoolLeft, await hasEnoughTokens(userId, orgId, 1, { modelId: body.selectedModel }));
             if (inside.refuse) {
                 check = inside.refuse; // refused like any other model: the limit card with the time it comes back
             } else if (inside.onCredits) {
@@ -2470,7 +2470,7 @@ export const streamAskAi = async (req, res) => {
                 check = { allowed: true, source: "weekly_free", remaining: claudePoolLeft, spendable: claudePoolLeft, claudePool: true };
             }
         } else {
-            check = await keptFor(quotaKey, 30000, () => hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly }));
+            check = await keptFor(quotaKey, 30000, () => hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly, modelId: body.selectedModel }));
         }
         if (!check.claudePool && (!check.allowed || ((check.spendable ?? check.remaining) !== undefined && (check.spendable ?? check.remaining) < 50000))) forgetKept(quotaKey);
         firstCheck = check;
@@ -5013,7 +5013,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                             // The person's usage stopped it: it is started again only when they have usage now, and not a
                             // second time in the same answer when it stopped that way again
                             if (found.helper.limitStop) {
-                                const usage = found.helper.restartedBy === liveMeter ? { allowed: false } : await hasEnoughTokens(userId, orgId, 1).catch(() => ({ allowed: true }));
+                                const usage = found.helper.restartedBy === liveMeter ? { allowed: false } : await hasEnoughTokens(userId, orgId, 1, { modelId: found.helper.model }).catch(() => ({ allowed: true }));
                                 if (!usage?.allowed) return stillUsedUpText(found.helper.no, comesBackText(usage?.resetAt));
                             }
                             s.old = found.helper;
@@ -7882,7 +7882,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // Fails closed like part 1.
         let quotaRemaining; // the user's tokens left (undefined = no limit); long answers continue only within it
         try {
-            const check = firstCheck?.allowed ? firstCheck : await hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly });
+            const check = firstCheck?.allowed ? firstCheck : await hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly, modelId: body.selectedModel });
             if (!check.allowed && check.paidOnly) {
                 res.write(`data: ${JSON.stringify({ type: "error", error: `${fableName} runs on paid AI credits only, and you don't have enough left for this message. Top up AI credits, or pick another model (your plan's limits work with every other model).` })}\n\n`);
                 return;
@@ -7917,7 +7917,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     // the person's credits after them
                     const { weekCounters, creditsAvailable } = await import("../services/ai-credits.service.js");
                     const pool = Number(planRow.claude_credits_per_week);
-                    const [fresh, planCheck, credits] = await Promise.all([User.findById(userId).select("ai_tokens").lean(), hasEnoughTokens(userId, orgId, 1), creditsAvailable(userId)]);
+                    const [fresh, planCheck, credits] = await Promise.all([User.findById(userId).select("ai_tokens").lean(), hasEnoughTokens(userId, orgId, 1, { modelId: body.selectedModel }), creditsAvailable(userId)]);
                     let poolLeft;
                     if (pool > 0) {
                         const counters = await weekCounters(userId, fresh?.ai_tokens);
@@ -7931,7 +7931,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     const creditsTotal = credits?.total || 0;
                     return liveMeter.pastPool ? { left: room + creditsTotal } : { left: room, afterPool: creditsTotal };
                 }
-                const now = await hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly });
+                const now = await hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly, modelId: body.selectedModel });
                 if (!now?.allowed) return { left: 0 };
                 // (the plan has room again, e.g. a new session window: what is used from here is counted on it first)
                 if (!fablePaidOnly && now.source) tokenSource = now.source;
@@ -8855,11 +8855,11 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     const pool = Number(planRow?.claude_credits_per_week);
                     const claudeUsedUp = !!counters && pool > 0 && counters.claude_week_used >= pool;
                     const fableUsedUp = !claudeUsedUp && !!counters && pool > 0 && /claude-fable/.test(usedModel) && counters.fable_week_used >= pool * Number(planRow.fable_share_percent) / 100;
-                    const now = claudeUsedUp || fableUsedUp ? null : await hasEnoughTokens(userId, orgId, 1).catch(() => null);
+                    const now = claudeUsedUp || fableUsedUp ? null : await hasEnoughTokens(userId, orgId, 1, { modelId: usedModel }).catch(() => null);
                     if (now && !now.allowed && now.resetAt) return { resetAt: now.resetAt };
                     return { resetAt: counters?.weekEnd ? new Date(counters.weekEnd).toISOString() : undefined, claude: claudeUsedUp, fable: fableUsedUp };
                 }
-                const now = await hasEnoughTokens(userId, orgId, 1).catch(() => null);
+                const now = await hasEnoughTokens(userId, orgId, 1, { modelId: usedModel }).catch(() => null);
                 return { resetAt: now && !now.allowed ? now.resetAt : undefined };
             })().catch(() => ({}));
             // (the note says which limit and when: it said "your plan's limit ran out" for every case)
@@ -10279,7 +10279,7 @@ export const generateImage = async (req, res) => {
             }
 
             const imageTokenCost = await getImageGenerationCost();
-            const tokenCheck = await hasEnoughTokens(authUserForImage._id, imageOrgId, Math.max(1, imageTokenCost));
+            const tokenCheck = await hasEnoughTokens(authUserForImage._id, imageOrgId, Math.max(1, imageTokenCost), { modelId: "classgrid-image" });
             if (!tokenCheck.allowed) {
                 const tokenUser = await User.findById(authUserForImage._id).select("ai_tokens.week_reset_date").lean();
                 const tokenResetDate = tokenUser?.ai_tokens?.week_reset_date ? new Date(tokenUser.ai_tokens.week_reset_date) : new Date(resetNow + tokenPeriodMs);

@@ -272,7 +272,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             // Fails closed: if the usage check itself errors, the turn is not run
             // A turn starts whenever anything is left: no guess of its size refuses it (owner, 2026-11-16: limits
             // stopped at 93 to 97 percent). The turn is charged its real usage, up to the limit.
-            hasEnoughTokens(userId, orgId, 1),
+            hasEnoughTokens(userId, orgId, 1, { modelId: askedModel || "deepseek-v4-1-flash" }),
             isNew ? null : getSessionById(sessionId).catch(() => null),
             // The day's voice replies (a count that cannot be read leaves this turn without voice, never without an answer)
             wantsVoice && elevenLabsEnabled()

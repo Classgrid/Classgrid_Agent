@@ -82,7 +82,7 @@ const notRunning = () => ({ $or: [{ heartbeat_at: null }, { heartbeat_at: { $lt:
 // ─── The small model (charged to the user) ────────────────────
 
 async function smallModel(user, system, text) {
-    const tokens = await hasEnoughTokens(user._id, user.organization_id || null, 1500).catch(() => ({ allowed: false }));
+    const tokens = await hasEnoughTokens(user._id, user.organization_id || null, 1500, { modelId: CHECK_MODEL }).catch(() => ({ allowed: false }));
     if (!tokens.allowed) return null;
     // Cloudflare's free Neurons of the day are used up (the cap switch is on): Claude Haiku checks in place of the
     // Cloudflare model (services/cap-fallback.service.js), charged to the user at its own rate like the other one
@@ -734,7 +734,7 @@ export async function wakeTask(taskId, reason) {
             await putBack();
             return endForWorkCap(task, user);
         }
-        const tokens = await hasEnoughTokens(user._id, user.organization_id || null, 3000).catch(() => ({ allowed: false }));
+        const tokens = await hasEnoughTokens(user._id, user.organization_id || null, 3000, { modelId: CHECK_MODEL }).catch(() => ({ allowed: false }));
         if (!tokens.allowed) return pauseForTokens(task, user, tokens.resetAt || null);
 
         const newest = Math.max(task.last_seen_msg_at || 0, ...msgs.map((m) => m.at));
@@ -941,7 +941,7 @@ export async function runAlarm() {
     }
     // Tokens are back
     for (const t of await AgentTask.find({ status: "waiting_tokens", ...notRunning() }).limit(100)) {
-        const check = await hasEnoughTokens(t.user_id, t.organization_id || null, 3000).catch(() => ({ allowed: false }));
+        const check = await hasEnoughTokens(t.user_id, t.organization_id || null, 3000, { modelId: CHECK_MODEL }).catch(() => ({ allowed: false }));
         if (check.allowed) wakeTask(t._id, "tokens").catch((e) => console.error("[agent task] wake failed:", e.message));
     }
 }

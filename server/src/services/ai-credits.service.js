@@ -352,7 +352,7 @@ export const hasEnoughTokens = async (userId, orgId, requiredTokens = 1, { paidO
         return { allowed: true, source: "weekly_free", remaining: freeLeft, spendable, planLeft: freeHeadroom };
     }
 
-    if (modelBalance >= requiredTokens) {
+    if (modelBalance > 0) {
         return { allowed: true, source: "model_promotion", modelId, remaining: modelBalance, spendable, planLeft: freeHeadroom };
     }
 
