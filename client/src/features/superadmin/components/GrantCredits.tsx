@@ -13,11 +13,12 @@
 // CLASSGRID USES CLOUDFLARE USAGE TO CALCULATE TOKENS, NOT GPT-TOKENIZER (WHICH IS ONLY A FALLBACK)
 import React, { useState, useMemo } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { X, ExternalLink, Coins, Search, Sparkles } from "lucide-react";
+import { X, ExternalLink, Coins, Search, Sparkles, Check, ChevronDown } from "lucide-react";
 import { SuperadminFilterBar } from "@/features/superadmin/components/SuperadminFilterBar";
 import { BlueSlider } from "@/components/marketing_ui/BlueSlider";
 import { DataTable } from "@/components/marketing_ui/data-table";
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectGroup, SelectItem } from "@/components/marketing_ui/select";
+import { Popover, PopoverTrigger, PopoverContent } from "@/components/marketing_ui/popover";
 import { NikhilDateCalendar } from "@/components/marketing_ui/nikhil_date_calendar";
 import { Switch } from "@/components/marketing_ui/switch";
 import { useGrantAiCredits, useGrantOrgAiCredits, useRequestSecurityCode, useVerifySecurityCode } from "@/features/superadmin/queries/useAiUsage";
@@ -62,10 +63,15 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
   
   const [dateRange, setDateRange] = useState<{ from?: Date; to?: Date } | undefined>();
   const [sendEmail, setSendEmail] = useState(true);
-  const [selectedModel, setSelectedModel] = useState<string>("all");
+  // The models the credits go to: [] = All Models (the general pool), otherwise every model picked gets the credits
+  const [selectedModels, setSelectedModels] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState<string>("");
   const allModels = useMemo(() => MODEL_GROUPS.flatMap((g) => g.models), []);
-  const selectedModelObj = useMemo(() => allModels.find((m) => m.id === selectedModel), [allModels, selectedModel]);
+  const selectedModelObjs = useMemo(() => allModels.filter((m) => selectedModels.includes(m.id)), [allModels, selectedModels]);
+  const firstModel = selectedModelObjs[0];
+  const toggleModel = (id: string) => {
+    setSelectedModels((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
   const filteredModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
     if (!q) return allModels;
@@ -274,61 +280,100 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
                     </SelectGroup>
                   </SelectContent>
                 </Select>
-                <Select value={selectedModel} onValueChange={(val) => { setSelectedModel(val as string); setModelSearch(""); }}>
-                  <SelectTrigger className="h-9 px-3 w-[210px] rounded-full border border-dashed border-border bg-transparent shadow-sm">
-                    <div className="flex items-center gap-2 truncate">
-                      {selectedModelObj ? (
-                        <img
-                          src={selectedModelObj.logo.src}
-                          alt={selectedModelObj.name}
-                          className={`w-4 h-4 shrink-0 object-contain ${selectedModelObj.logo.monochrome ? "dark:invert" : ""}`}
-                        />
-                      ) : (
-                        <Sparkles className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="text-sm truncate">
-                        {selectedModelObj ? selectedModelObj.name : "All Models"}
-                      </span>
-                    </div>
-                  </SelectTrigger>
-                  <SelectContent className="z-[500] max-h-[320px] w-[260px]">
-                    <div className="sticky top-0 z-10 bg-popover p-1.5 border-b border-border">
+                {/* Model picker: pick as many models as you want (none picked = All Models) */}
+                <Popover>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="h-9 px-3 w-[230px] rounded-full border border-dashed border-border bg-transparent shadow-sm flex items-center justify-between gap-2 text-sm"
+                    >
+                      <div className="flex items-center gap-2 truncate">
+                        {!firstModel ? (
+                          <Sparkles className="w-3.5 h-3.5 shrink-0 text-muted-foreground" />
+                        ) : selectedModelObjs.length === 1 ? (
+                          <img
+                            src={firstModel.logo.src}
+                            alt={firstModel.name}
+                            className={`w-4 h-4 shrink-0 object-contain ${firstModel.logo.monochrome ? "dark:invert" : ""}`}
+                          />
+                        ) : null}
+                        <span className="truncate">
+                          {!firstModel
+                            ? "All Models"
+                            : selectedModelObjs.length === 1
+                              ? firstModel.name
+                              : `${selectedModelObjs.length} models`}
+                        </span>
+                      </div>
+                      <ChevronDown className="w-4 h-4 shrink-0 text-muted-foreground" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" className="z-[600] w-[280px] p-0">
+                    <div className="p-1.5 border-b border-border">
                       <div className="relative flex items-center">
                         <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 pointer-events-none" />
                         <input
                           type="text"
                           value={modelSearch}
                           onChange={(e) => setModelSearch(e.target.value)}
-                          onKeyDown={(e) => e.stopPropagation()}
                           placeholder="Search models..."
                           className="w-full h-8 pl-8 pr-2 text-xs rounded-md bg-muted/50 border border-border text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
                         />
                       </div>
                     </div>
-                    <SelectGroup>
+                    <div className="max-h-[300px] overflow-y-auto custom-scrollbar p-1">
                       {(!modelSearch.trim() || "all models".includes(modelSearch.trim().toLowerCase())) && (
-                        <SelectItem value="all">
-                          <div className="flex items-center gap-2">
-                            <Sparkles className="w-4 h-4 shrink-0 text-muted-foreground" />
-                            <span>All Models</span>
-                          </div>
-                        </SelectItem>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedModels([])}
+                          className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-left hover:bg-accent ${selectedModels.length === 0 ? "bg-accent" : ""}`}
+                        >
+                          <span className={`w-4 h-4 shrink-0 rounded border flex items-center justify-center ${selectedModels.length === 0 ? "bg-blue-600 border-blue-600" : "border-border"}`}>
+                            {selectedModels.length === 0 && <Check className="w-3 h-3 text-white" />}
+                          </span>
+                          <Sparkles className="w-4 h-4 shrink-0 text-muted-foreground" />
+                          <span>All Models</span>
+                        </button>
                       )}
-                      {filteredModels.map((m) => (
-                        <SelectItem key={m.id} value={m.id}>
-                          <div className="flex items-center gap-2">
+                      {filteredModels.map((m) => {
+                        const on = selectedModels.includes(m.id);
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => toggleModel(m.id)}
+                            className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-md text-sm text-left hover:bg-accent ${on ? "bg-accent" : ""}`}
+                          >
+                            <span className={`w-4 h-4 shrink-0 rounded border flex items-center justify-center ${on ? "bg-blue-600 border-blue-600" : "border-border"}`}>
+                              {on && <Check className="w-3 h-3 text-white" />}
+                            </span>
                             <img
                               src={m.logo.src}
                               alt={m.name}
                               className={`w-4 h-4 shrink-0 object-contain ${m.logo.monochrome ? "dark:invert" : ""}`}
                             />
                             <span className="truncate">{m.name}</span>
-                          </div>
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                          </button>
+                        );
+                      })}
+                      {filteredModels.length === 0 && (
+                        <p className="px-2 py-3 text-xs text-muted-foreground text-center">No models found.</p>
+                      )}
+                    </div>
+                    {selectedModels.length > 0 && (
+                      <div className="border-t border-border p-1.5 flex items-center justify-between">
+                        <span className="text-xs text-muted-foreground">{selectedModels.length} selected</span>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedModels([])}
+                          className="text-xs font-medium text-blue-600 hover:underline"
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    )}
+                  </PopoverContent>
+                </Popover>
               </SuperadminFilterBar>
               </div>
 
@@ -576,20 +621,24 @@ export function GrantCreditsModal({ isOpen, onClose, orgs = [], isOrgMode = fals
                     await verifySecurityCode.mutateAsync({ code: otpCode, action: "GENERAL_AI_MUTATION" });
                     
                     // 2. If valid, proceed with Grants
-                    const promises = selectedOrgs.map(org => {
+                    // One grant per person per model: no model picked = one grant to All Models
+                    const modelIds = selectedModels.length > 0 ? selectedModels : ["all"];
+                    const promises = selectedOrgs.flatMap(org => {
                       const orgCredits = isSeparateMode ? (rowCredits[org.id] || 500) : credits;
-                      const options = {
-                        sendEmail,
-                        startDate: dateRange?.from ? dateRange.from.toISOString() : undefined,
-                        endDate: dateRange?.to ? dateRange.to.toISOString() : undefined,
-                        modelId: selectedModel,
-                      };
+                      return modelIds.map(modelId => {
+                        const options = {
+                          sendEmail,
+                          startDate: dateRange?.from ? dateRange.from.toISOString() : undefined,
+                          endDate: dateRange?.to ? dateRange.to.toISOString() : undefined,
+                          modelId,
+                        };
 
-                      if (isOrgMode) {
-                        return grantOrgCreditsMutation.mutateAsync({ orgId: org.id, amount: orgCredits, options });
-                      } else {
-                        return grantCreditsMutation.mutateAsync({ userId: org.id, amount: orgCredits, options });
-                      }
+                        if (isOrgMode) {
+                          return grantOrgCreditsMutation.mutateAsync({ orgId: org.id, amount: orgCredits, options });
+                        } else {
+                          return grantCreditsMutation.mutateAsync({ userId: org.id, amount: orgCredits, options });
+                        }
+                      });
                     });
 
                     await Promise.all(promises);
