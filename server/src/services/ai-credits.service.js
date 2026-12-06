@@ -682,10 +682,14 @@ export const deductTokens = async (userId, orgId, tokenAmount, source, { noSpill
 
             // The free pool ran out during this request: the rest is charged to granted or paid credits
             // (whichever started first, as in hasEnoughTokens) instead of being dropped.
+            // (a gift made for this answer's model pays before the general credits, the order hasEnoughTokens and
+            // chargeClaudeOnPlan use: until 2026-12-06 the rest of an answer that outran the plan went past the
+            // model's own gift. Only with a model named: with none, modelBalanceOf adds up every model's gift.)
             if (overflow > 0) {
-                const next = pickCreditSource(user);
+                const answerModel = modelId || label?.model || null;
+                const next = answerModel && modelBalanceOf(user?.ai_tokens, answerModel) > 0 ? "model_promotion" : pickCreditSource(user);
                 if (next) {
-                    const spill = await deductTokens(userId, orgId, overflow, next, { label });
+                    const spill = await deductTokens(userId, orgId, overflow, next, { label, modelId: answerModel });
                     result.spilledTo = next;
                     result.spilledTokens = overflow;
                     result.spill = spill;

@@ -10,6 +10,8 @@
 //   - chargeClaudeOnPlan past the plan's room takes the model's own gift first, then the general credits
 //   - a model gift that covers the whole rest leaves the general credits alone
 //   - a model gift for another model is not used
+//   - deductTokens: an answer of any other model that outruns the plan takes the model's own gift before the general
+//     credits too, and with no model named the general credits pay as before
 // The account, the settings and Redis are stand-ins: nothing is read from or written to a database.
 // Run: node --experimental-test-module-mocks --test tests/model-credits-past-plan.test.mjs
 import test, { mock } from "node:test";
@@ -55,7 +57,8 @@ mock.module("../src/services/plan-limits.service.js", { namedExports: { planOf: 
 mock.module("../src/config/redis.js", { defaultExport: { get: async () => null, set: async () => null, hgetall: async () => null } });
 mock.module("../src/services/socket.service.js", { namedExports: { getIO: () => ({ to: () => ({ emit: () => {} }) }) } });
 
-const { creditsAvailable, chargeClaudeOnPlan } = await import("../src/services/ai-credits.service.js");
+const { creditsAvailable, chargeClaudeOnPlan, deductTokens } = await import("../src/services/ai-credits.service.js");
+const { safeModelKey } = await import("../src/services/credit-expiry.js");
 
 const USER = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const now = Date.now();
@@ -134,4 +137,44 @@ test("a gift for another model is not used by this one", async () => {
     assert.equal(account.ai_tokens.model_credits["claude-sonnet-5-5"].balance, 40000);
     assert.equal(account.ai_tokens.promotion_credits_balance, 45000);
     assert.equal(r.spilledTo, "promotion");
+});
+
+
+// (a model whose id has a dot: its gift is kept under a key without one, as the grant writes it)
+const GEMINI = "gemini-3.1-pro-preview";
+const GEMINI_KEY = safeModelKey(GEMINI);
+// A person on the general limit (no plan row), 1,000 credits of it left in the session
+const nearlyUsedUp = (extra) => ({
+    used_this_week: 99000, week_used: 99000, window_start: new Date(now - 3600000), week_reset_date: new Date(now + 4 * 3600000),
+    promotion_credits_balance: 50000, promotion_credits_start_date: new Date(now - 10 * DAY), promotion_credits_end_date: new Date(now + 30 * DAY),
+    ...extra,
+});
+
+test("an answer of another model that outruns the plan takes the model's own gift before the general credits", async () => {
+    setAccount(nearlyUsedUp({ model_credits: { [GEMINI_KEY]: modelGift(40000) } }));
+    plan = null;
+    const r = await deductTokens(USER, null, 5000, "weekly_free", { label: { model: GEMINI, what: "Chat" } });
+    await settle();
+    assert.equal(account.ai_tokens.used_this_week, 100000, "the plan paid its last 1,000");
+    assert.equal(r.spilledTo, "model_promotion");
+    assert.equal(r.spilledTokens, 4000);
+    assert.equal(account.ai_tokens.model_credits[GEMINI_KEY].balance, 36000);
+    assert.equal(account.ai_tokens.promotion_credits_balance, 50000, "the general gifted credits are left alone");
+});
+
+test("that answer with a gift for another model, or with no model named, is paid from the general credits as before", async () => {
+    setAccount(nearlyUsedUp({ model_credits: { "claude-opus-5-5": modelGift(40000) } }));
+    plan = null;
+    const r = await deductTokens(USER, null, 5000, "weekly_free", { label: { model: GEMINI, what: "Chat" } });
+    await settle();
+    assert.equal(r.spilledTo, "promotion");
+    assert.equal(account.ai_tokens.model_credits["claude-opus-5-5"].balance, 40000);
+    assert.equal(account.ai_tokens.promotion_credits_balance, 46000);
+    // (no model named: every model's gift added up is not a reason to take from one of them)
+    setAccount(nearlyUsedUp({ model_credits: { "claude-opus-5-5": modelGift(40000) } }));
+    const none = await deductTokens(USER, null, 5000, "weekly_free", { label: null });
+    await settle();
+    assert.equal(none.spilledTo, "promotion");
+    assert.equal(account.ai_tokens.model_credits["claude-opus-5-5"].balance, 40000);
+    assert.equal(account.ai_tokens.promotion_credits_balance, 46000);
 });
