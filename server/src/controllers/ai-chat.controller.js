@@ -2285,7 +2285,7 @@ export const streamAskAi = async (req, res) => {
     // moment, the rest to the person's credits (gifted or bought), and with no credits to the session window and the
     // week alone. The answer itself, a stopped answer, and a helper on a Claude model are all charged this way.
     const chargeClaudePool = async (cost, model) => {
-        const r = await chargeClaudeOnPlan(userId, orgId, cost, { fable: /claude-fable/.test(model), label: { model, what: "Chat" } });
+        const r = await chargeClaudeOnPlan(userId, orgId, cost, { fable: /claude-fable/.test(model), label: { model, what: "Chat" }, modelId: model });
         noteSettled(liveMeter, cost);
         // (the session and the week just moved: the next message's usage check is made for real, not taken from the
         // one kept for half a minute)
@@ -2340,7 +2340,7 @@ export const streamAskAi = async (req, res) => {
             // (read for every answer on the plan's Claude credits, not only when they are used up: they can run out in
             // the middle of this answer, and it goes on with the person's credits then. Read alongside, not waited for,
             // unless the Claude credits are already used up)
-            const creditsP = creditsAvailable(userId).catch(() => null);
+            const creditsP = creditsAvailable(userId, { modelId: body.selectedModel }).catch(() => null);
             const credits = poolUsedUp || fableUsedUp ? await creditsP : null;
             if (credits?.source && credits.total > 0) {
                 claudeOnCredits = true;
@@ -2465,7 +2465,7 @@ export const streamAskAi = async (req, res) => {
                 // when the plan's Claude credits have no end, else already read above)
                 if (!claudeCreditsAfterP) {
                     const { creditsAvailable } = await import("../services/ai-credits.service.js");
-                    claudeCreditsAfterP = creditsAvailable(userId).catch(() => null).then(noteCreditsAfter);
+                    claudeCreditsAfterP = creditsAvailable(userId, { modelId: body.selectedModel }).catch(() => null).then(noteCreditsAfter);
                 }
                 check = { allowed: true, source: "weekly_free", remaining: claudePoolLeft, spendable: claudePoolLeft, claudePool: true };
             }
@@ -5057,7 +5057,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                                 const { weekCounters, creditsAvailable } = await import("../services/ai-credits.service.js");
                                 const fresh = await User.findById(userId).select("ai_tokens").lean().catch(() => null);
                                 const counters = fresh ? await weekCounters(userId, fresh.ai_tokens).catch(() => null) : null;
-                                if (counters && counters.claude_week_used >= pool) claudeHelpers = ((await creditsAvailable(userId).catch(() => null))?.total || 0) > 0;
+                                if (counters && counters.claude_week_used >= pool) claudeHelpers = ((await creditsAvailable(userId, { modelId: body.selectedModel }).catch(() => null))?.total || 0) > 0;
                             }
                         }
                         const helperMayUse = (m) => !CLAUDE_CHAT_MODELS.has(m) || (claudeHelpers && (!helperPlan || planAllowsModel(helperPlan.models_allowed, m)));
@@ -7910,14 +7910,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             balanceNow = async () => {
                 if (claudeOnCredits) {
                     const { creditsAvailable } = await import("../services/ai-credits.service.js");
-                    return { left: (await creditsAvailable(userId))?.total || 0 };
+                    return { left: (await creditsAvailable(userId, { modelId: body.selectedModel }))?.total || 0 };
                 }
                 if (claudeSeparate && !fablePaidOnly) {
                     // An answer on the plan's Claude credits: what they, the session and the week have left now, and
                     // the person's credits after them
                     const { weekCounters, creditsAvailable } = await import("../services/ai-credits.service.js");
                     const pool = Number(planRow.claude_credits_per_week);
-                    const [fresh, planCheck, credits] = await Promise.all([User.findById(userId).select("ai_tokens").lean(), hasEnoughTokens(userId, orgId, 1, { modelId: body.selectedModel }), creditsAvailable(userId)]);
+                    const [fresh, planCheck, credits] = await Promise.all([User.findById(userId).select("ai_tokens").lean(), hasEnoughTokens(userId, orgId, 1, { modelId: body.selectedModel }), creditsAvailable(userId, { modelId: body.selectedModel })]);
                     let poolLeft;
                     if (pool > 0) {
                         const counters = await weekCounters(userId, fresh?.ai_tokens);

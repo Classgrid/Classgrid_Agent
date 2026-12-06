@@ -63,23 +63,23 @@ const bought = (balance, startDaysAgo = 5, endInDays = 30) => ({
 
 test("creditsAvailable: gifted and bought together, the older pool first", async () => {
     setAccount({ ...gifted(40000, 10), ...bought(15000, 5) });
-    assert.deepEqual(await creditsAvailable(USER._id), { total: 55000, gifted: 40000, bought: 15000, source: "promotion" });
+    assert.deepEqual(await creditsAvailable(USER._id), { total: 55000, gifted: 40000, bought: 15000, model: 0, source: "promotion" });
     setAccount({ ...gifted(40000, 2), ...bought(15000, 9) });
     assert.equal((await creditsAvailable(USER._id)).source, "personal");
 });
 
 test("creditsAvailable: only gifted, only bought, none", async () => {
     setAccount(gifted(457725618));
-    assert.deepEqual(await creditsAvailable(USER._id), { total: 457725618, gifted: 457725618, bought: 0, source: "promotion" });
+    assert.deepEqual(await creditsAvailable(USER._id), { total: 457725618, gifted: 457725618, bought: 0, model: 0, source: "promotion" });
     setAccount(bought(9000));
-    assert.deepEqual(await creditsAvailable(USER._id), { total: 9000, gifted: 0, bought: 9000, source: "personal" });
+    assert.deepEqual(await creditsAvailable(USER._id), { total: 9000, gifted: 0, bought: 9000, model: 0, source: "personal" });
     setAccount({});
-    assert.deepEqual(await creditsAvailable(USER._id), { total: 0, gifted: 0, bought: 0, source: null });
+    assert.deepEqual(await creditsAvailable(USER._id), { total: 0, gifted: 0, bought: 0, model: 0, source: null });
 });
 
 test("creditsAvailable: an expired pool counts as nothing", async () => {
     setAccount({ ...gifted(40000, 40, -1), ...bought(15000, 5) });
-    assert.deepEqual(await creditsAvailable(USER._id), { total: 15000, gifted: 0, bought: 15000, source: "personal" });
+    assert.deepEqual(await creditsAvailable(USER._id), { total: 15000, gifted: 0, bought: 15000, model: 0, source: "personal" });
 });
 
 test("creditsAvailable: nothing while AI is blocked or the account is not active", async () => {

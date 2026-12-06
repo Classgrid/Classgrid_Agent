@@ -451,6 +451,16 @@ const triggerEmailAlerts = async (userId, orgId, type, oldBalance, currentBalanc
 
 // The credit pool to charge once the free weekly pool is used up: promotion (granted) or personal (paid),
 // whichever started first among those with a positive, unexpired balance. Same FIFO rule as hasEnoughTokens.
+// What a person's model-specific gifts are worth right now: the gift for `modelId` when one is given, else every
+// model's own gift added up. A paused, revoked or expired gift counts as 0, the same rule as hasEnoughTokens.
+function modelBalanceOf(tokens, modelId, now = Date.now()) {
+    const all = tokens?.model_credits || {};
+    const live = (mc) => (mc && !mc.paused && !mc.revoked && (!mc.end_date || new Date(mc.end_date).getTime() >= now)
+        ? Math.max(0, Number(mc.balance) || 0) : 0);
+    if (modelId && modelId !== "all") return live(all[safeModelKey(modelId)]);
+    return Object.values(all).reduce((sum, mc) => sum + live(mc), 0);
+}
+
 function pickCreditSource(user) {
     const now = Date.now();
     const t = user?.ai_tokens || {};
@@ -473,8 +483,8 @@ function pickCreditSource(user) {
  * Nothing is available while the account's AI is blocked, the account is not active, or AI is blocked for everyone.
  * Returns { total, gifted, bought, source } (source null = no credits).
  */
-export async function creditsAvailable(userId) {
-    const none = { total: 0, gifted: 0, bought: 0, source: null };
+export async function creditsAvailable(userId, { modelId = null } = {}) {
+    const none = { total: 0, gifted: 0, bought: 0, model: 0, source: null };
     const [user, globalConfig] = await Promise.all([
         User.findById(userId).select("ai_tokens status").lean(),
         GlobalAiConfig.findOne({ key: "singleton" }).select("global_ai_blocked").lean(),
@@ -486,7 +496,11 @@ export async function creditsAvailable(userId) {
     const live = (balance, end) => (end && new Date(end).getTime() < now ? 0 : Math.max(0, Number(balance) || 0));
     const gifted = live(t.promotion_credits_balance, t.promotion_credits_end_date);
     const bought = live(t.ai_credits_balance, t.ai_credits_end_date);
-    return { total: gifted + bought, gifted, bought, source: pickCreditSource(user) };
+    // A gift made for one model (super admin > Grant Credits > a model) pays for that model like any gifted credit:
+    // it is counted here too, so a person with an Opus-only gift is not told they have no credits (2026-12-06).
+    // Without a modelId every model's own gift counts (the question is "has this person any credits at all").
+    const model = modelBalanceOf(t, modelId, now);
+    return { total: gifted + bought + model, gifted, bought, model, source: model > 0 ? "model_promotion" : pickCreditSource(user) };
 }
 
 // The record of credits really spent (models/AiCreditSpend.js): `credits` is the exact number that just left the
@@ -739,7 +753,7 @@ export const deductTokens = async (userId, orgId, tokenAmount, source, { noSpill
  * email follow as for any other answer (deductTokens, weekly_free).
  * Returns { success, type: "claude_plan", onPlan, onPlanOnly, uncharged, remaining, limit, spilledTo?, spilledTokens? }.
  */
-export async function chargeClaudeOnPlan(userId, orgId, cost, { fable = false, label = null } = {}) {
+export async function chargeClaudeOnPlan(userId, orgId, cost, { fable = false, label = null, modelId = null } = {}) {
     const credits = Number(cost) || 0;
     const result = { success: true, type: "claude_plan", onPlan: 0, onPlanOnly: 0, uncharged: 0 };
     if (!userId || !(credits > 0)) return result;
@@ -767,10 +781,14 @@ export async function chargeClaudeOnPlan(userId, orgId, cost, { fable = false, l
         // 1. the plan: the Claude credits, the session window and the week together
         const onPlan = Math.min(credits, claudeLeft, fableLeft, planLeft);
         let rest = credits - onPlan;
-        // 2. the person's credits
+        // 2. the person's credits: the model's own gift first (a gift made for this model), then the general ones
+        const targetModel = modelId || label?.model || null;
+        const modelLeft = rest > 0 ? modelBalanceOf(user.ai_tokens, targetModel) : 0;
+        const fromModel = Math.min(rest, modelLeft);
+        rest -= fromModel;
         const next = rest > 0 ? pickCreditSource(user) : null;
         // 3. no credits: the session window and the week alone
-        const onPlanOnly = rest > 0 && !next ? Math.min(rest, planLeft - onPlan) : 0;
+        const onPlanOnly = rest > 0 && !next && !(fromModel > 0) ? Math.min(rest, planLeft - onPlan) : 0;
         const planPaid = onPlan + onPlanOnly;
         if (planPaid > 0) {
             await User.updateOne({ _id: userId }, {
@@ -786,6 +804,10 @@ export async function chargeClaudeOnPlan(userId, orgId, cost, { fable = false, l
             triggerEmailAlerts(userId, orgId, "free", planLeft, Math.max(0, planLeft - planPaid), window.limit);
         }
         Object.assign(result, { onPlan, onPlanOnly, remaining: Math.max(0, planLeft - planPaid), limit: window.limit });
+        if (fromModel > 0) {
+            const own = await deductTokens(userId, orgId, fromModel, "model_promotion", { label, modelId: targetModel });
+            Object.assign(result, { spilledTo: "model_promotion", spilledTokens: fromModel, spill: own, uncharged: own?.uncharged || 0 });
+        }
         if (next) {
             const spill = await deductTokens(userId, orgId, rest, next, { label });
             Object.assign(result, { spilledTo: next, spilledTokens: rest, spill, uncharged: spill?.uncharged || 0 });

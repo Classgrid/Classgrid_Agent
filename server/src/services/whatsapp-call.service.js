@@ -154,7 +154,7 @@ async function callModelFor(user, plan) {
     const ask = { claudeModel: CALL_MODEL, standInModel: FALLBACK_MODEL, plan, counters };
     const answer = callAnswerModel(ask);
     if (answer.why !== "claude_cap_reached") return answer;
-    return callAnswerModel({ ...ask, credits: await creditsAvailable(user._id).catch(() => null) });
+    return callAnswerModel({ ...ask, credits: await creditsAvailable(user._id, { modelId: CALL_MODEL }).catch(() => null) });
 }
 
 // The calls this number had in the last 24 h: how many, and when each was answered (ms, oldest first)

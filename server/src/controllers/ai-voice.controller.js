@@ -330,7 +330,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             refillText: counters?.weekEnd ? counters.weekEnd.toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }) : "",
         });
         if (refusedModel?.code === "claude_cap_reached") {
-            const credits = await creditsAvailable(userId).catch(() => null);
+            const credits = await creditsAvailable(userId, { modelId: picked }).catch(() => null);
             // (the same rule decides whether Claude answers a WhatsApp call: voice-model.service.js)
             if (claudeOnCredits(refusedModel, credits)) claudeCredits = credits;
         }
