@@ -34,17 +34,29 @@ function readResult(result: unknown): { answer: string; images: string[] } {
   return { answer: typeof result === 'string' ? result.replace(/^\s*VISION AI ANSWER:\s*/i, '') : '', images: [] };
 }
 
+/** The picture's own name, from the step's Sandbox path or link ("p-1.png"): the step's line says "Read p-1.png". */
+export function imageStepName(args: any): string {
+  const url = typeof args?.url === 'string' && /^https?:\/\//.test(args.url) ? args.url : undefined;
+  const last = String(args?.sandboxFilePath ?? url ?? '').split('?')[0]!.split('/').filter(Boolean).pop();
+  if (!last) return 'image';
+  try { return decodeURIComponent(last); } catch { return last; }
+}
+
 export function ImageReadStep({ tool, args, result, status, text }: ImageReadStepProps) {
   const [open, setOpen] = useState(true);
   const [broken, setBroken] = useState(false);
   const url: string | undefined = typeof args?.url === 'string' && /^https?:\/\//.test(args.url) ? args.url : undefined;
   const path: string = String(args?.sandboxFilePath ?? url ?? '');
-  const fileName = decodeURIComponent(path.split('?')[0]!.split('/').filter(Boolean).pop() ?? 'image');
+  const fileName = imageStepName(args);
   const { answer, images } = readResult(result);
   // Uploads (upload_sandbox_file_to_cdn): the picture is the public CDN link in the result
   const isUpload = /upload/.test(tool);
   const uploadedUrl = isUpload ? answer.match(/https?:\/\/[^\s"')]+/)?.[0] : undefined;
-  const src = url ?? uploadedUrl ?? (images[0] ? `data:${mimeFor(path)};base64,${images[0]}` : undefined);
+  // view_image of a Sandbox picture: the server stores the picture and names its link in the result, so the step can
+  // show it (a file in the Sandbox has no link of its own: the card said "Image not available")
+  const isView = tool === 'view_image';
+  const storedUrl = isView && !url ? answer.match(/https:\/\/[^\s"')]+\.(?:png|jpe?g|gif|webp)/i)?.[0] : undefined;
+  const src = url ?? uploadedUrl ?? storedUrl ?? (images[0] ? `data:${mimeFor(path)};base64,${images[0]}` : undefined);
   const loading = status === 'loading';
   const verb = isUpload ? (loading ? 'Uploading' : 'Uploaded') : 'Read';
   const failed = status === 'error' || /^(error|failed)/i.test(answer.trim());
@@ -65,15 +77,22 @@ export function ImageReadStep({ tool, args, result, status, text }: ImageReadSte
           className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-[14px] cursor-pointer hover:bg-slate-50 dark:hover:bg-[#1d1d1d] transition-colors"
           aria-expanded={open}
         >
-          <span className="text-slate-400 dark:text-[#7d7d7d]">{verb}</span>
-          <span className="text-slate-800 dark:text-[#e6e6e6] min-w-0 break-all">{fileName}</span>
+          {isView ? (
+            // (the line above already says "Read <name>": the card's row names what it holds)
+            <span className="text-slate-800 dark:text-[#e6e6e6] min-w-0">Picture</span>
+          ) : (
+            <>
+              <span className="text-slate-400 dark:text-[#7d7d7d]">{verb}</span>
+              <span className="text-slate-800 dark:text-[#e6e6e6] min-w-0 break-all">{fileName}</span>
+            </>
+          )}
           <ChevronRight className={cn('h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform', open && 'rotate-90')} />
         </button>
 
         {open && (
           <div className="flex flex-col gap-2.5 px-3.5 pb-3">
             {src && !broken ? (
-              <a href={url ?? src} target="_blank" rel="noopener noreferrer" className="block w-fit max-w-full" onClick={(e) => e.stopPropagation()}>
+              <a href={url ?? storedUrl ?? src} target="_blank" rel="noopener noreferrer" className="block w-fit max-w-full" onClick={(e) => e.stopPropagation()}>
                 <img
                   src={src}
                   alt={fileName}

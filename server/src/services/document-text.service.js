@@ -34,7 +34,15 @@ import XLSX from "xlsx";
 
 export const MAX_DOCUMENT_BYTES = 25 * 1024 * 1024;
 
-export class DocumentReadError extends Error {}
+// (code: a reason a caller acts on. NO_TEXT_PDF: the PDF opened but holds no text, its pages are pictures;
+// parse_document then shows the pages to the model as pictures, services/scanned-pdf.service.js)
+export const NO_TEXT_PDF = "NO_TEXT_PDF";
+export class DocumentReadError extends Error {
+    constructor(message, code = "") {
+        super(message);
+        this.code = code;
+    }
+}
 
 const ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 function decodeXmlEntities(s) {
@@ -136,7 +144,7 @@ async function pdfText(buffer) {
     }
     const text = String(data.text || "").trim();
     if (text.length <= 50) {
-        throw new DocumentReadError("This PDF seems to be scanned and contains no extractable text. To read it, turn its pages into pictures in the Sandbox (for example with pdftoppm) and look at them with view_image.");
+        throw new DocumentReadError("This PDF seems to be scanned and contains no extractable text. To read it, turn its pages into pictures in the Sandbox (for example with pdftoppm) and look at them with view_image.", NO_TEXT_PDF);
     }
     return { kind: "PDF", text: tidy(text), detail: `${data.numpages} pages` };
 }

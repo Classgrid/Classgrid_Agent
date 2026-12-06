@@ -25,7 +25,7 @@ function AppStepLine({ icon, app, invert, children }: { icon?: string; app: stri
 import { specialStepTitle, emailTitle } from "./tool-results/stepTitles";
 import { parsePeerContent, peerNoticeText } from "@/lib/peerSessions";
 import { StepWorkingContext, StepShineContext } from "./ShimmerText";
-import { ImageReadStep } from "./tool-results/ImageReadStep";
+import { ImageReadStep, imageStepName } from "./tool-results/ImageReadStep";
 import { AudioTranscribeStep } from "./tool-results/AudioTranscribeStep";
 import { StepBoundary } from "./StepBoundary";
 import { LiveDocStep, LIVE_DOC_TOOLS } from "@/features/live-docs/LiveDocStep";
@@ -482,9 +482,16 @@ export function ReplySteps({ thought, steps, live, thinking, workedMs, shineStep
               args={step.args}
               result={step.result}
               status={step.status}
+              // (view_image: the model reads the picture itself, so its line is "Read <the picture's name>", the
+              // way a file's line is. analyze_image: another model described it to a model that can't see, Ergo's
+              // tool only. Both said "Analyzed image" until 2026-12-06: owner, with a picture of Opus's steps on a
+              // PDF, "see, analyze image, it is the only thing written there", and then: "when the AI sees, it
+              // must just show Read and the photo's name")
               text={isImageUpload
                 ? (step.status === 'loading' ? 'Uploading image...' : 'Uploaded image')
-                : (step.status === 'loading' ? 'Analyzing image...' : 'Analyzed image')}
+                : step.tool === 'view_image'
+                  ? `${step.status === 'loading' ? 'Reading' : step.status === 'error' ? "Couldn't read" : 'Read'} ${imageStepName(step.args)}`
+                  : (step.status === 'loading' ? 'Analyzing image...' : 'Analyzed image')}
             />
           );
           return;

@@ -250,8 +250,8 @@ const TRUSTED_IMAGE_URL = /https:\/\/[^\s"'<>()\]]+?\.(?:png|jpe?g|gif|webp)(?:\
 // Only tools that make or upload an image have their image links shown; database, log, web and other
 // results stay text (their links are just data, and fetching them would cost tokens on every query).
 const IMAGE_LINK_TOOLS = new Set(["upload_sandbox_file_to_cdn", "upload_file_to_cdn", "generate_image", "edit_image", "make_video"]);
-const MAX_IMAGES_PER_TOOL_RESULT = 20; // a scanned PDF from the user's computer comes as up to 20 page pictures in one step
-const MAX_CF_IMAGES_PER_TOOL_RESULT = 4; // Cloudflare models that see pictures take fewer
+export const MAX_IMAGES_PER_TOOL_RESULT = 20; // a scanned PDF from the user's computer comes as up to 20 page pictures in one step
+export const MAX_CF_IMAGES_PER_TOOL_RESULT = 4; // Cloudflare models that see pictures take fewer
 const MAX_TOOL_IMAGES_PER_RUN = 40;
 const MAX_TOOL_IMAGE_BYTES_PER_RUN = 26 * 1024 * 1024; // under Claude's own 32 MB per request, with room for the chat
 

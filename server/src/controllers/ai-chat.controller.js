@@ -79,6 +79,7 @@ import {
     triggerMemoryAgent
 } from "../services/ai-chat.service.js";
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
+import { hiddenStepText } from "../utils/hidden-step-text.js";
 import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
@@ -4220,6 +4221,8 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
         // Shows a tool's step in the chat (the terminal box, file steps...) while it runs and with its result. A helper
         // calling the same handler passes { fromHelper: true }: its steps show under the helper, not as the main AI's.
         const stepWrapped = new WeakMap(); // a shown handler -> the handler it wraps
+        // What the main AI wrote before a step the user can't see stays in its answer (utils/hidden-step-text.js)
+        const beforeHiddenStep = hiddenStepText();
         const newStepId = stepIds(); // (each step its own id: a tool's stages name their step by it)
         const showStep = (toolName, handler) => {
             const shown = async (args, ...rest) => {
@@ -4227,6 +4230,8 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 // notes (owner, 2026-11-18: "saving a note happens silently in the background, no step, so it looks
                 // professional")
                 const silentTool = toolName === 'internal_thought_process' || toolName === 'update_plan_step' || SILENT_NOTE_TOOLS.has(toolName) || rest[0]?.fromHelper === true;
+                // (the main AI's own steps only: a helper's steps are not part of the main AI's answer)
+                if (rest[0]?.fromHelper !== true) beforeHiddenStep.stepStarts({ hidden: silentTool });
                 let ownStep = null;
                 if (!silentTool) {
                     ownStep = {
@@ -4279,6 +4284,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
             return shown;
         };
         const generatedImages = []; // images made in this answer: shown by the app, never copied by the model
+        let modelIsClaude = false; // set with modelSeesImages: Claude takes more pictures from one step than the others (scanned-pdf.service.js)
         let modelSeesImages = false; // set when the model is chosen: one that sees pictures gets a computer's picture itself, with no storage link to wait for
         // Web pages search_web used in this answer, numbered across searches so [n] in the reply points at
         // one page. Streamed as a "sources" event and saved with the message (the chat shows them as chips).
@@ -4417,12 +4423,13 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                     type: "function",
                     function: {
                         name: "parse_document",
-                        description: "Downloads a document URL and extracts its text: PDF, Word (.docx), PowerPoint (.pptx, slide by slide with speaker notes), Excel (.xlsx, .xls), CSV and text files. Long documents come in parts: call again with part: 2, 3, ... when the result says so. DO NOT use this for images. Look at an image with view_image.",
+                        description: "Downloads a document URL and extracts its text: PDF, Word (.docx), PowerPoint (.pptx, slide by slide with speaker notes), Excel (.xlsx, .xls), CSV and text files. Long documents come in parts: call again with part: 2, 3, ... when the result says so. A scanned PDF (its pages are pictures, with no text inside) comes back as pictures of its pages for you to read yourself, a few pages at a time: call again with start_page when the result says so. DO NOT use this for images. Look at an image with view_image.",
                         parameters: {
                             type: "object",
                             properties: {
                                 url: { type: "string", description: "The full URL of the document to download and parse." },
-                                part: { type: "number", description: "Which part of a long document to read (1 = start). Only needed when a previous result said there are more parts." }
+                                part: { type: "number", description: "Which part of a long document to read (1 = start). Only needed when a previous result said there are more parts." },
+                                start_page: { type: "integer", description: "A scanned PDF only (shown as page pictures): the first page to show. Only needed when a previous result said there are more pages." }
                             },
                             required: ["url"]
                         }
@@ -5239,7 +5246,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                                     const stageOfStep = (stage) => { if (!Array.isArray(step.stages)) step.stages = []; putStage(step.stages, stage); };
                                     // (sees: whether the model working on this helper now sees images, so view_image
                                     // hands it the picture itself or its description)
-                                    try { out = await withStages(stageOfStep, () => llmConfig.toolHandlers[n](a, { fromHelper: true, sees: modelSees(h.nowModel || h.model) })); } catch (e) { out = `Error: ${e?.message || e}`; }
+                                    try { out = await withStages(stageOfStep, () => llmConfig.toolHandlers[n](a, { fromHelper: true, sees: modelSees(h.nowModel || h.model), claude: CLAUDE_CHAT_MODELS.has(h.nowModel || h.model) })); } catch (e) { out = `Error: ${e?.message || e}`; }
                                     emitHelper({ helper: i, id, result: shownStepResult(out, 6000) });
                                     helperStepDone(step, out);
                                     return withInbox(out);
@@ -6107,7 +6114,19 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                                 const seen = await llmConfig.toolHandlers.analyze_image({ url: link, question: String(args?.question || "").trim() || "Describe this image in detail: what it shows, the people and objects in it, their colours, and any text in it." });
                                 return `You can't see images yourself, so the vision reader looked at ${path} for you.\n${typeof seen === "string" ? seen : String(seen?.text ?? seen)}`;
                             }
-                            return { text: `Image ${path} (${Math.round(size / 1024)} KB) is attached below. Look at it yourself; describe only what you actually see.`, images: [{ data: stdout.trim() }] };
+                            // The picture also goes to Classgrid's storage, so the step in the chat can show it: the
+                            // apps show a step's picture from a link, and a file in the Sandbox has none (owner,
+                            // 2026-12-06: the step of a page Opus was reading said "Image not available"). The model has
+                            // the link too, to show the picture to the user without uploading it again.
+                            let pictureLink = "";
+                            try {
+                                const mime = /\.png$/i.test(path) ? "image/png" : /\.gif$/i.test(path) ? "image/gif" : /\.webp$/i.test(path) ? "image/webp" : "image/jpeg";
+                                const { uploadBufferToR2 } = await import("../config/r2Client.js");
+                                pictureLink = await uploadBufferToR2(Buffer.from(stdout.trim(), "base64"), path.split("/").pop(), mime);
+                            } catch (e) {
+                                console.warn(`[view_image] could not store ${path} for the chat's step: ${e.message}`);
+                            }
+                            return { text: `Image ${path} (${Math.round(size / 1024)} KB) is attached below. Look at it yourself; describe only what you actually see.${pictureLink ? ` Its link, if you show this picture to the user: ${pictureLink}` : ""}`, images: [{ data: stdout.trim() }] };
                         } catch (e) {
                             return `FAILED to read ${path}: ${e.message}`;
                         } finally {
@@ -6280,7 +6299,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             return "FAILED to analyze image: the image could not be read.";
                         }
                     },
-                    parse_document: async (args) => {
+                    parse_document: async (args, ctx) => {
                         try {
                             const { url } = args;
                             if (!url) return "ERROR: No url provided in tool arguments.";
@@ -6291,20 +6310,39 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             const response = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
                             if (!response.ok) throw new Error(`Failed to fetch URL: ${response.statusText}`);
 
-                            const { extractDocumentText, DocumentReadError, MAX_DOCUMENT_BYTES } = await import('../services/document-text.service.js');
+                            const { extractDocumentText, DocumentReadError, NO_TEXT_PDF, MAX_DOCUMENT_BYTES } = await import('../services/document-text.service.js');
                             if (Number(response.headers.get('content-length')) > MAX_DOCUMENT_BYTES) {
                                 return "FAILED: The file is larger than 25 MB, which is too big to read here. Read it in the Sandbox instead.";
                             }
                             const buffer = Buffer.from(await response.arrayBuffer());
 
                             // The type comes from the file's own bytes (every chat upload shares one storage folder)
+                            const fileName = decodeURIComponent(new URL(url).pathname.split('/').pop() || '');
                             let doc;
                             try {
                                 doc = await extractDocumentText(buffer, {
-                                    fileName: decodeURIComponent(new URL(url).pathname.split('/').pop() || ''),
+                                    fileName,
                                     contentType: response.headers.get('content-type') || ''
                                 });
                             } catch (err) {
+                                // A PDF with no text inside (a scan, photos of pages): its pages go to the model as
+                                // pictures in this same step, with no failed step and no Sandbox work
+                                // (services/scanned-pdf.service.js; owner, 2026-12-06)
+                                if (err instanceof DocumentReadError && err.code === NO_TEXT_PDF) {
+                                    try {
+                                        const { scannedPdfPages } = await import('../services/scanned-pdf.service.js');
+                                        const pages = await scannedPdfPages(buffer, {
+                                            // (the storage name starts with the upload's time stamp: not part of the file's name)
+                                            name: fileName.replace(/^\d{10,}-/, '') || 'The PDF',
+                                            startPage: args.start_page,
+                                            sees: ctx?.fromHelper ? ctx.sees === true : modelSeesImages,
+                                            claude: ctx?.fromHelper ? ctx.claude === true : modelIsClaude,
+                                        });
+                                        if (pages) return pages;
+                                    } catch (drawErr) {
+                                        console.warn(`[parse_document] could not draw the scanned PDF's pages: ${drawErr.message}`);
+                                    }
+                                }
                                 if (err instanceof DocumentReadError) return `FAILED: ${err.message}`;
                                 throw err;
                             }
@@ -8337,6 +8375,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         console.log(`[AI-TIMING] first answer token at +${Date.now() - requestStartedAt}ms`);
                     }
                     shownAnswerText += token || "";
+                    beforeHiddenStep.wrote(token);
                     playgroundText("text", token);
                     if (requestAborted || res.writableEnded) return;
                     try { res.write(`data: ${JSON.stringify({ type: "token", token })}\n\n`); } catch (e) { }
@@ -8392,6 +8431,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         const requestedModel = claudeModelNow; // eslint-disable-line no-shadow
                         console.log(`[AI-STREAM] ${claudeByCap ? "Cloudflare is capped, answering with" : "user selected"} ${requestedModel}`);
                         modelSeesImages = true;
+                        modelIsClaude = true;
                         setModelIdentity(requestedModel, isStaffRole(req.user?.role), { selected: requestedModel, previousModel });
                         try {
                             const { tools: claudeToolList, loadedNames: claudeLoadedNames } = claudeToolSetup();
@@ -8485,6 +8525,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                             // A model that sees images gets the attached images inside the newest user message (like Claude)
                             const sees = CF_VISION_MODELS.has(model);
                             modelSeesImages = sees;
+                            modelIsClaude = false;
                             // (the rules about pictures in the system prompt are this model's: setPromptSight)
                             setPromptSight(sees);
                             let modelMessages = foldPerMessageNotes(messages);
@@ -8622,7 +8663,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 if (!streamed) rebuildPromptForCloudflare(); // the SDK fallback runs a Cloudflare model
                 // (the last-resort list is given no pictures: its prompt is the one for a model that can't see, and
                 // view_image describes a picture to it in words)
-                if (!streamed) { setPromptSight(false); modelSeesImages = false; }
+                if (!streamed) { setPromptSight(false); modelSeesImages = false; modelIsClaude = false; }
                 if (streamed?.stoppedForBudget) limitEnded = true; // all the user's AI usage ran out during this answer
                 answer = streamed
                     ? streamed.answer
@@ -8648,6 +8689,10 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 // The model wrote its answer before a step and then ended without more text: what it wrote (already
                 // on the user's screen) is the answer, not a failure (it used to be retried and marked as cut off)
                 if (!answer && shownAnswerText.trim()) answer = shownAnswerText.trim();
+                // The model wrote its answer, did a step the user can't see (saved a note), then wrote a little more:
+                // the part before that step is the answer too (it used to be dropped, and the answer on the screen
+                // was replaced by the last part alone: utils/hidden-step-text.js)
+                if (answer !== "[RATE_LIMITED]") answer = beforeHiddenStep.answer(answer);
                 if (!answer) {
                     if (accSteps.length > 0) {
                         console.log(`[AI-DEBUG] Answer was null but ${accSteps.length} steps completed. Answering with a short note.`);
