@@ -944,6 +944,9 @@ async function streamChatLoop({
                 return { answer: (continuedText + round.rawText).trim() || null, usage, toolsRun };
             }
             lastIntro = intro;
+            // The model goes on with tools: text it was continued on after its length limit was working talk, not the
+            // answer, and must not be put in front of the final answer (same as llm-stream-anthropic.js, 2026-12-06)
+            continuedText = "";
 
             // Duplicate checks look only at earlier rounds plus calls already handled in this round.
             // Including the current assistant message would make every parallel call after the first match itself.

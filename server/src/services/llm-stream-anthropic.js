@@ -1011,6 +1011,11 @@ export async function streamClaudeChat({
                 return { answer: (continuedText + text).trim() || null, usage, toolsRun, servedModel };
             }
             lastIntro = intro;
+            // The model goes on with tools: text it was continued on after max_tokens was working talk, not the
+            // answer. Kept, it was put in front of the final answer (owner, 2026-12-06: a generate_pdf call the model
+            // wrote out as text, cut at max_tokens, showed in full above the answer). Anything it wrote before a step
+            // the user can't see is kept by the controller (utils/hidden-step-text.js).
+            continuedText = "";
 
             // Pass the assistant turn back unchanged (apart from a declined model's blocks) so its thinking stays valid.
             conversation.push({ role: "assistant", content });
