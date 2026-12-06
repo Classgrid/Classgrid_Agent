@@ -2518,6 +2518,7 @@ export const streamAskAi = async (req, res) => {
     let pcExecutor = null; // this answer's app, for the steps on the computer (local-runner.service.js pcExecutors)
     let durableTurn = null;
     let localLoop = null; // the app driving the loop (set below, once the abort controls exist)
+    let sayOnly = null; // the phone's answer: takes messages sent meanwhile ("say") but the server runs the loop itself
     // What the person says while this answer works (the app's "say" command; utils/user-notes.js)
     const saidMeanwhile = makeUserNotes();
     let resumeState = null; // an answer going on after a server restart (turn-state.service.js)
@@ -8124,7 +8125,10 @@ If a tool fails, never show the error message; say only: "Something went wrong o
 
         // The desktop app driving the loop itself (body.localLoop, local-loop.service.js): after each model round the
         // app is handed the tool calls and says which run, in what order, or stops the answer
-        if (durableTurn && body.localLoop === true) {
+        // A message the person sends while this answer works (the app's "say"; utils/user-notes.js). The desktop app
+        // sends it with its local loop; the phone app (body.keepRunning) sends it too since 2026-12-06 (owner: "Send
+        // now" stopped the first answer, so the first question never got a reply). Both take it the same way.
+        if (durableTurn && (body.localLoop === true || body.keepRunning === true)) {
             const { makeLocalLoopDriver } = await import("../services/local-loop.service.js");
             // (the plan's files in one message, for a message sent while this answer works, as for any message)
             const sayFilesMost = await filesPerMessage(req.user).catch(() => null);
@@ -8136,7 +8140,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             let sayUploadsLeft = null;
             const readSayUploadsLeft = () => uploadsLeft(req.user).then((n) => { sayUploadsLeft = n; }, () => {});
             readSayUploadsLeft();
-            localLoop = makeLocalLoopDriver({
+            const loopDriver = makeLocalLoopDriver({
                 turnId: durableTurn.id,
                 userId: String(userId),
                 emit: (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); },
@@ -8176,7 +8180,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 // (every other stop aborts streamAbort too: the durable turn's grace running out, a newer message)
                 signal: streamAbort.signal,
             });
-            res.write(`data: ${JSON.stringify({ type: "local_loop", on: true })}\n\n`);
+            if (body.localLoop === true) {
+                localLoop = loopDriver;
+                res.write(`data: ${JSON.stringify({ type: "local_loop", on: true })}\n\n`);
+            } else {
+                // (the phone never drives rounds: its driver is not given to the model loops, only its "say" is used)
+                sayOnly = loopDriver;
+                res.write(`data: ${JSON.stringify({ type: "say_ready" })}\n\n`);
+            }
         }
         if (durableTurn) {
             // The app's connection dropping doesn't stop this answer: it waits for the app to come back
@@ -9050,6 +9061,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         if (unregisterPcExecutor) unregisterPcExecutor(); // helpers still working after this use the socket path
         if (unregisterSocketCheckpoint) unregisterSocketCheckpoint();
         if (localLoop) localLoop.dispose();
+        if (sayOnly) sayOnly.dispose();
         // The answer ended here: its saved rounds (and the ones of the run it went on from) aren't needed any more
         if (durableTurn) import("../services/turn-state.service.js").then((m) => { m.clearTurnState(durableTurn.id); if (resumeState && body.resumeTurn) m.clearTurnState(String(body.resumeTurn)); }).catch(() => {});
         // The answer is over: background results that waited for it wake the chat now
