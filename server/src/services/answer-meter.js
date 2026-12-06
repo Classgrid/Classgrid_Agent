@@ -25,7 +25,10 @@ export const FIRST_ROUND_OUTPUT = 8192;
  * (60,000 and up). A user with less than this left may still write what they have left, and never less than
  * FIRST_ROUND_OUTPUT.
  */
-export const ROUND_OUTPUT_CAP = 32000;
+// (raised again the same night to 64,000 tokens, about 4,000 lines in one step: owner, "make it 4000 right now, he can
+// write one single part up to 4000". Checked with one tiny request each: Cloudflare's and Google Cloud's DeepSeek,
+// the five Gemini models and the five Claude models all take max_tokens 64,000; Bedrock lowers it to the model's own.)
+export const ROUND_OUTPUT_CAP = 64000;
 
 /** Whether this is the answer's own first round (`who` is "Agent" for the answer itself, a name for a helper). */
 export const isFirstRound = (meter, who = "Agent") => who === "Agent" && !meter.firstRoundDone;

@@ -5,6 +5,9 @@
 // was published, the model tried again, was cut again, built the page in pieces in the Sandbox and still had to send
 // it whole. Owner, 2026-12-06, with DeepSeek and Gemini going round on a 1,000-line page: "why not take 1000 and how
 // can it take 1000".
+// (The same day one step's room went up to 32,000 tokens for every model, about 2,500 lines: services/answer-meter.js
+// ROUND_OUTPUT_CAP, and then to 64,000, about 4,000 lines. So a part is up to about 4,000 lines, only a page past
+// that needs parts, and there are at most 20 of them: owner, "one part 4000, total max 20".)
 //
 // Now the page can come over several calls, in every app (no Sandbox or file is needed):
 //   1. publish_page({ title, html: <the first part>, more: true })      -> the part is kept, a draft_id comes back
@@ -16,12 +19,12 @@
 import crypto from "crypto";
 
 export const DRAFT_TTL_SECONDS = 3600;
-export const MAX_PARTS = 60;
+export const MAX_PARTS = 20; // (owner, 2026-12-06: "total max 20")
 // (the same size a whole page may have: share-page.helpers.js PAGE_HTML_MAX_BYTES)
-export const MAX_DRAFT_CHARS = 2 * 1024 * 1024;
+export const MAX_DRAFT_CHARS = 15 * 1024 * 1024;
 
 /** What the model is told when a page did not fit in one call */
-export const SEND_IN_PARTS = 'A long page does not fit in one call, so send it in parts: call publish_page with html = the first part (about 250 lines, ending at the end of a line) and more: true; then each next part with the draft_id you are given and more: true; and the last part with that draft_id and without more. Each part goes on exactly where the one before ended: repeat nothing and skip nothing.';
+export const SEND_IN_PARTS = 'A long page does not fit in one call, so send it in parts: call publish_page with html = the first part (up to about 4,000 lines, ending at the end of a line) and more: true; then each next part with the draft_id you are given and more: true; and the last part with that draft_id and without more. Each part goes on exactly where the one before ended: repeat nothing and skip nothing.';
 
 const isTrue = (v) => v === true || String(v ?? "").trim().toLowerCase() === "true";
 
@@ -73,7 +76,7 @@ export async function publishPageInParts(user, args = {}, { redis, publish }) {
     const chars = draft.parts.reduce((n, p) => n + p.length, 0);
     if (count > MAX_PARTS || chars > MAX_DRAFT_CHARS) {
         await redis.del(keyOf(draft.id)).catch(() => {});
-        return `FAILED to publish the page: it is too big (${count} parts, ${(chars / 1048576).toFixed(1)} MB). The limit is 2 MB in at most ${MAX_PARTS} parts. The draft was thrown away.`;
+        return `FAILED to publish the page: it is too big (${count} parts, ${(chars / 1048576).toFixed(1)} MB). The limit is 15 MB in at most ${MAX_PARTS} parts. The draft was thrown away.`;
     }
     const keep = () => redis.set(keyOf(draft.id), JSON.stringify(draft), "EX", DRAFT_TTL_SECONDS);
     const soFar = `Part ${count} kept (${part.length.toLocaleString("en-IN")} characters, ${chars.toLocaleString("en-IN")} so far). Nothing is published yet.`;

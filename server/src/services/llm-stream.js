@@ -242,7 +242,18 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
     // A Workers AI model Cloudflare has removed goes to its replacement (cf-retired-models.js)
     provider = cfSwapProvider(provider);
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(new Error(`Timeout after ${timeoutMs}ms`)), timeoutMs);
+    // The time limit is a limit on SILENCE: every piece that arrives starts it again, so a long step that is still
+    // being written is not cut at the limit (a 4,000-line step takes longer than 5 minutes on a slower model; owner,
+    // 2026-12-06: "he can write one single part up to 4000"). A stream that stops sending is given up after the same
+    // time as before, and the whole round ends at four times the limit whatever arrives.
+    const roundStartedAt = Date.now();
+    const timeUp = () => controller.abort(new Error(`Timeout after ${timeoutMs}ms`));
+    let timeout = setTimeout(timeUp, timeoutMs);
+    const stillWriting = () => {
+        if (!(Number(timeoutMs) > 0)) return;
+        clearTimeout(timeout);
+        timeout = setTimeout(timeUp, Math.max(0, Math.min(timeoutMs, timeoutMs * 4 - (Date.now() - roundStartedAt))));
+    };
     // A provider that says how long a round may stay silent (provider.silenceMs; Gemini, services/gemini.service.js):
     // with not one byte from it in that time the round is given up, so the loop asks again instead of waiting out the
     // whole timeout on a request the provider never started answering. The first bytes end the watch.
@@ -351,7 +362,7 @@ async function streamOneRound({ provider, messages, tools, temperature, maxToken
             }
             const { done, value } = piece;
             if (done) break;
-            if (value?.length) heard();
+            if (value?.length) { heard(); stillWriting(); }
             buffer += decoder.decode(value, { stream: true });
             const lines = buffer.split("\n");
             buffer = lines.pop();

@@ -4,7 +4,9 @@ import {
 } from "./live-doc.helpers.js";
 
 export const PAGE_APP_URL = "https://chat.classgrid.in";
-export const PAGE_HTML_MAX_BYTES = 2 * 1024 * 1024;
+// (15 MB since 2026-12-06, it was 2 MB: owner, "2 MB to 15 MB". He then asked for 50 and 200 MB, which a page can't
+// have here: its HTML is one MongoDB document, and a document holds 16 MB at the most)
+export const PAGE_HTML_MAX_BYTES = 15 * 1024 * 1024;
 export const PAGE_TITLE_MAX = 200;
 export const DATA_MAX_KEYS = 200;
 export const DATA_MAX_BYTES = 500 * 1024;
@@ -341,7 +343,7 @@ export function checkVisibility(v) {
 export function checkHtml(html) {
     if (typeof html !== "string" || !html.trim()) return { ok: false, error: "The page has no HTML." };
     const size = byteSize(html);
-    if (size > PAGE_HTML_MAX_BYTES) return { ok: false, error: `The page is too big (${(size / 1048576).toFixed(1)} MB). The limit is 2 MB.` };
+    if (size > PAGE_HTML_MAX_BYTES) return { ok: false, error: `The page is too big (${(size / 1048576).toFixed(1)} MB). The limit is 15 MB.` };
     return { ok: true, size };
 }
 
