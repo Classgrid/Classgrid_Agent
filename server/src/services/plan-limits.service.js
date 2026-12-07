@@ -363,6 +363,24 @@ export async function uploadsLeft(user) {
 }
 
 /**
+ * Gives a person all their uploads back now (a super admin's "Reset Limit"; owner, 2026-12-08: the reset set the AI
+ * usage back to 0 and left the plan's uploads used up, so a person at the upload limit stayed locked out until their
+ * window ended). A fresh window begins at this moment, so nothing uploaded before it is counted any more. Nothing is
+ * deleted: the files and their marks stay as they are. Resolves true when it was kept. Never throws.
+ */
+export async function resetUploadWindow(userId, at = new Date()) {
+    if (!userId) return false;
+    try {
+        const { default: UsageMark } = await import("../models/UsageMark.js");
+        await UsageMark.updateOne({ kind: "upload_window", key: `upload-window:${userId}` }, { $set: { who: String(userId), at: new Date(at) } }, { upsert: true });
+        return true;
+    } catch (e) {
+        console.error("[plans] the uploads could not be given back:", e?.message || e);
+        return false;
+    }
+}
+
+/**
  * Writes down files that count as uploads but get no Library row (a picture sent inside the chat request, a file sent
  * on WhatsApp), so the window's count includes them. `keys`: one name per file, the same name for the same file (a
  * file written down twice is counted once). Never throws.

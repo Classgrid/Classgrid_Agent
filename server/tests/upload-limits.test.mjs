@@ -89,7 +89,7 @@ UsageMark.updateOne = async (f, update) => {
     return { acknowledged: true };
 };
 
-const { messageFiles, filesPerMessage, checkUploadAllowed, uploadsLeft, countUploads, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
+const { messageFiles, filesPerMessage, checkUploadAllowed, uploadsLeft, countUploads, resetUploadWindow, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
 
 const person = (plan = "free", more = {}) => ({ _id: A, role: "user", email: "someone@example.com", plan: { id: plan, status: "active" }, ...more });
 let nextId = 1;
@@ -206,6 +206,29 @@ test("the window stays where it began: every upload in it comes back together wh
     upload(ago(HOUR), { user_id: B });
     assert.equal(await uploadsLeft(person("free", { _id: B })), 2);
     assert.equal(windowStart(B) !== windowStart(A), true);
+});
+
+// (owner, 2026-12-08: at the upload limit on Max, Reset Limit gave the AI usage back and the uploads stayed used up)
+test("Reset Limit gives the uploads back: a fresh window begins, and what was uploaded before is not counted", async () => {
+    reset();
+    upload(ago(3 * HOUR)); upload(ago(2 * HOUR)); mark(ago(HOUR));
+    assert.equal(await uploadsLeft(person()), 0, "used up");
+    assert.equal(await resetUploadWindow(A), true);
+    assert.equal(await uploadsLeft(person()), 3, "all of them are back");
+    assert.deepEqual(await checkUploadAllowed(person(), MB, { files: 3, inLibrary: false }), { ok: true });
+    assert.equal(files.length, 2, "no file is deleted");
+    // What is uploaded after the reset counts as always
+    upload(new Date());
+    assert.equal(await uploadsLeft(person()), 2);
+    // A person with no kept window yet (they uploaded before the window's start was kept) gets theirs back too
+    reset();
+    upload(ago(HOUR)); upload(ago(HOUR)); upload(ago(HOUR));
+    assert.equal(await resetUploadWindow(A), true);
+    assert.equal(await uploadsLeft(person()), 3);
+    // Only that person's
+    upload(ago(HOUR), { user_id: B }); upload(ago(HOUR), { user_id: B }); upload(ago(HOUR), { user_id: B });
+    assert.equal(await uploadsLeft(person("free", { _id: B })), 0);
+    assert.equal(await resetUploadWindow(null), false);
 });
 
 test("a deleted file still counts: the mark it left is in the count, and in the time the sentence gives", async () => {

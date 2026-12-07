@@ -145,6 +145,9 @@ export const resetUserUsage = async (req, res) => {
         await User.findByIdAndUpdate(userId, {
             $set: { ...ADMIN_USAGE_RESET, "ai_image_free_weekly_used": 0 }
         });
+        // The plan's "files you can upload" come back too (owner, 2026-12-08: Reset Limit gave the AI usage back and
+        // left a person at the upload limit locked out until their window ended)
+        await import("../../services/plan-limits.service.js").then((m) => m.resetUploadWindow(userId)).catch(() => {});
 
         const io = req.app.get("io");
         if (io) {
