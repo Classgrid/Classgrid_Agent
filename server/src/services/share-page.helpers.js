@@ -4,9 +4,10 @@ import {
 } from "./live-doc.helpers.js";
 
 export const PAGE_APP_URL = "https://chat.classgrid.in";
-// (15 MB since 2026-12-06, it was 2 MB: owner, "2 MB to 15 MB". Since 2026-12-07 the HTML is kept in file storage,
-// not in the page's database record: services/text-store.service.js)
-export const PAGE_HTML_MAX_BYTES = 15 * 1024 * 1024;
+// (8 MB since 2026-12-07: owner, "in anger last night I told to make 16 MB, reduce: max 8 MB". It was 2 MB, then
+// 15 MB for one night. The HTML is kept in file storage, not in the page's database record:
+// services/text-store.service.js)
+export const PAGE_HTML_MAX_BYTES = 8 * 1024 * 1024;
 export const PAGE_TITLE_MAX = 200;
 export const DATA_MAX_KEYS = 200;
 export const DATA_MAX_BYTES = 500 * 1024;
@@ -343,7 +344,7 @@ export function checkVisibility(v) {
 export function checkHtml(html) {
     if (typeof html !== "string" || !html.trim()) return { ok: false, error: "The page has no HTML." };
     const size = byteSize(html);
-    if (size > PAGE_HTML_MAX_BYTES) return { ok: false, error: `The page is too big (${(size / 1048576).toFixed(1)} MB). The limit is 15 MB.` };
+    if (size > PAGE_HTML_MAX_BYTES) return { ok: false, error: `The page is too big (${(size / 1048576).toFixed(1)} MB). The limit is 8 MB.` };
     return { ok: true, size };
 }
 

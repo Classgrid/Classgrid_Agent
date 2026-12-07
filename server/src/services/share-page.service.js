@@ -162,12 +162,12 @@ export const SHARE_PAGE_TOOLS = [
         type: "function",
         function: {
             name: "publish_page",
-            description: "Publishes an artifact: a small web page in HTML (report, dashboard, slides, form, mini app, layout or mock-up) the user opens at chat.classgrid.in/p/<id>, and returns its link. Private by default. To change a page you made before, send its page_id: that saves a new version at the same link. A LONG PAGE (more than about 4,000 lines) does not fit in one call, so send it in parts: the first part with more: true, each next part with the draft_id you are given, and the last part without more; the parts are joined and published with the last one.",
+            description: "Publishes an artifact: a small web page in HTML (report, dashboard, slides, form, mini app, layout or mock-up) the user opens at chat.classgrid.in/p/<id>, and returns its link. Private by default. To change a page you made before, send its page_id: that saves a new version at the same link. A LONG PAGE (more than about 1,200 lines) does not fit in one call, so send it in parts: the first part with more: true, each next part with the draft_id you are given, and the last part without more; the parts are joined and published with the last one.",
             parameters: {
                 type: "object",
                 properties: {
                     title: { type: "string", description: "Short page name, e.g. \"Sales this month\"." },
-                    html: { type: "string", description: "The whole page as one self-contained HTML file (inline CSS and JS; scripts only from cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com with exact versions). Max 15 MB. For a long page: one part of it, up to about 4,000 lines (at most 20 parts), ending at the end of a line and going on exactly where the part before ended." },
+                    html: { type: "string", description: "The whole page as one self-contained HTML file (inline CSS and JS; scripts only from cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com with exact versions). Max 8 MB. For a long page: one part of it, up to about 1,200 lines (at most 20 parts), ending at the end of a line and going on exactly where the part before ended." },
                     more: { type: "boolean", description: "true when html is only a part of a long page and more parts follow. The part is kept, nothing is published yet, and the result gives a draft_id for the next part." },
                     draft_id: { type: "string", description: "The draft_id the result of the part before gave you, sent with every part after the first." },
                     visibility: { type: "string", enum: ["private", "link"], description: "private = only the user (default). link = any signed-in Classgrid user with the link can view and comment." },

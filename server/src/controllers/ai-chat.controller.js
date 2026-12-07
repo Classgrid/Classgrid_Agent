@@ -141,6 +141,7 @@ import { APP_GUIDE_TOOLS, buildAppGuideHandlers } from "../services/app-guide-to
 import { SAVED_NOTE_TOOLS, buildSavedNoteHandlers, savedNotesOf, savedNotesBlock, SAVED_NOTES_GUIDE, notesFromChat } from "../services/ai-memory-notes.js";
 import { ROLE_DEFINITIONS } from "../utils/roles.js";
 import { SHARE_PAGE_TOOLS, SHARE_PAGE_PROMPT, ARTIFACT_DOC_NAMES, runPublishPage, runReadPage, runPageComments } from "../services/share-page.service.js";
+import { WRITE_LIMITS_PROMPT } from "../services/write-limits.js";
 import { isPublicChatAccount } from "../utils/chat-onboarding.js";
 import { isWebsite } from "../utils/client-app.js";
 import { phoneBlockedTool, PHONE_BLOCKED_TEXT } from "../utils/phone-tools.js";
@@ -4057,6 +4058,8 @@ CRITICAL INSTRUCTION FOR GOOGLE WORKSPACE & CLASSROOM DISAMBIGUATION: If the use
         dynamicSystemPrompt += promptBlock("share_pages", SHARE_PAGE_PROMPT);
         // (what "artifact" and "doc" mean: every chat, whatever tools are loaded)
         dynamicSystemPrompt += ARTIFACT_DOC_NAMES;
+        // (how much one step can write, and what to do with something longer: every chat, services/write-limits.js)
+        dynamicSystemPrompt += WRITE_LIMITS_PROMPT;
 
         // Owner's rules for background tasks (WhatsApp, calls, email), 2026-10-24
         if (body.taskOrigin) dynamicSystemPrompt += `\n\nOWNER'S RULES FOR THIS TASK:

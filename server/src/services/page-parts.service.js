@@ -6,8 +6,14 @@
 // it whole. Owner, 2026-12-06, with DeepSeek and Gemini going round on a 1,000-line page: "why not take 1000 and how
 // can it take 1000".
 // (The same day one step's room went up to 32,000 tokens for every model, about 2,500 lines: services/answer-meter.js
-// ROUND_OUTPUT_CAP, and then to 64,000, about 4,000 lines. So a part is up to about 4,000 lines, only a page past
-// that needs parts, and there are at most 20 of them: owner, "one part 4000, total max 20".)
+// ROUND_OUTPUT_CAP, and then to 64,000, about 4,000 lines, with parts of that size and at most 20 of them: owner,
+// "one part 4000, total max 20".)
+// (2026-12-07, owner: "in anger last night I told to make 4000 and 16 MB, reduce: max 8 MB and out 1200, and then
+// into parts, 1200, 1200, so the AI does not go into a complete loop". So a part is up to about 1,200 lines, a page
+// past that is sent in parts, there are still at most 20 of them, and a page is 8 MB at the most. This is the
+// page's own number: what one step may write, for a file on the computer or anything else, is 32,000 tokens, about
+// 2,500 lines, for every model (owner, the same day: "the desktop limit has nothing to do with publish at all").
+// A part of 1,200 lines is well inside one step, so a part is never cut off on the way.)
 //
 // Now the page can come over several calls, in every app (no Sandbox or file is needed):
 //   1. publish_page({ title, html: <the first part>, more: true })      -> the part is kept, a draft_id comes back
@@ -20,11 +26,13 @@ import crypto from "crypto";
 
 export const DRAFT_TTL_SECONDS = 3600;
 export const MAX_PARTS = 20; // (owner, 2026-12-06: "total max 20")
+export const PART_LINES = 1200; // (about; owner, 2026-12-07: "1200 for publish")
 // (the same size a whole page may have: share-page.helpers.js PAGE_HTML_MAX_BYTES)
-export const MAX_DRAFT_CHARS = 15 * 1024 * 1024;
+export const MAX_DRAFT_CHARS = 8 * 1024 * 1024;
 
 /** What the model is told when a page did not fit in one call */
-export const SEND_IN_PARTS = 'A long page does not fit in one call, so send it in parts: call publish_page with html = the first part (up to about 4,000 lines, ending at the end of a line) and more: true; then each next part with the draft_id you are given and more: true; and the last part with that draft_id and without more. Each part goes on exactly where the one before ended: repeat nothing and skip nothing.';
+export const SEND_IN_PARTS = `A long page does not fit in one call, so send it in parts: call publish_page with html = the first part (up to about ${PART_LINES.toLocaleString("en-US")} lines, ending at the end of a line) and more: true;`
+    + ' then each next part with the draft_id you are given and more: true; and the last part with that draft_id and without more. Each part goes on exactly where the one before ended: repeat nothing and skip nothing.';
 
 const isTrue = (v) => v === true || String(v ?? "").trim().toLowerCase() === "true";
 
@@ -76,7 +84,7 @@ export async function publishPageInParts(user, args = {}, { redis, publish }) {
     const chars = draft.parts.reduce((n, p) => n + p.length, 0);
     if (count > MAX_PARTS || chars > MAX_DRAFT_CHARS) {
         await redis.del(keyOf(draft.id)).catch(() => {});
-        return `FAILED to publish the page: it is too big (${count} parts, ${(chars / 1048576).toFixed(1)} MB). The limit is 15 MB in at most ${MAX_PARTS} parts. The draft was thrown away.`;
+        return `FAILED to publish the page: it is too big (${count} parts, ${(chars / 1048576).toFixed(1)} MB). The limit is 8 MB in at most ${MAX_PARTS} parts. The draft was thrown away.`;
     }
     const keep = () => redis.set(keyOf(draft.id), JSON.stringify(draft), "EX", DRAFT_TTL_SECONDS);
     const soFar = `Part ${count} kept (${part.length.toLocaleString("en-IN")} characters, ${chars.toLocaleString("en-IN")} so far). Nothing is published yet.`;

@@ -28,7 +28,14 @@ export const FIRST_ROUND_OUTPUT = 8192;
 // (raised again the same night to 64,000 tokens, about 4,000 lines in one step: owner, "make it 4000 right now, he can
 // write one single part up to 4000". Checked with one tiny request each: Cloudflare's and Google Cloud's DeepSeek,
 // the five Gemini models and the five Claude models all take max_tokens 64,000; Bedrock lowers it to the model's own.)
-export const ROUND_OUTPUT_CAP = 64000;
+// (back to 32,000 tokens, about 2,500 lines in one step, on 2026-12-07: owner, "in anger last night I told to make
+// 4000", then "it is 2500 for all models and 1200 for publish; the desktop limit has nothing to do with publish at
+// all". So this number is only how much one step may write, in every app and for every model. How big a part of a
+// published page is (about 1,200 lines) is the page's own number and is told to the AI by publish_page:
+// services/page-parts.service.js. The two are never tied together.)
+export const ROUND_OUTPUT_CAP = 32000;
+/** About how many lines of code or text that is (what the AI is told: services/write-limits.js) */
+export const ROUND_OUTPUT_LINES = 2500;
 
 /** Whether this is the answer's own first round (`who` is "Agent" for the answer itself, a name for a helper). */
 export const isFirstRound = (meter, who = "Agent") => who === "Agent" && !meter.firstRoundDone;

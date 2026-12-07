@@ -39,6 +39,7 @@ import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
 import { isBedrockModel } from "./bedrock.service.js";
 import { isBedrockCapError } from "./bedrock-spend.service.js";
 import { stopAnswerText } from "../utils/stop-answer.js";
+import { cutOffAdvice } from "./write-limits.js";
 
 /** The text without U+FFFD, the replacement character a provider sends for a character it could not decode */
 const withoutBroken = (piece) => (typeof piece === "string" && piece.includes("\uFFFD") ? piece.replace(/\uFFFD/g, "") : piece);
@@ -981,7 +982,10 @@ async function streamChatLoop({
                 try {
                     args = JSON.parse(call.function.arguments || "{}");
                 } catch {
-                    earlyResults.set(call.id, "Error: Invalid JSON arguments.");
+                    // (a round that ended at its length limit cut this call off in the middle: the model is told that
+                    // and how to send it so that it fits, services/write-limits.js. It was only told "Invalid JSON
+                    // arguments", so it sent the same too-long call again and again)
+                    earlyResults.set(call.id, round.finishReason === "length" ? cutOffAdvice(toolName) : "Error: Invalid JSON arguments.");
                     countsTowardDepth = true;
                     continue;
                 }

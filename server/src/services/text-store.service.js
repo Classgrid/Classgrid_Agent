@@ -1,6 +1,6 @@
 // Big text is kept in file storage (R2), not in the database.
 //
-// A published page's HTML (up to 15 MB), the HTML a video was made from (up to 8 MB) and a live doc's text with its
+// A published page's HTML (up to 8 MB), the HTML a video was made from (up to 8 MB) and a live doc's text with its
 // old versions (up to 9 MB) were each saved inside their MongoDB record. So a person who made many big pages could
 // fill the database, and then Classgrid stops for everyone: owner, 2026-12-07, "if one person makes 50 then the full
 // database is full, you did not think about it", then "take all to R2".
