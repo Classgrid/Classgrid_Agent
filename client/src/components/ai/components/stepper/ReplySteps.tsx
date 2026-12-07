@@ -77,9 +77,11 @@ type ReplyStepsProps = {
   workedMs?: number;
   /** False: the step labels don't shine while working (only the thinking does) */
   shineSteps?: boolean;
+  /** What the glowing line says in place of "Thinking" while nothing has been thought yet (the chat being compacted) */
+  label?: string;
 };
 
-export function ReplySteps({ thought, steps, live, thinking, workedMs, shineSteps = true }: ReplyStepsProps) {
+export function ReplySteps({ thought, steps, live, thinking, workedMs, shineSteps = true, label }: ReplyStepsProps) {
   // Steps stay open while the agent works, then fold into "Worked for X sec" (old messages load folded)
   const isLiveReply = live;
   const toolSteps = (steps || []).filter((s) => s.type === 'tool');
@@ -95,6 +97,7 @@ export function ReplySteps({ thought, steps, live, thinking, workedMs, shineStep
       sentences={thought && thought.trim().length > 0 ? hideCodeInThought(thought).trim().split(/(?<=[.!?\n])\s+/).filter(Boolean) : []}
       isStreaming={thinking && !(steps && steps.some(s => s.status === 'loading'))}
       seconds={!steps?.length && workedMs ? Math.max(1, Math.round(workedMs / 1000)) : undefined}
+      label={label}
     />
   )}
 

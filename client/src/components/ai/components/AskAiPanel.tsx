@@ -6667,13 +6667,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 (() => {
                                   const liveNow = index === messages.length - 1 && (thinking || submitting || !!message.typing);
                                   const thinkingNow = index === messages.length - 1 && thinking;
+                                  // (while the chat is being compacted the "Thinking" line says so, then what it freed: the server's own words)
+                                  const compactLabel = thinkingNow && /^Compact(ing|ed) /.test(thinkingLabel) ? thinkingLabel : undefined;
                                   // A message the person sent while this answer worked is drawn where the AI read
                                   // it: work, their message, the work after it (lib/followUps.ts)
                                   const parts = partsAtUserNotes(message.steps, message.thought);
                                   if (parts.length === 1) {
                                     return (
                                       <div className="mb-4">
-                                        <ReplySteps thought={message.thought} steps={message.steps} live={liveNow} thinking={thinkingNow} workedMs={message.workedMs} />
+                                        <ReplySteps thought={message.thought} steps={message.steps} live={liveNow} thinking={thinkingNow} workedMs={message.workedMs} label={compactLabel} />
                                       </div>
                                     );
                                   }
@@ -6684,7 +6686,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                       <React.Fragment key={part.saidId || `work-${partNo}`}>
                                         {hasWork && (
                                           <div className="mb-4">
-                                            <ReplySteps thought={part.thought} steps={part.steps} live={lastPart && liveNow} thinking={lastPart && thinkingNow} workedMs={lastPart ? message.workedMs : undefined} />
+                                            <ReplySteps thought={part.thought} steps={part.steps} live={lastPart && liveNow} thinking={lastPart && thinkingNow} workedMs={lastPart ? message.workedMs : undefined} label={lastPart ? compactLabel : undefined} />
                                           </div>
                                         )}
                                         {part.said !== undefined && <SaidWhileWorking text={part.said} files={part.saidFiles} pasted={part.saidPasted} />}
