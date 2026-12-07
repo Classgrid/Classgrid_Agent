@@ -506,7 +506,8 @@ function micCancel() {
 // every picture a JPEG for the AI anyway (lib/desktopImages.ts shrinkForAi).
 const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp", ".svg": "image/svg+xml", ".ico": "image/x-icon", ".avif": "image/avif", ".tif": "image/tiff", ".tiff": "image/tiff" };
 const FILE_TYPES = { ...IMAGE_TYPES, ".pdf": "application/pdf", ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv", ".json": "application/json", ".doc": "application/msword", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".xls": "application/vnd.ms-excel", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".ppt": "application/vnd.ms-powerpoint", ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation", ".zip": "application/zip", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".mp4": "video/mp4" };
-const CLIP_MAX_BYTES = 200 * 1024 * 1024; // the most the chat box takes for one file on any plan (AskAiPanel.tsx HARD_MAX_FILE_MB); the box then applies the person's own plan
+// (a pasted file has no size limit of its own here: the chat box holds it to the plan's largest file, like any other
+// file. A typed 200 MB stood here: owner, 2026-12-07, no typed numbers, only the plan's own.)
 // One PowerShell stays open (started with the editor), so a paste doesn't wait for PowerShell to start each time
 const CLIP_END = "__cg_clip_end__";
 const CLIP_SETUP = [
@@ -549,9 +550,9 @@ function clipboardImage() {
       if (!value) return resolve(null);
       if (kind === "png") return resolve([{ name: `pasted-image-${Date.now()}.png`, type: "image/png", data: value.trim() }]);
       if (kind === "jpg") return resolve([{ name: `pasted-image-${Date.now()}.jpg`, type: "image/jpeg", data: value.trim() }]);
-      // (files: read side by side, each left out on its own if it can't be read or is too big)
+      // (files: read side by side, each left out on its own if it can't be read)
       Promise.all(value.split("|").map((p) => p.trim()).filter(Boolean).map((p) => fs.promises.stat(p)
-        .then((st) => (st.isFile() && st.size <= CLIP_MAX_BYTES ? fs.promises.readFile(p) : null))
+        .then((st) => (st.isFile() ? fs.promises.readFile(p) : null))
         .then((buf) => (buf ? { name: path.basename(p), type: FILE_TYPES[path.extname(p).toLowerCase()] || "application/octet-stream", data: buf.toString("base64") } : null))
         .catch(() => null)))
         .then((files) => { const got = files.filter(Boolean); resolve(got.length ? got : null); }, () => resolve(null));

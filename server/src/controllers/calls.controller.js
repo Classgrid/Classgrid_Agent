@@ -17,13 +17,19 @@ export async function listCalls(req, res) {
             where.$or = [{ name: rx }, { summary: rx }, { project_name: rx }, { "transcript.text": rx }, { "tasks.text": rx }];
         }
         const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 300);
-        const calls = await Call.find(where)
+        // Older calls (owner, 2026-12-07: the apps showed the newest 200 and nothing before them): `before` is the
+        // start time of the oldest call the app has, and the answer says whether still older ones exist (`more`).
+        const before = req.query.before ? new Date(String(req.query.before)) : null;
+        if (before && !Number.isNaN(before.getTime())) where.started_at = { $lt: before };
+        const rows = await Call.find(where)
             .sort({ started_at: -1 })
-            .limit(limit)
+            .limit(limit + 1)
             .select("origin name summary status started_at ended_at duration_ms phone project_id project_name project_made wake_at error work.counts work.models work.started_at work.ended_at tasks")
             .lean();
+        const calls = rows.slice(0, limit);
         res.json({
             success: true,
+            more: rows.length > limit,
             calls: calls.map((c) => ({
                 _id: c._id, origin: c.origin, name: c.name, summary: c.summary, status: c.status,
                 started_at: c.started_at, ended_at: c.ended_at, duration_ms: c.duration_ms, phone: c.phone,

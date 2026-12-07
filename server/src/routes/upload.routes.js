@@ -95,12 +95,23 @@ router.post('/image', isAuthenticated, singleUpload('file'), async (req, res) =>
             return res.status(400).json({ message: 'Invalid file type' });
         }
 
+        // The plan's upload limits (owner, 2026-12-07: "upload limit is the same for all, it should be counted every
+        // time"). This route asked nothing and counted nothing; none of today's apps call it. It now asks the same
+        // check every upload asks (the file is not put in the Library, so the Library's storage is not asked) and
+        // the upload is written down in the plan's window.
+        const { checkUploadAllowed, countUploads } = await import('../services/plan-limits.service.js');
+        const uploadCheck = await checkUploadAllowed(req.user, req.file.size, { inLibrary: false }).catch(() => ({ ok: true }));
+        if (!uploadCheck.ok) {
+            return res.status(uploadCheck.status).json({ message: uploadCheck.error, error: uploadCheck.error, code: uploadCheck.code, reason: uploadCheck.reason, plan: uploadCheck.plan });
+        }
+
         // Upload buffer directly to R2
         const publicUrl = await uploadBufferToR2(
             req.file.buffer,
             req.file.originalname,
             req.file.mimetype
         );
+        await countUploads(req.user?._id, [`upload:${publicUrl}`]);
 
         res.json({
             message: 'Upload successful',
@@ -137,11 +148,15 @@ router.post('/presigned-url', isAuthenticated, async (req, res) => {
         const { checkUploadAllowed } = await import('../services/plan-limits.service.js');
         const uploadCheck = await checkUploadAllowed(req.user, fileSize, { inLibrary: false }).catch(() => ({ ok: true }));
         if (!uploadCheck.ok) {
-            return res.status(uploadCheck.status).json({ message: uploadCheck.error, error: uploadCheck.error, code: uploadCheck.code, plan: uploadCheck.plan });
+            return res.status(uploadCheck.status).json({ message: uploadCheck.error, error: uploadCheck.error, code: uploadCheck.code, reason: uploadCheck.reason, plan: uploadCheck.plan });
         }
 
         // Get upload URL (valid for 1 hour)
         const urls = await getPresignedUploadUrl(fileName, mimeType);
+        // (written down in the plan's window: a link given here was checked but never counted, so the window never
+        // filled from this route)
+        const { countUploads } = await import('../services/plan-limits.service.js');
+        await countUploads(req.user?._id, [`upload:${urls.publicUrl}`]);
 
         res.json({
             message: 'Presigned URL generated',

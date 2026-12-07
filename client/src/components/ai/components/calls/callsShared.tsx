@@ -101,6 +101,8 @@ export interface SentItem { at: string; kind: "whatsapp" | "email"; by: "agent" 
 export interface CallRecord extends Omit<CallListItem, "tasks" | "counts" | "models"> {
   call_id?: string | null;
   ended_by?: string;
+  /** The longest this call could last, in minutes (the plan's longest call when it was made); none on older calls */
+  max_minutes?: number | null;
   call_model?: string;
   transcript: TranscriptLine[];
   tasks: { text: string; project_name?: string; coding?: boolean }[];

@@ -15,6 +15,8 @@ export interface UploadState {
   bytesTotal: number;
   bytesDone: number;
   finished: boolean;
+  /** Why files were not uploaded, in the server's own sentence (the card only said "N could not be uploaded") */
+  reason?: string;
 }
 
 export default function UploadProgress({ state, onClose, formatBytes }: { state: UploadState | null; onClose: () => void; formatBytes: (n: number) => string }) {
@@ -50,6 +52,9 @@ export default function UploadProgress({ state, onClose, formatBytes }: { state:
                   ? state.failed ? `${state.failed} could not be uploaded` : 'They are in your Library now'
                   : state.current}
               </p>
+              {state.finished && !!state.failed && !!state.reason && (
+                <p className="mt-1.5 text-[13px] leading-[18px] text-muted-foreground">{state.reason}</p>
+              )}
             </div>
             <button type="button" onClick={onClose} aria-label={state.finished ? 'Close' : 'Hide'} title={state.finished ? 'Close' : 'Hide (the upload goes on)'} className="-mr-1 -mt-1 flex size-8 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground cursor-pointer">
               <X className="size-4" />

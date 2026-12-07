@@ -78,11 +78,12 @@ export function nameFrom(text, fallback = "Call") {
 // ─── The call itself ───────────────────────────────────────────
 
 // A call was answered: its record exists from the first second (status live)
-export async function callStarted({ callId, user, phone, startedAt, model }) {
+export async function callStarted({ callId, user, phone, startedAt, model, maxMinutes = null }) {
     try {
         const doc = await Call.create({
             user_id: user._id, organization_id: user.organization_id || null, phone: normalizeWhatsappNumber(phone) || phone || null,
             origin: "call", call_id: callId, started_at: new Date(startedAt || Date.now()), call_model: model || "", status: "live",
+            max_minutes: Number(maxMinutes) > 0 ? Number(maxMinutes) : null,
             name: `Call on ${new Date(startedAt || Date.now()).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })}`,
         });
         remember(doc);

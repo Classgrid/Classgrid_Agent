@@ -80,6 +80,22 @@ const formatBytes = (bytes: number, decimals = 2) => {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
 };
 
+// Why the server refused an upload, in its own sentence (owner, 2026-12-07: the page said only "Could not upload").
+// A plan refusal carries `error` (the sentence), `code: "plan_limit"` and, on a newer server, `reason` ("file_size",
+// "upload_window", "library_full"). The sentence is used first; a refusal with only a bare word ("quota_exceeded")
+// or only a reason gets that reason's own line; '' when the server said nothing (the page's old text is shown).
+const REFUSAL_LINES: Record<string, string> = {
+  file_size: 'This file is bigger than the largest file your plan allows.',
+  upload_window: 'Your plan does not allow more uploads right now.',
+  library_full: 'Your Library is full. Delete files in the Library to make room.',
+  quota_exceeded: 'Your Library is full. Delete files in the Library to make room.',
+};
+function uploadRefusalText(err: { error?: unknown; message?: unknown; reason?: unknown } | null | undefined): string {
+  const sentence = (v: unknown) => (typeof v === 'string' && /\s/.test(v.trim()) ? v.trim() : '');
+  const word = (v: unknown) => (typeof v === 'string' ? REFUSAL_LINES[v.trim()] || '' : '');
+  return sentence(err?.error) || sentence(err?.message) || sentence(err?.reason) || word(err?.reason) || word(err?.error);
+}
+
 const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: SOURCES_TITLE, shared: 'Shared', trash: 'Recycle bin' };
 
 export function LibraryPage() {
@@ -256,19 +272,30 @@ export function LibraryPage() {
     const acceptedFiles = kept;
     let used = quota.used_bytes;
     const list: File[] = [];
+    // A file the Library has no room for is left out by itself, and the files after it that fit still go: the first
+    // such file used to stop every file after it, even small ones (owner, 2026-12-07). The reason is said once, with
+    // the Library's own numbers (the server's storage answer).
+    let noRoom = 0;
     for (const file of acceptedFiles) {
       if (!quota.unlimited && quota.max_bytes > 0 && used + file.size > quota.max_bytes) {
-        toast.error('Storage quota exceeded. Please delete some files first.');
-        break;
+        noRoom++;
+        continue;
       }
       used += file.size;
       list.push(file);
+    }
+    if (noRoom) {
+      toast.error(`Your Library is full: ${formatBytes(quota.used_bytes)} of ${formatBytes(quota.max_bytes)}${quota.plan?.name ? ` on your ${quota.plan.name} plan` : ''}.`, {
+        description: `${noRoom === 1 ? '1 file does' : `${noRoom} files do`} not fit. ${quota.plan?.name ? 'Delete files in the Library, or upgrade your plan for more space.' : 'Delete files in the Library to make room.'}`,
+      });
     }
     if (!list.length) return;
     window.clearTimeout(uploadHide.current);
     const bytesTotal = list.reduce((n, f) => n + f.size, 0);
     let bytesDone = 0;
     let failedCount = 0;
+    // (why files were refused, for the card when it ends: one entry per kind of reason)
+    const refusals = new Map<string, string>();
     setUpload({ total: list.length, done: 0, failed: 0, skipped, current: list[0]?.name || '', bytesTotal, bytesDone: 0, finished: false });
     for (let i = 0; i < list.length; i++) {
       setUpload(u => (u ? { ...u, current: (list[i] as File).name } : u));
@@ -291,10 +318,15 @@ export function LibraryPage() {
         if (!res.ok) {
           failedCount++;
           const err = await res.json().catch(() => ({}));
-          toast.error(err.error || `Could not upload ${(list[i] as File).name}`);
+          // (the server's own reason: too big for the plan, the Library is full, too many uploads; this file only,
+          // the next ones still go)
+          const said = uploadRefusalText(err);
+          refusals.set(said ? String(err?.reason || said) : '', said);
+          toast.error(said || `Could not upload ${(list[i] as File).name}`);
         }
       } catch (err) {
         failedCount++;
+        refusals.set('', '');
         console.error('Upload error', err);
         toast.error(`Could not upload ${(list[i] as File).name}`);
       }
@@ -304,7 +336,10 @@ export function LibraryPage() {
       // (the new files show up as they arrive, not only at the end)
       if (doneNow % 5 === 0) fetchLibrary();
     }
-    setUpload(u => (u ? { ...u, finished: true, current: '' } : u));
+    // (the card says why only when every file that failed gave the same kind of reason; each file's own reason was
+    // said as it was refused)
+    const why = refusals.size === 1 ? [...refusals.values()][0] || '' : '';
+    setUpload(u => (u ? { ...u, finished: true, current: '', reason: why } : u));
     uploadHide.current = window.setTimeout(() => setUpload(null), failedCount ? 9000 : 4000);
     fetchLibrary();
   }, [endpointPrefix, quota, fetchLibrary]);

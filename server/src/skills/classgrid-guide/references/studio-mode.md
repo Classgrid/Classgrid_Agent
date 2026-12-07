@@ -36,7 +36,7 @@ This page is about the chat on chat.classgrid.in and in the desktop app (**Studi
 
 - **Enter** sends. **Shift+Enter** adds a new line. The **Expand input** button makes the box bigger.
 - Typing shows formatting: **Ctrl+B** bold, **Ctrl+I** italic, **Ctrl+E** inline code, **Ctrl+K** add a link.
-- **Attach file** (paperclip): up to 6 files per message.
+- **Attach file** (paperclip): how many files one message can carry depends on the person's plan. For the number, guide the person to open the pricing page, https://classgrid.in/pricing, which always has the latest limits.
 - **AI Hub** (sliders icon): **Plugins**, **Images**, **Skills** and **Connected apps**. Your usage is in Settings → **Usage**, and your plan and top-ups in Settings → **Billing**.
 - **Dictate** (mic): speak, and your words are typed into the box to check before sending.
 - **Paste**: pasted files and images are attached. Very long pasted text (over about 600 words) becomes a **Pasted text** chip instead of filling the box; up to 2 long texts per message.

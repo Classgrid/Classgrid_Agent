@@ -385,7 +385,7 @@ export function callRunner(userId, tool, args = {}, chat = null) {
 export async function useComputer(userId, args = {}, chat = null) {
     const reply = await callRunner(userId, "computer", args, chat);
     if (!reply) return "The Classgrid desktop app isn't open on the user's computer. Tell the user to open it, then try again.";
-    if (CANT_RUN_HERE.test(reply.text)) return "Error: the user's Classgrid desktop app is an older version that can't use apps on their computer. Ask them to update the app, then try again.";
+    if (CANT_RUN_HERE.test(reply.text)) return "Error: other apps on the computer can be used only from the Classgrid desktop app. The user is in Classgrid Code or the editor extension (which have no screen tools, by design), or their Classgrid desktop app is an older version that can't do this. Ask them to open the latest Classgrid desktop app, then try again.";
     const image = reply.computer?.image;
     if (!image) return reply.text;
     let link = "";

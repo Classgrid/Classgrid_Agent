@@ -74,7 +74,7 @@ export const uploadToLibrary = async (req, res) => {
     const { checkUploadAllowed } = await import('../services/plan-limits.service.js');
     const uploadCheck = await checkUploadAllowed(req.user, fileSizeBytes).catch(() => ({ ok: true }));
     if (!uploadCheck.ok) {
-      return res.status(uploadCheck.status).json({ error: uploadCheck.error, code: uploadCheck.code, plan: uploadCheck.plan });
+      return res.status(uploadCheck.status).json({ error: uploadCheck.error, code: uploadCheck.code, reason: uploadCheck.reason, plan: uploadCheck.plan });
     }
 
     // The Library's room is the user's plan (not a fixed 600 MB for everyone: owner, 2026-11-19)
@@ -82,6 +82,7 @@ export const uploadToLibrary = async (req, res) => {
     if (!storage.unlimited && storage.used_bytes + fileSizeBytes > storage.max_bytes) {
       return res.status(400).json({
         error: 'quota_exceeded',
+        reason: 'library_full',
         used: storage.used_bytes,
         max: storage.max_bytes
       });
@@ -288,7 +289,7 @@ const CHAT_UPLOAD_KEY = /^ai-chat-uploads\/[^/]+$/;
  * A file is asked about once: its row then has size_checked_at. Only the sender's own files made by the chat's attach
  * button (key "ai-chat-uploads/...") are looked at: a Library page upload goes through this server, which measures it.
  * `urls`: the links the message carries. Returns { ok: true } or { ok: false, status: 413, error, code: "plan_limit",
- * plan }. Anything that fails here lets the message through (a check that fails never blocks the person).
+ * reason: "file_size", plan }. Anything that fails here lets the message through (a check that fails never blocks the person).
  */
 export async function checkRealSizes(user, urls) {
   const userId = user?._id;
@@ -311,7 +312,7 @@ export async function checkRealSizes(user, urls) {
       if (decision.action === 'refuse') {
         await deleteForGood(row, userId, { counted: false });
         changed = true;
-        refusal = refusal || { ok: false, status: 413, error: decision.error, code: 'plan_limit', plan: plan.key };
+        refusal = refusal || { ok: false, status: 413, error: decision.error, code: 'plan_limit', reason: 'file_size', plan: plan.key };
         continue;
       }
       const set = { size_checked_at: new Date() };

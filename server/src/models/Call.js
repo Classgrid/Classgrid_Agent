@@ -60,7 +60,11 @@ const callSchema = new mongoose.Schema({
   started_at: { type: Date, default: Date.now, index: true },
   ended_at: { type: Date, default: null },
   duration_ms: { type: Number, default: 0 },
-  ended_by: { type: String, default: '' },          // remote (the caller hung up), AI hung up, 15 minute limit, error, connection failed
+  ended_by: { type: String, default: '' },          // remote (the caller hung up), AI hung up, time limit, free minutes used, error, connection failed
+  // The longest this call could last, in minutes: the plan's longest call when it was answered (5 Free, 10 Pro,
+  // 15 Max). The Calls pages word a call that hit its time limit with it ("10 minute limit"); they said "15 minute
+  // limit" for every plan. None on a call from before this was kept.
+  max_minutes: { type: Number, default: null },
   call_model: { type: String, default: '' },
   transcript: { type: [transcriptLine], default: [] },
   tasks: { type: [{ text: String, project_name: String, coding: Boolean }], default: [] },

@@ -44,8 +44,10 @@ const LIVE_TYPES = new Set([
 // A step's result as the phone gets it: a command's whole output up to this (the computer's chat shows it all; a
 // longer one is cut, as the events are also kept in Redis for a phone that opens the chat later)
 export const LIVE_RESULT_CHARS = 20000;
-// A file a phone message sends along (the same shape the chat sends to the AI: streamAskAi's body.attachments)
-const MAX_ATTACHMENTS = 10;
+// A file a phone message sends along (the same shape the chat sends to the AI: streamAskAi's body.attachments).
+// How many: the plan's files in one message (plan-limits.service.js filesPerMessage; sendFromPhone asks it). This is
+// only the most kept where the plan is not asked (a turn the computer itself started, already taken by the chat).
+const MAX_ATTACHMENTS = 50;
 
 const emit = (userId, name, data) => { try { getIO().to(String(userId)).emit(name, data); } catch { /* no socket server */ } };
 
@@ -60,8 +62,8 @@ export function liveEventOf(event) {
     return event;
 }
 
-/** The files a phone message sends along: [{ url, name, mimeType }] (web links only, at most 10), else [] */
-export function cleanAttachments(list) {
+/** The files a phone message sends along: [{ url, name, mimeType }] (web links only, at most `most`), else [] */
+export function cleanAttachments(list, most = MAX_ATTACHMENTS) {
     if (!Array.isArray(list)) return [];
     const out = [];
     for (const a of list) {
@@ -72,7 +74,7 @@ export function cleanAttachments(list) {
             name: (typeof a.name === "string" && a.name.trim() ? a.name.trim() : url.split(/[?#]/)[0].split("/").pop() || "file").slice(0, 200),
             mimeType: typeof a.mimeType === "string" && a.mimeType ? a.mimeType.slice(0, 120) : "application/octet-stream",
         });
-        if (out.length >= MAX_ATTACHMENTS) break;
+        if (out.length >= most) break;
     }
     return out;
 }
@@ -228,7 +230,16 @@ export async function liveState(sessionId) {
 export async function sendFromPhone(user, sessionId, { question, permissionMode, selectedModel, effort, attachments, command, isEdit = false } = {}, { stopWaitMs = 6000 } = {}) {
     const userId = String(user._id);
     const text = String(question || "").trim();
-    const files = cleanAttachments(attachments);
+    // (the plan's files in one message: it was a fixed 10, so files 11 to 15 of a Max message were dropped silently.
+    // More than the plan allows is refused with the chat's own sentence, never cut without a word.)
+    const { filesPerMessage, planOf } = await import("./plan-limits.service.js");
+    const mostFiles = await filesPerMessage(user).catch(() => null);
+    const sentFiles = cleanAttachments(attachments);
+    if (mostFiles && sentFiles.length > mostFiles) {
+        const planRow = await planOf(user).catch(() => null);
+        return { error: `You can attach up to ${mostFiles} pictures or files in one message${planRow ? ` on your ${planRow.name} plan` : ""}. Send the rest in another message.`, code: "files_per_message" };
+    }
+    const files = sentFiles;
     if (!text && !files.length) return { error: "Write a message first.", code: "empty" };
     const row = await RemoteChat.findOne({ userId: user._id, sessionId: String(sessionId), on: true }).lean();
     if (!row) return { error: "Remote PC is off for this chat. Type /remote in it on your computer.", code: "not_remote" };

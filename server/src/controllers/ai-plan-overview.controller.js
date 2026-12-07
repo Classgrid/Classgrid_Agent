@@ -9,7 +9,7 @@ import AiLibraryFile from "../models/AiLibraryFile.js";
 import IdeProject from "../models/IdeProject.js";
 import AiUsageLog from "../models/AiUsageLog.js";
 import AiCreditSpend from "../models/AiCreditSpend.js";
-import { planOf, planKeyOf, plansEnabled, filesPerMessage, DEFAULT_FILES_PER_MESSAGE } from "../services/plan-limits.service.js";
+import { planOf, planKeyOf, plansEnabled, filesPerMessage } from "../services/plan-limits.service.js";
 import { shownPlanModels } from "../services/model-access.service.js";
 import { playRefreshDue, planSourceAndTerm } from "../services/google-play-rules.js";
 import { freeWindow, weekCounters, tokenWindowEnd } from "../services/ai-credits.service.js";
@@ -150,7 +150,9 @@ export async function planOverviewFor(userId) {
                 play_state: mine.billing === "play" ? (mine.play_state || null) : null,
             },
             // Pictures and files one message may carry (the chat boxes read it; services/plan-limits.service.js)
-            files_per_message: await filesPerMessage(user).catch(() => DEFAULT_FILES_PER_MESSAGE),
+            // (the plan's own number, or null when it could not be read: never a number in its place. An app that
+            // gets null holds the person to no count and the chat request has the last word.)
+            files_per_message: await filesPerMessage(user).catch(() => null),
             balance: {
                 topup: paidOk ? (user.ai_tokens?.ai_credits_balance || 0) : 0,
                 promotion: promoOk ? (user.ai_tokens?.promotion_credits_balance || 0) : 0,

@@ -74,13 +74,16 @@ export function SettingsUsageSection() {
       {weekEnd && <p className="text-[15px] text-foreground mt-2">Your weekly limit resets {whenText(weekEnd)}.</p>}
 
       <div className="rounded-xl border border-border bg-card mt-5">
-        {u.credits_window && <Bar name="Session limit" m={u.credits_window} line={`All models · ${u.credits_window.periodText || "5 hours"} from your first message · ${u.credits_window.resetAt ? `Resets ${inText(u.credits_window.resetAt)}` : ""}`} />}
+        {/* (the session's length is the plan's own, as the server sends it; when it is not sent nothing is said in its
+            place. A typed "5 hours" stood here, and a typed 50% on the Fable line below: owner, 2026-12-07, no typed
+            numbers, only the plan's own) */}
+        {u.credits_window && <Bar name="Session limit" m={u.credits_window} line={["All models", u.credits_window.periodText ? `${u.credits_window.periodText} from your first message` : "", u.credits_window.resetAt ? `Resets ${inText(u.credits_window.resetAt)}` : ""].filter(Boolean).join(" · ")} />}
         {/* The session limit and the weekly limit count every model, Claude and Fable too (owner, 2026-11-21: "session
             limit and weekly limit are for all"; the server counts a Claude answer on both since that day). The Claude
             and Fable bars under them are caps inside these two. */}
         {u.credits_week && <Bar name="Weekly limit" m={u.credits_week} line={`All models · Weekly · ${weekLine}`} />}
         {u.claude_week && <Bar name="Claude limit" m={u.claude_week} line={`Sonnet, Opus and Haiku · Weekly · ${weekLine}`} />}
-        {u.fable_week && <Bar name="Fable limit" m={u.fable_week} line={`Up to ${data.plan.limits?.fable_share_percent ?? 50}% of your Claude limit · Weekly · ${weekLine}`} />}
+        {u.fable_week && <Bar name="Fable limit" m={u.fable_week} line={`${data.plan.limits?.fable_share_percent != null ? `Up to ${data.plan.limits.fable_share_percent}% of your Claude limit` : "Part of your Claude limit"} · Weekly · ${weekLine}`} />}
       </div>
 
       {[u.whatsapp, u.call_minutes, u.voice_input_minutes, u.voice_replies].some(inPlan) && (

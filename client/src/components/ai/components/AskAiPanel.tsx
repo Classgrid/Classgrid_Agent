@@ -260,8 +260,10 @@ import { usePostHog } from 'posthog-js/react';
 import { useQueryClient } from "@tanstack/react-query";
 import { usePlanOverview } from "@/features/shared/queries/usePlanOverview";
 
-// Until the plan overview has loaded (the server's own default: PlanConfig files_per_message)
-const DEFAULT_FILES_PER_MESSAGE = 6;
+// The plan's number of files is not known yet (the plan overview has not arrived): the box holds nobody to a number
+// in that moment, and the server refuses a message over the plan's number in every case. It was a typed 6, Free's
+// number, so on a bigger plan the box said "Max 6 files" until the plan arrived (owner, 2026-12-07).
+const PLAN_FILES_NOT_READ = Number.MAX_SAFE_INTEGER;
 import { fetchWithRescue } from "@/lib/rescue";
 import { commandStarted, commandEnded } from "@/lib/runningCommands";
 import { touchChat } from "@/lib/chatOrder";
@@ -382,6 +384,8 @@ async function getPresignedUrlForAskAiFile(name: string, type: string, size: num
     return { error: "Network error getting upload URL" };
   }
 }
+// How many attached files the chat box uploads at the same time (owner, 2026-12-07: "allow 10 at a time")
+const UPLOADS_AT_ONCE = 10;
 async function checkAiUploadRateLimit(_count: number): Promise<{ allowed: boolean; reason?: string }> {
   return { allowed: true };
 }
@@ -3085,7 +3089,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // Pictures and files one message may carry: the plan's own number (Super Admin > Plans, files_per_message), read
   // from the plan overview; the server refuses a message with more
   const { data: planOverview } = usePlanOverview();
-  const maxFiles = planOverview?.files_per_message || DEFAULT_FILES_PER_MESSAGE;
+  const maxFiles = Number(planOverview?.files_per_message) > 0 ? Number(planOverview?.files_per_message) : PLAN_FILES_NOT_READ;
   // Project files dragged from Studio's Files tab into the chat box (sent as their names, like an @ mention)
   const [fileMentions, setFileMentions] = useState<string[]>([]);
   // Studio: comments and quotes on code from the Files tab, sent with the next message (kept per chat)
@@ -3304,12 +3308,13 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // The largest file the box takes: the plan's own number (Super Admin > Plans, upload_max_mb), read from the plan
   // overview, like the number of files. It was a fixed 150 MB for every plan, so a plan with 200 MB could not attach
   // its largest files here and the button's hint said "max 35MB" (owner, 2026-12-04: the plans table must be true).
-  // 200 MB is the most the server takes from anyone; a plan with no number (staff, plans off, not loaded yet) gets
-  // that, and the server has the last word in every case.
-  const HARD_MAX_FILE_MB = 200;
-  const planMaxFileMb = Number(planOverview?.plan?.limits?.upload_max_mb);
-  const maxFileMb = planMaxFileMb > 0 ? Math.min(planMaxFileMb, HARD_MAX_FILE_MB) : HARD_MAX_FILE_MB;
-  const MAX_FILE_SIZE = maxFileMb * 1024 * 1024;
+  // The box has no number of its own: a typed 200 MB stood over every plan and was shown when the plan had no number
+  // (owner, 2026-12-07: no typed numbers, only the plan's own). With no plan number (staff, plans off, the plan not
+  // loaded yet) the box checks no size and its hint names none; the server refuses a file over the plan's number in
+  // every case.
+  const maxFileMb = Number(planOverview?.plan?.limits?.upload_max_mb);
+  const fileSizeKnown = maxFileMb > 0;
+  const MAX_FILE_SIZE = fileSizeKnown ? maxFileMb * 1024 * 1024 : Number.POSITIVE_INFINITY;
   const ACCEPTED_FILE_TYPES = "image/*,audio/*,video/*,.pdf,.md,.txt,.csv,.doc,.docx,.xlsx,.pptx";
 
   function formatFileSize(bytes: number) {
@@ -3336,14 +3341,20 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       status: "uploading"
     }));
 
-    for (const f of newFiles) {
-      if (f.size > MAX_FILE_SIZE) {
-        toast.error(`"${f.name}" is too large (${formatFileSize(f.size)}).`, { description: `Limit: ${maxFiles} files • ${maxFileMb} MB each` });
-        return;
+    // A file over the plan's size is left out and the rest still go in (one big file used to drop every file picked
+    // with it; owner, 2026-12-07)
+    const tooLarge = newFiles.filter(f => f.size > MAX_FILE_SIZE);
+    const fitFiles = tooLarge.length ? newFiles.filter(f => !tooLarge.includes(f)) : newFiles;
+    if (tooLarge.length) {
+      const limitLine = maxFiles < PLAN_FILES_NOT_READ ? `Limit: ${maxFiles} files • ${maxFileMb} MB each` : `Limit: ${maxFileMb} MB each`;
+      if (tooLarge.length === 1) {
+        toast.error(`"${tooLarge[0].name}" is too large (${formatFileSize(tooLarge[0].size)}).`, { description: limitLine });
+      } else {
+        toast.error(`${tooLarge.length} files are too large.`, { description: limitLine });
       }
     }
 
-    if (newFiles.length === 0) return;
+    if (fitFiles.length === 0) return;
 
     const remaining = maxFiles - attachedFiles.length;
 
@@ -3352,11 +3363,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       return;
     }
 
-    let accepted = newFiles;
+    let accepted = fitFiles;
     let droppedWarning = false;
-    if (newFiles.length > remaining) {
+    if (fitFiles.length > remaining) {
       droppedWarning = true;
-      accepted = newFiles.slice(0, remaining);
+      accepted = fitFiles.slice(0, remaining);
     }
 
     // Show files in UI immediately (optimistic) â€” no delay like Vercel/ChatGPT
@@ -3411,8 +3422,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
 
     let rateLimitToastShown = false;
 
-    // Upload accepted files immediately in the background
-    for (const newFile of toUpload) {
+    // Upload accepted files immediately in the background: ten at a time, each on its own, and the rest wait their
+    // turn (owner, 2026-12-07: "allow 10 at a time"). They went up one after another, so the last of 15 waited for
+    // the 14 before it. One file's trouble is its own: the others go on.
+    const waiting = [...toUpload];
+    const uploadOne = async (newFile: UIFileAttachment) => {
       try {
         const result = await getPresignedUrlForAskAiFile(newFile.name, newFile.type, newFile.size);
         if ("error" in result) {
@@ -3422,15 +3436,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           }
 
           if (result.error.includes("maximum limit")) {
-            // If it's a rate limit, remove this file and all remaining unprocessed files from the UI
-            const remainingIds = toUpload.slice(toUpload.indexOf(newFile)).map(f => f.id);
+            // If it's a rate limit, remove this file and all the files still waiting from the UI; none of them is
+            // sent (the ones already going up finish)
+            const remainingIds = [newFile.id, ...waiting.splice(0).map(f => f.id)];
             setAttachedFiles(prev => prev.filter(f => !remainingIds.includes(f.id)));
-            break; // Abort the rest of the batch
           } else {
             // For normal errors (like network/size), leave it as a red Failed box
             setAttachedFiles(prev => prev.map(f => f.id === newFile.id ? { ...f, status: "error" } : f));
           }
-          continue;
+          return;
         }
 
         // Upload directly to R2 via presigned URL
@@ -3460,11 +3474,18 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         }
         setAttachedFiles(prev => prev.map(f => f.id === newFile.id ? { ...f, status: "error" } : f));
       }
-    }
-    // (maxFiles is in the list: it is 6 until the plan has loaded, and without it this function went on using that 6
+    };
+    const worker = async () => {
+      for (let next = waiting.shift(); next; next = waiting.shift()) await uploadOne(next);
+    };
+    await Promise.all(Array.from({ length: Math.min(UPLOADS_AT_ONCE, waiting.length) }, () => worker()));
+    // (maxFiles is in the list: it is not known until the plan has loaded, and without it this function went on using that 6
     // for the first files picked after a page load, so a Max account was stopped at 6 instead of 15; owner, 2026-12-04.
     // The plan's largest file, MAX_FILE_SIZE, arrives the same way.)
   }, [attachedFiles.length, maxFiles, MAX_FILE_SIZE]);
+  // (the newest processFiles for handlers set up once: the drop handler below)
+  const processFilesRef = useRef(processFiles);
+  processFilesRef.current = processFiles;
 
   const handleFileSelect = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -4467,17 +4488,38 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       return raw.map((s) => {
         let p = String(s || "").trim();
         try { if (/^[a-z][\w+.-]*:\/\//i.test(p)) p = decodeURIComponent(new URL(p).pathname); } catch { /* keep as is */ }
-        return p.match(/^\/home\/workspace\/projects\/[^/]+\/(.+?)\/?$/)?.[1];
+        const inCloud = p.match(/^\/home\/workspace\/projects\/[^/]+\/(.+?)\/?$/)?.[1];
+        if (inCloud) return inCloud;
+        // Classgrid Code (the extension): the project is a folder on this computer, so a file dragged from the
+        // editor's file list comes as its real path (file:///c%3A/Users/.../src/app.ts). Only the cloud path above
+        // was read, so the drop did nothing while the cursor showed "copy". A file inside the open folder becomes
+        // its path from that folder, like the cloud one.
+        const folder = (window as unknown as { classgridDesktop?: { editorFolder?: string | null } }).classgridDesktop?.editorFolder;
+        if (!folder) return undefined;
+        const flat = (s: string) => s.replace(/\\/g, "/").replace(/^\/+(?=[a-z]:)/i, "").replace(/\/+$/, "");
+        const root = flat(folder), full = flat(p);
+        return full.toLowerCase().startsWith(root.toLowerCase() + "/") ? full.slice(root.length + 1) : undefined;
       }).filter((p): p is string => !!p);
     };
+    // Files dragged from the computer (Explorer, Finder, the desktop): they are attached, like the attach button's
+    // (owner, 2026-12-07: dropping a file on the chat box did nothing in the website and the desktop app)
+    const fromComputer = (dt: DataTransfer) => Array.from(dt.types || []).includes("Files");
     const fromEditor = (dt: DataTransfer) => inProject() && ["resourceurls", "text/uri-list", "codefiles"].some((t) => dt.types.map((x) => x.toLowerCase()).includes(t));
     const over = (e: DragEvent) => {
-      if (!e.dataTransfer || !(e.dataTransfer.types.includes(FILE_DRAG_TYPE) || fromEditor(e.dataTransfer)) || !inBox(e.target)) return;
+      if (!e.dataTransfer || !(e.dataTransfer.types.includes(FILE_DRAG_TYPE) || fromEditor(e.dataTransfer) || fromComputer(e.dataTransfer)) || !inBox(e.target)) return;
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
     };
     const drop = (e: DragEvent) => {
       if (!e.dataTransfer || !inBox(e.target)) return;
+      const computerFiles = fromComputer(e.dataTransfer) ? Array.from(e.dataTransfer.files || []).filter((f) => f.size > 0 || !!f.type) : [];
+      if (computerFiles.length) {
+        e.preventDefault();
+        e.stopPropagation();
+        void processFilesRef.current(computerFiles);
+        setTimeout(() => (inputRef.current as any)?.focus?.(), 0);
+        return;
+      }
       const dragged = e.dataTransfer.getData(FILE_DRAG_TYPE);
       const paths = dragged ? [dragged] : inProject() ? editorPaths(e.dataTransfer) : [];
       if (!paths.length) return;
@@ -7662,7 +7704,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         onClick={() => fileInputRef.current?.click()}
                         disabled={attachedFiles.length >= maxFiles}
                         className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
-                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : `Add photos and files (up to ${maxFileMb} MB each)`}
+                        title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : fileSizeKnown ? `Add photos and files (up to ${maxFileMb} MB each)` : "Add photos and files"}
                       >
                         {studioBox ? <Plus className={cn("h-5 w-5", isAnyFileUploading && "opacity-50")} strokeWidth={1.75} /> : <Paperclip className={cn("h-4 w-4 -rotate-45", isAnyFileUploading && "opacity-50")} />}
                       </button>
@@ -8452,7 +8494,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                 onClick={() => fileInputRef.current?.click()}
                                 disabled={attachedFiles.length >= maxFiles}
                                 className={studioBox ? cn(composerBtn, "disabled:opacity-30") : "h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-muted/80 disabled:opacity-30 transition-all cursor-pointer"}
-                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : `Add photos and files (up to ${maxFileMb} MB each)`}
+                                title={attachedFiles.length >= maxFiles ? `Max ${maxFiles} files` : fileSizeKnown ? `Add photos and files (up to ${maxFileMb} MB each)` : "Add photos and files"}
                               >
                                 {studioBox ? <Plus className="h-5 w-5" strokeWidth={1.75} /> : <Paperclip className="h-4 w-4 -rotate-45" />}
                               </button>

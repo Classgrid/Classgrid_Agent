@@ -80,6 +80,19 @@ mock.module("../src/services/whatsapp-call.service.js", {
     },
 });
 
+// (the plan table sendFromPhone asks for the plan's files in one message: stand-ins in memory, nothing real is read)
+const PLAN_ROWS = [
+    { key: "free", name: "Free", files_per_message: 6 },
+    { key: "pro", name: "Pro", files_per_message: 12 },
+    { key: "max", name: "Max", files_per_message: 15 },
+    { key: "enterprise", name: "Enterprise", files_per_message: 15 },
+];
+mock.module("../src/models/GlobalAiConfig.js", { defaultExport: { findOne: () => ({ select: () => ({ lean: async () => ({ plans_enabled: true }) }) }) } });
+mock.module("../src/models/PlanConfig.js", {
+    defaultExport: { find: () => ({ lean: async () => PLAN_ROWS }) },
+    namedExports: { DEFAULT_PLANS: [], PLAN_KEYS: ["free", "pro", "max", "enterprise"], ensurePlanRows: async () => {} },
+});
+
 const S = "11111111-2222-3333-4444-555555555555";
 const svc = await import("../src/services/remote-pc.service.js");
 const tick = () => new Promise((r) => setTimeout(r, 20));
@@ -103,11 +116,14 @@ test("only the events the phone shows go out, and a step's result is cut", () =>
     assert.deepEqual(svc.liveEventOf(edit), edit);
 });
 
-test("a phone message's files: web links only, at most 10, with a name", () => {
+test("a phone message's files: web links only, with a name, as many as the plan's files in one message", () => {
     assert.deepEqual(svc.cleanAttachments(null), []);
     assert.deepEqual(svc.cleanAttachments([{ url: "javascript:alert(1)" }, { url: "data:image/png;base64,AAA" }, { url: "http://x.y/a.png" }]), []);
     assert.deepEqual(svc.cleanAttachments([{ url: "https://cdn.classgrid.in/u/photo.jpg?x=1", mimeType: "image/jpeg" }]), [{ url: "https://cdn.classgrid.in/u/photo.jpg?x=1", name: "photo.jpg", mimeType: "image/jpeg" }]);
-    assert.equal(svc.cleanAttachments(Array.from({ length: 14 }, (_, i) => ({ url: `https://a.b/${i}.png`, name: `${i}.png` }))).length, 10);
+    // (owner, 2026-12-07: it kept a fixed 10, so files 11 to 15 of a Max message were dropped without a word)
+    const fifteen = Array.from({ length: 15 }, (_, i) => ({ url: `https://a.b/${i}.png`, name: `${i}.png` }));
+    assert.equal(svc.cleanAttachments(fifteen).length, 15, "all 15 of a Max message are kept");
+    assert.equal(svc.cleanAttachments(fifteen, 12).length, 12, "the number the caller gives is the most kept");
 });
 
 test("/remote turns a chat on; a phone message is refused when it can't run, with a clear reason", async () => {
@@ -181,6 +197,20 @@ test("a phone message carries its photos and files, and runs on the chat's own c
     const start = emitted.find((e) => e.name === "remote:turn" && e.data.phase === "start");
     assert.equal(start.data.attachments[0].name, "shot.png", "the phone shows the photo above the answer");
     assert.equal(emitted.find((e) => e.name === "chat:woke" && e.data.phase === "start").data.attachments.length, 1);
+});
+
+// (owner, 2026-12-07: the number of files is the plan's files in one message, not a fixed 10)
+test("a phone message keeps as many files as the plan's files in one message; more than that is refused with the chat's sentence", async () => {
+    const pics = (n) => Array.from({ length: n }, (_, i) => ({ url: `https://cdn.classgrid.in/u/${i}.png`, name: `${i}.png`, mimeType: "image/png" }));
+    const before = runs.length;
+    assert.deepEqual(await svc.sendFromPhone({ _id: "u1" }, S, { question: "look", attachments: pics(7) }),
+        { error: "You can attach up to 6 pictures or files in one message on your Free plan. Send the rest in another message.", code: "files_per_message" });
+    assert.equal(runs.length, before, "nothing ran, and nothing was cut without a word");
+    const onMax = { _id: "u1", plan: { id: "max", status: "active" } };
+    assert.deepEqual(await svc.sendFromPhone(onMax, S, { question: "look", attachments: pics(15) }), { ok: true });
+    await tick();
+    assert.equal(runs.at(-1).extraBody.attachments.length, 15, "all 15 files of a Max message reach the chat (it was the first 10)");
+    assert.equal((await svc.sendFromPhone(onMax, S, { question: "look", attachments: pics(16) })).code, "files_per_message");
 });
 
 test("a phone message has its own checkpoint on the computer, and an edited question says so", async () => {

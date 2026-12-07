@@ -78,14 +78,16 @@ UsageMark.findOne = (f) => {
     return q;
 };
 
-const { messageFiles, checkUploadAllowed, uploadsLeft, countUploads, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
+const { messageFiles, filesPerMessage, checkUploadAllowed, uploadsLeft, countUploads, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
 
 const person = (plan = "free", more = {}) => ({ _id: A, role: "user", email: "someone@example.com", plan: { id: plan, status: "active" }, ...more });
 let nextId = 1;
 const upload = (at, more = {}) => { const f = { _id: `file-${nextId++}`, user_id: A, source: "uploaded", created_at: new Date(at), size_bytes: MB, ...more }; files.push(f); return f; };
 const mark = (at, key = `gone-${nextId++}`, who = A) => marks.push({ kind: "upload", who, at: new Date(at), key });
 const reset = () => { files = []; marks = []; libraryDown = false; marksDown = false; plansOn = true; forgetPlans(); };
-const refusal = (error, plan = "free") => ({ ok: false, status: 413, error, code: "plan_limit", plan });
+// (reason: which limit refused: the file's size, the window's count, or the Library's room)
+const reasonOf = (error) => (/bigger than/.test(error) ? "file_size" : /Library is full/.test(error) ? "library_full" : "upload_window");
+const refusal = (error, plan = "free") => ({ ok: false, status: 413, error, code: "plan_limit", reason: reasonOf(error), plan });
 
 test("a desktop picture inside the request: one file of the message, and its real size for the upload check", async () => {
     const { takeInlineImages, inlineImageBytes } = await import("../src/utils/inline-images.js");
@@ -125,6 +127,32 @@ test("messageFiles: attachments and fileUrls are counted together, the same file
     assert.deepEqual(messageFiles({}), { count: 0, urls: [] });
     assert.deepEqual(messageFiles(null), { count: 0, urls: [] });
     assert.deepEqual(messageFiles({ attachments: "x", fileUrls: {} }), { count: 0, urls: [] });
+});
+
+// (owner, 2026-12-07: a typed 6 stood in when the plan's number could not be found; now no number does)
+test("files in one message: the plan's own number, and no number when the plan has none", async () => {
+    reset();
+    assert.equal(await filesPerMessage(person()), null, "a plan row with no number of its own: no number, never a typed one");
+    const rows = PLAN_ROWS.map((p) => ({ ...p }));
+    try {
+        Object.assign(PLAN_ROWS[0], { files_per_message: 6 });
+        Object.assign(PLAN_ROWS[1], { files_per_message: 12 });
+        forgetPlans();
+        assert.equal(await filesPerMessage(person()), 6);
+        assert.equal(await filesPerMessage(person("pro")), 12);
+        assert.equal(await filesPerMessage(person("max")), null, "Max has no number here: none is made up for it");
+        // No plan row (plans off, Classgrid staff): the most any plan allows
+        assert.equal(await filesPerMessage(person("free", { email: "someone@classgrid.in" })), 12);
+        plansOn = false; forgetPlans();
+        assert.equal(await filesPerMessage(person()), 12);
+    } finally {
+        PLAN_ROWS.forEach((p, i) => { for (const k of Object.keys(p)) delete p[k]; Object.assign(p, rows[i]); });
+        reset();
+    }
+    // (no plan row and no plan with a number at all: no number)
+    plansOn = false; forgetPlans();
+    assert.equal(await filesPerMessage(person()), null);
+    reset();
 });
 
 test("the window counts the Library's uploaded files", async () => {

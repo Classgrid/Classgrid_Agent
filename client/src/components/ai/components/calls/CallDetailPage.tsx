@@ -631,7 +631,7 @@ function DetailsTab({ call, steps }: { call: CallRecord; steps: WorkStep[] }) {
     <motion.div variants={m.list} initial="hidden" animate="show" className="space-y-6">
       <motion.section variants={m.row} className="rounded-2xl border border-border/60 divide-y divide-border/50 sm:grid sm:grid-cols-2 sm:divide-y-0 overflow-hidden">
         <Cell label="Status"><StatusBadge status={call.status} /></Cell>
-        <Cell label={call.origin === "call" ? "Call" : "Started"}>{fmtDate(call.started_at)}, {fmtTime(call.started_at)}{call.duration_ms ? ` · ${fmtDuration(call.duration_ms)}` : ""}{call.ended_by ? <span className="text-muted-foreground"> · ended: {endedByLabel(call.ended_by)}</span> : null}</Cell>
+        <Cell label={call.origin === "call" ? "Call" : "Started"}>{fmtDate(call.started_at)}, {fmtTime(call.started_at)}{call.duration_ms ? ` · ${fmtDuration(call.duration_ms)}` : ""}{call.ended_by ? <span className="text-muted-foreground"> · ended: {endedByLabel(call.ended_by, call.max_minutes)}</span> : null}</Cell>
         <Cell label="Work">{call.work?.started_at ? <>{fmtTime(call.work.started_at)}{call.work.ended_at ? ` – ${fmtTime(call.work.ended_at)}` : ""}{workMs > 0 ? ` · ${fmtDuration(workMs)}` : ""} · {call.work.runs?.length || 0} run{(call.work.runs?.length || 0) === 1 ? "" : "s"}</> : <span className="text-muted-foreground">none</span>}</Cell>
         <Cell label="Steps"><StepCounts total={call.work?.counts?.steps || 0} failed={call.work?.counts?.failed || 0} /></Cell>
         <Cell label="Models">{call.call_model && <span className="text-muted-foreground">On the call: {modelLabel(call.call_model)}</span>}{(call.work?.models || []).length ? <div className="mt-0.5">{call.work.models.map((mm) => <span key={mm} className="mr-1.5 inline-flex rounded-md bg-muted px-1.5 py-0.5 text-[12px]">{modelLabel(mm)}</span>)}</div> : (!call.call_model && <span className="text-muted-foreground">—</span>)}</Cell>
@@ -738,10 +738,12 @@ function Empty({ icon: Icon, title, text, pulse = false }: { icon: React.Compone
   );
 }
 
-function endedByLabel(why: string) {
+// maxMinutes: the longest this call could last, the plan's own number as the server kept it on the call (max_minutes).
+// It said "15 minute limit" for every plan; a call with no number says only "time limit".
+function endedByLabel(why: string, maxMinutes?: number | null) {
   if (why === "remote") return "you hung up";
   if (/AI hung up/i.test(why)) return "the AI hung up";
-  if (/limit/i.test(why)) return "15 minute limit";
+  if (/limit/i.test(why)) return Number(maxMinutes) > 0 ? `${Number(maxMinutes)} minute time limit` : "time limit";
   if (/connection/i.test(why)) return "the connection dropped";
   return why;
 }

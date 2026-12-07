@@ -2252,7 +2252,7 @@ export const streamAskAi = async (req, res) => {
     if (req.user?._id) {
         const refuseUpload = (check) => {
             res.writeHead(check.status, { "Content-Type": "application/json" });
-            res.end(JSON.stringify({ error: check.error, code: check.code, plan: check.plan }));
+            res.end(JSON.stringify({ error: check.error, code: check.code, reason: check.reason, plan: check.plan }));
         };
         const pickedUpAgain = body.pcTools === true && !fromWebsite && !body.taskOrigin && !body.wakeUp && typeof body.resumeTurn === "string" && !!body.resumeTurn;
         if (inlineImages.length && !pickedUpAgain) {
@@ -9397,7 +9397,7 @@ export const uploadChatImage = async (req, res) => {
         // the Library row below keeps the stated size until then.
         const uploadCheck = await checkUploadAllowed(req.user, size).catch(() => ({ ok: true }));
         if (!uploadCheck.ok) {
-            return res.status(uploadCheck.status).json({ error: uploadCheck.error, code: uploadCheck.code, plan: uploadCheck.plan });
+            return res.status(uploadCheck.status).json({ error: uploadCheck.error, code: uploadCheck.code, reason: uploadCheck.reason, plan: uploadCheck.plan });
         }
 
         const safeFileName = fileName.replace(/[^a-zA-Z0-9.-]/g, '_');

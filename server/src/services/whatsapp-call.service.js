@@ -1469,7 +1469,7 @@ const candidateSummary = (sdp) => sdp.split("\r\n").filter((l) => l.startsWith("
 // taskCaps: the plan's limits for tasks from this call (call-limits.service.js callTaskCaps); taskLimitsLine: the same,
 // told to the AI in its instructions; model: the model that answers the call (callModelFor: CALL_MODEL, or the
 // stand-in when the plan has no Claude for it)
-export async function answerCall({ id, from, sdp, user, tokenSource, callsLine = "", maxMs = MAX_CALL_MS, freeUntil = 0, paidOk = true, limitBackAt = null, taskCaps = null, taskLimitsLine = "", planName = "", model = CALL_MODEL }) {
+export async function answerCall({ id, from, sdp, user, tokenSource, callsLine = "", maxMs = MAX_CALL_MS, freeUntil = 0, paidOk = true, limitBackAt = null, taskCaps = null, taskLimitsLine = "", planName = "", model = CALL_MODEL, planMaxMinutes = MAX_CALL_MS / 60000 }) {
     const { RTCPeerConnection, nonstandard } = await loadWrtc();
     const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }], portRange: { min: 10000, max: 60000 } });
     const source = new nonstandard.RTCAudioSource();
@@ -1482,7 +1482,8 @@ export async function answerCall({ id, from, sdp, user, tokenSource, callsLine =
     };
     calls.set(id, call);
     // The call's record exists from its first second (the Calls page in the app shows it as live)
-    record.callStarted({ callId: id, user, phone: from, startedAt: call.startedAt, model: call.model });
+    // (planMaxMinutes: the plan's longest call, kept on the record so the Calls pages can say "10 minute limit")
+    record.callStarted({ callId: id, user, phone: from, startedAt: call.startedAt, model: call.model, maxMinutes: planMaxMinutes });
 
     pc.ontrack = (e) => {
         if (e.track.kind !== "audio" || call.sink) return;
@@ -1686,7 +1687,7 @@ export async function handleCallsWebhook(value) {
             // way (callModelFor). If the rules can't be asked, Claude answers as before.
             const answerBy = await callModelFor(user, callPlan).catch(() => ({ model: CALL_MODEL, claude: true, why: null }));
             if (!answerBy.claude) console.log(`[WA call] ${c.id}: no Claude on the ${callPlan?.name || "caller's"} plan for this call (${answerBy.why}); ${answerBy.model} answers`);
-            const answered = await answerCall({ id: c.id, from, sdp: c.session.sdp, user, tokenSource: enough?.source || "personal", callsLine, maxMs, freeUntil, paidOk: !!enough?.allowed, limitBackAt: free.resetAt, taskCaps, taskLimitsLine: callTaskLimitsLine(taskCaps, callPlan), planName: callPlan?.name || "", model: answerBy.model });
+            const answered = await answerCall({ id: c.id, from, sdp: c.session.sdp, user, tokenSource: enough?.source || "personal", callsLine, maxMs, freeUntil, paidOk: !!enough?.allowed, limitBackAt: free.resetAt, taskCaps, taskLimitsLine: callTaskLimitsLine(taskCaps, callPlan), planName: callPlan?.name || "", model: answerBy.model, planMaxMinutes: planMaxMs / 60000 });
             if (answered) redis.zadd(CALLS_KEY(number), Date.now(), c.id).then(() => redis.expire(CALLS_KEY(number), 2 * 24 * 60 * 60)).catch(() => {});
         } catch (e) {
             console.error(`[WA call] ${c.id} failed:`, e.message);

@@ -147,7 +147,7 @@ test("really bigger than the plan's largest upload: the object and its row go, t
     const lied = attached("movie.mp4", 5 * MB, 900 * MB);
     const fine = attached("notes.pdf", 1 * MB, 2 * MB);
     const check = await checkRealSizes(person(), [lied.cdn_url, fine.cdn_url]);
-    assert.deepEqual(check, { ok: false, status: 413, error: "This file is bigger than the 30 MB per upload of your Free plan. Upgrade your plan, or pick a smaller file.", code: "plan_limit", plan: "free" });
+    assert.deepEqual(check, { ok: false, status: 413, error: "This file is bigger than the 30 MB per upload of your Free plan. Upgrade your plan, or pick a smaller file.", code: "plan_limit", reason: "file_size", plan: "free" });
     assert.deepEqual(r2Deleted, [lied.file_key], "the object is deleted from storage");
     assert.equal(row("movie.mp4"), undefined, "and its Library row");
     assert.equal(row("notes.pdf").size_bytes, 2 * MB, "the other file of the message is still set right");

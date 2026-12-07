@@ -138,18 +138,20 @@ export async function makeCloudProject(user, fields = {}) {
 
 // ── Pictures and files in one message (owner, 2026-11-19: "6 for Free, 12 for Pro, 15 for Max; not hard-coded, in the
 // super admin's plans so we can adjust it") ──
-/** Used when a plan row has no value yet (the schema's default). */
-export const DEFAULT_FILES_PER_MESSAGE = 6;
 /**
- * How many pictures and files one message may carry: the user's plan's files_per_message. With no plan row (plans
- * switched off, Classgrid staff) no plan limits them, so they get the most any plan allows.
+ * How many pictures and files one message may carry: the user's plan's files_per_message (Super Admin > Plans), or
+ * null when no number applies. With no plan row (plans switched off, Classgrid staff) no plan limits them, so they
+ * get the most any plan allows.
+ * No number stands in for the plan's (owner, 2026-12-07: "remove all fallback, it only comes from the plan"): there
+ * was a typed 6 here for a plan row with no number of its own and for a plans table that could not be read. A plan
+ * with no number now sets no count (null), and every caller treats null as "no count to hold the person to".
  */
 export async function filesPerMessage(user) {
     const valueOf = (p) => { const n = Math.floor(Number(p?.files_per_message)); return Number.isFinite(n) && n > 0 ? n : null; };
     const plan = await planOf(user);
-    if (plan) return valueOf(plan) ?? DEFAULT_FILES_PER_MESSAGE;
+    if (plan) return valueOf(plan);
     const all = Object.values((await planTable()).plans || {}).map(valueOf).filter(Boolean);
-    return all.length ? Math.max(...all) : DEFAULT_FILES_PER_MESSAGE;
+    return all.length ? Math.max(...all) : null;
 }
 /**
  * Every picture and file one message carries: { count, urls } (owner, 2026-12-04). A request names its files in
@@ -277,6 +279,8 @@ export async function libraryRoomFor(user, sizeBytes = 0) {
     return { ok: false, planName: s.plan.name, used: mbText(s.used_bytes / (1024 * 1024)), cap: mbText(s.max_bytes / (1024 * 1024)) };
 }
 
+/** Which of the plan's upload limits refused an upload (the refusal's `reason`; checkUploadAllowed below) */
+export const UPLOAD_REASON = { size: "file_size", window: "upload_window", library: "library_full" };
 /** The plan's largest file in bytes, or null when the plan does not limit it */
 function uploadMaxBytes(plan) {
     const maxMb = Number(plan?.upload_max_mb);
@@ -360,7 +364,14 @@ export function realSizeDecision(plan, storedBytes, realBytes) {
 }
 
 /**
- * May this person upload now? { ok: true } or { ok: false, status: 413, error, code: "plan_limit", plan }.
+ * May this person upload now? { ok: true } or { ok: false, status: 413, error, code: "plan_limit", reason, plan }.
+ * reason (owner, 2026-12-07: "upload limit must be followed in all places as per plan"): which of the plan's upload
+ * limits refused, so every app can act the same way on it:
+ *   "file_size"      this one file is bigger than the plan's largest upload: the other files picked with it still go
+ *   "upload_window"  the plan's files per session window are used up: nothing more goes until a place comes free
+ *   "library_full"   the plan's Library storage has no room for it: a smaller file may still fit
+ * All three had only the code "plan_limit", so an app could not tell them apart: the Library page went on sending
+ * every file of a batch in full after the window was used up, each refused in turn.
  * sizeBytes: the file's size (of several files, the largest).
  * files: how many files are being uploaded at once (the pictures inside one chat message); 1 for a single upload.
  * inLibrary: false for a file that is not put in the Library (a picture inside the chat request, a file sent on
@@ -370,10 +381,10 @@ export async function checkUploadAllowed(user, sizeBytes, { files = 1, inLibrary
     const plan = await planOf(user).catch(() => null);
     if (!plan) return { ok: true };
     const size = Math.max(0, Number(sizeBytes) || 0);
-    const refuse = (error) => ({ ok: false, status: 413, error, code: "plan_limit", plan: plan.key });
+    const refuse = (error, reason) => ({ ok: false, status: 413, error, code: "plan_limit", reason, plan: plan.key });
     // 1. One file's size
     const maxBytes = uploadMaxBytes(plan);
-    if (maxBytes !== null && size > maxBytes) return refuse(uploadTooLargeText(plan));
+    if (maxBytes !== null && size > maxBytes) return refuse(uploadTooLargeText(plan), UPLOAD_REASON.size);
     const userId = user?._id;
     if (!userId) return { ok: true };
     // 2. Files uploaded in the plan's session window (uploadsInWindow above: what is counted)
@@ -382,13 +393,13 @@ export async function checkUploadAllowed(user, sizeBytes, { files = 1, inLibrary
         const perWindow = counted.limit;
         const asked = Math.max(1, Math.floor(Number(files)) || 1);
         if (counted.used + asked > perWindow) {
-            if (perWindow === 0) return refuse(`Uploading files is not part of your ${plan.name} plan. Upgrade your plan to upload files.`);
+            if (perWindow === 0) return refuse(`Uploading files is not part of your ${plan.name} plan. Upgrade your plan to upload files.`, UPLOAD_REASON.window);
             const period = `${Number(plan.window_reset_value) || 5} ${plan.window_reset_unit || "hour"}${(Number(plan.window_reset_value) || 5) === 1 ? "" : "s"}`;
             // (several files at once that do not all fit, with places still free: the sentence says how many fit now)
             const left = Math.floor(perWindow - counted.used);
-            if (asked > 1 && left >= 1) return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan, and ${left} more right now. Send fewer files, or upgrade your plan for more.`);
+            if (asked > 1 && left >= 1) return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan, and ${left} more right now. Send fewer files, or upgrade your plan for more.`, UPLOAD_REASON.window);
             const oldest = counted.oldest ?? Date.now();
-            return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan. You can upload again ${untilText(oldest + counted.windowMs - Date.now())}, or upgrade your plan for more.`);
+            return refuse(`You can upload ${perWindow} file${perWindow === 1 ? "" : "s"} every ${period} on your ${plan.name} plan. You can upload again ${untilText(oldest + counted.windowMs - Date.now())}, or upgrade your plan for more.`, UPLOAD_REASON.window);
         }
     }
     if (!inLibrary) return { ok: true };
@@ -399,7 +410,7 @@ export async function checkUploadAllowed(user, sizeBytes, { files = 1, inLibrary
         const [row] = await AiLibraryFile.aggregate([{ $match: { user_id: userId } }, { $group: { _id: null, bytes: { $sum: "$size_bytes" } } }]).catch(() => []);
         const usedBytes = row?.bytes || 0;
         if (usedBytes + size > capMb * 1024 * 1024) {
-            return refuse(`Your Library is full: ${mbText(usedBytes / (1024 * 1024))} of ${mbText(capMb)} on your ${plan.name} plan. Delete files in the Library, or upgrade your plan for more space.`);
+            return refuse(`Your Library is full: ${mbText(usedBytes / (1024 * 1024))} of ${mbText(capMb)} on your ${plan.name} plan. Delete files in the Library, or upgrade your plan for more space.`, UPLOAD_REASON.library);
         }
     }
     return { ok: true };
