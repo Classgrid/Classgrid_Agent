@@ -295,26 +295,60 @@ const uploadTooLargeText = (plan) => `This file is bigger than the ${plan.upload
 // WhatsApp (whatsapp-inbox.service.js). Now: the Library's uploaded files made in the window, plus the upload marks
 // in it (models/UsageMark.js: one for each uploaded file deleted since, dated when it was uploaded, and one for each
 // of those files without a row, dated when it arrived).
+//
+// The window itself (owner, 2026-12-08). It was "the last 5 hours counted back from this moment", which moves all the
+// time: at the limit one place came free each time the single oldest upload left it, so a person on Max (500 files)
+// read "You can upload again in 5 min" for hours and got one file through at a time. Now the window stays where it
+// began: it starts with the person's first upload, lasts the plan's window (window_reset_value/unit), and when it ends
+// EVERY upload in it comes back together. The next window starts with the first upload made after that. Where the
+// running window began is kept in one UsageMark per person (kind "upload_window", never counted as an upload).
 /**
  * { limit, used, oldest, windowMs } for this plan's uploads_per_window, or null when the plan does not limit uploads.
- * oldest: the time (ms) of the earliest counted upload, so the refusal can say when a place comes free. A count that
- * cannot be read is 0 (a check that fails never blocks an upload).
+ * oldest: the time (ms) the running window began, so "oldest + windowMs" is when all the uploads come back (null: no
+ * window is running, nothing is used). A count that cannot be read is 0 (a check that fails never blocks an upload).
  */
 async function uploadsInWindow(plan, userId) {
     const limit = Number(plan?.uploads_per_window);
     if (!plan || !userId || isUnlimited(limit) || !Number.isFinite(limit) || limit < 0) return null;
     const windowMs = Math.max(1, Number(plan.window_reset_value) || 5) * (UNIT_MS[plan.window_reset_unit] || UNIT_MS.hour);
-    const since = new Date(Date.now() - windowMs);
+    const now = Date.now();
     const { default: AiLibraryFile } = await import("../models/AiLibraryFile.js");
-    const inLibrary = { user_id: userId, source: "uploaded", created_at: { $gte: since } };
-    const [first, rows, marks] = await Promise.all([
-        AiLibraryFile.find(inLibrary).sort({ created_at: 1 }).limit(1).select("created_at").lean().catch(() => []),
-        AiLibraryFile.countDocuments(inLibrary).catch(() => 0),
-        import("../models/UsageMark.js").then((m) => m.usageMarksSince("upload", String(userId), since, { oldest: true }))
-            .catch((e) => { console.error("[plans] the upload marks could not be read:", e?.message || e); return { count: 0, oldest: null }; }),
-    ]);
-    const times = [first[0]?.created_at ? new Date(first[0].created_at).getTime() : null, marks.oldest].filter((t) => Number.isFinite(t));
-    return { limit, used: (rows || 0) + (marks.count || 0), oldest: times.length ? Math.min(...times) : null, windowMs };
+    const rowsFrom = (since) => ({ user_id: userId, source: "uploaded", created_at: { $gte: since } });
+    const marksFrom = (since) => import("../models/UsageMark.js").then((m) => m.usageMarksSince("upload", String(userId), since, { oldest: true }))
+        .catch((e) => { console.error("[plans] the upload marks could not be read:", e?.message || e); return { count: 0, oldest: null }; });
+    // Where the running window began (kept from the check that started it)
+    const windowKey = `upload-window:${userId}`;
+    let start = null;
+    try {
+        const { default: UsageMark } = await import("../models/UsageMark.js");
+        const kept = await UsageMark.findOne({ kind: "upload_window", key: windowKey }).select("at").lean();
+        if (kept?.at) start = new Date(kept.at).getTime();
+    } catch { /* it could not be read: worked out below from the uploads themselves */ }
+    if (!(Number.isFinite(start) && start <= now && now < start + windowMs)) {
+        // No window is running. The next one begins with the first upload made after the last window ended. With no
+        // kept window (a person who uploaded before this was kept): with their earliest upload of the last window's
+        // length, so what they have used comes back together at one time, never one file at a time.
+        const lastEnded = Number.isFinite(start) && start <= now ? start + windowMs : 0;
+        const from = new Date(Math.max(lastEnded, now - windowMs));
+        const [first, marks] = await Promise.all([
+            AiLibraryFile.find(rowsFrom(from)).sort({ created_at: 1 }).limit(1).select("created_at").lean().catch(() => []),
+            marksFrom(from),
+        ]);
+        const times = [first[0]?.created_at ? new Date(first[0].created_at).getTime() : null, marks.oldest].filter((t) => Number.isFinite(t));
+        // (nothing uploaded since the last window ended: nothing is used, and no window runs until the next upload)
+        if (!times.length) return { limit, used: 0, oldest: null, windowMs };
+        start = Math.min(...times);
+        try {
+            const { default: UsageMark } = await import("../models/UsageMark.js");
+            await UsageMark.updateOne({ kind: "upload_window", key: windowKey }, { $set: { who: String(userId), at: new Date(start) } }, { upsert: true });
+        } catch (e) {
+            // (two checks at the same moment both keeping the same start: the second one finds it already kept)
+            if (e?.code !== 11000) console.error("[plans] the upload window's start could not be kept:", e?.message || e);
+        }
+    }
+    const since = new Date(start);
+    const [rows, marks] = await Promise.all([AiLibraryFile.countDocuments(rowsFrom(since)).catch(() => 0), marksFrom(since)]);
+    return { limit, used: (rows || 0) + (marks.count || 0), oldest: start, windowMs };
 }
 
 /**

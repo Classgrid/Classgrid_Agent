@@ -5,7 +5,9 @@
 //     marks: a file deleted since still counts, and so does a file that never gets a Library row (a picture sent
 //     inside the chat request, a file sent on WhatsApp: countUploads). Files made by the AI, other people's files and
 //     anything older than the window do not count. The refusal's sentence is the one uploads have always shown, with
-//     the time the oldest counted upload leaves the window
+//     the time the window ends
+//   - the window stays where it began (owner, 2026-12-08): it starts with the first upload, and when it ends every
+//     upload in it comes back together (it was the last 5 hours from now: one place back at a time, for hours)
 //   - several pictures in one message (files: n): all of them must fit; with some room left the sentence says how many
 //   - a file that is not put in the Library (inLibrary: false) is not refused for a full Library; one that is, is
 //   - uploadsLeft: the room left in the window, null when nothing limits the person
@@ -73,9 +75,18 @@ UsageMark.bulkWrite = async (ops) => {
     return { upsertedIds };
 };
 UsageMark.countDocuments = async (f) => { if (marksDown) throw new Error("mongo is down"); return marks.filter((m) => fits(m, f)).length; };
+// (where each person's running upload window began: the "upload_window" marks, kept apart from the upload marks)
+let windows = new Map();
 UsageMark.findOne = (f) => {
-    const q = { sort: () => q, select: () => q, lean: () => q, then: (ok, bad) => Promise.resolve().then(() => { if (marksDown) throw new Error("mongo is down"); return marks.filter((m) => fits(m, f)).sort((a, b) => a.at - b.at)[0] || null; }).then(ok, bad) };
+    const found = () => (f.kind === "upload_window" ? windows.get(f.key) || null : marks.filter((m) => fits(m, f)).sort((a, b) => a.at - b.at)[0] || null);
+    const q = { sort: () => q, select: () => q, lean: () => q, then: (ok, bad) => Promise.resolve().then(() => { if (marksDown) throw new Error("mongo is down"); return found(); }).then(ok, bad) };
     return q;
+};
+UsageMark.updateOne = async (f, update) => {
+    if (marksDown) throw new Error("mongo is down");
+    assert.equal(f.kind, "upload_window", "only the window's start is written this way");
+    windows.set(f.key, { kind: f.kind, key: f.key, ...update.$set });
+    return { acknowledged: true };
 };
 
 const { messageFiles, filesPerMessage, checkUploadAllowed, uploadsLeft, countUploads, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
@@ -84,7 +95,9 @@ const person = (plan = "free", more = {}) => ({ _id: A, role: "user", email: "so
 let nextId = 1;
 const upload = (at, more = {}) => { const f = { _id: `file-${nextId++}`, user_id: A, source: "uploaded", created_at: new Date(at), size_bytes: MB, ...more }; files.push(f); return f; };
 const mark = (at, key = `gone-${nextId++}`, who = A) => marks.push({ kind: "upload", who, at: new Date(at), key });
-const reset = () => { files = []; marks = []; libraryDown = false; marksDown = false; plansOn = true; forgetPlans(); };
+const reset = () => { files = []; marks = []; windows = new Map(); libraryDown = false; marksDown = false; plansOn = true; forgetPlans(); };
+/** Where this person's running window began, as the service kept it (ms), or null */
+const windowStart = (who = A) => windows.get(`upload-window:${who}`)?.at?.getTime() ?? null;
 // (reason: which limit refused: the file's size, the window's count, or the Library's room)
 const reasonOf = (error) => (/bigger than/.test(error) ? "file_size" : /Library is full/.test(error) ? "library_full" : "upload_window");
 const refusal = (error, plan = "free") => ({ ok: false, status: 413, error, code: "plan_limit", reason: reasonOf(error), plan });
@@ -166,6 +179,33 @@ test("the window counts the Library's uploaded files", async () => {
     upload(ago(10 * MIN));
     assert.deepEqual(await checkUploadAllowed(person(), MB), refusal("You can upload 3 files every 5 hours on your Free plan. You can upload again in 3 h 0 min, or upgrade your plan for more."));
     assert.equal(await uploadsLeft(person()), 0);
+});
+
+// (owner, 2026-12-08: on Max, at 500 files, "You can upload again in 5 min" stayed for hours: the window was "the last
+// 5 hours from now", so one place came free each time the single oldest upload left it)
+test("the window stays where it began: every upload in it comes back together when it ends", async () => {
+    reset();
+    // A person who uploaded before the window's start was kept: it begins with their earliest upload of the last 5 hours
+    const first = upload(ago(4 * HOUR + 55 * MIN)); upload(ago(4 * HOUR + 50 * MIN)); upload(ago(10 * MIN));
+    assert.deepEqual(await checkUploadAllowed(person(), MB), refusal("You can upload 3 files every 5 hours on your Free plan. You can upload again in 5 min, or upgrade your plan for more."));
+    assert.equal(windowStart(), first.created_at.getTime(), "the start is kept");
+    // The window has ended (it began 5 hours and a minute ago). Two of its three uploads are less than 5 hours old:
+    // counted back from now they would still hold two places. All three are back.
+    windows.get(`upload-window:${A}`).at = ago(5 * HOUR + MIN);
+    assert.equal(await uploadsLeft(person()), 3, "all three places, not one");
+    assert.deepEqual(await checkUploadAllowed(person(), MB, { files: 3, inLibrary: false }), { ok: true });
+    // The next window begins with the first upload made after that, and counts only from there
+    const next = upload(ago(MIN));
+    assert.equal(await uploadsLeft(person()), 2);
+    assert.equal(windowStart(), next.created_at.getTime());
+    upload(new Date()); upload(new Date());
+    assert.deepEqual(await checkUploadAllowed(person(), MB), refusal("You can upload 3 files every 5 hours on your Free plan. You can upload again in 4 h 59 min, or upgrade your plan for more."));
+    // While a window runs its start does not move: an upload deleted and marked, or a later check, changes nothing
+    assert.equal(windowStart(), next.created_at.getTime());
+    // Another person's window is their own
+    upload(ago(HOUR), { user_id: B });
+    assert.equal(await uploadsLeft(person("free", { _id: B })), 2);
+    assert.equal(windowStart(B) !== windowStart(A), true);
 });
 
 test("a deleted file still counts: the mark it left is in the count, and in the time the sentence gives", async () => {

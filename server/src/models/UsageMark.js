@@ -7,7 +7,9 @@
 // A mark is only ever read inside a plan's window, so it removes itself 35 days after its date.
 import mongoose from "mongoose";
 
-export const MARK_KINDS = ["chat", "upload"];
+// ("upload_window": one per person, dated when their running upload window began (plan-limits.service.js
+// uploadsInWindow); it is never counted as an upload)
+export const MARK_KINDS = ["chat", "upload", "upload_window"];
 /** How long a mark is kept after its date (longer than any window a plan counts in) */
 export const MARK_KEPT_DAYS = 35;
 const DAY_MS = 24 * 60 * 60 * 1000;
