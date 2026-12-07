@@ -95,6 +95,14 @@ function uploadRefusalText(err: { error?: unknown; message?: unknown; reason?: u
   const word = (v: unknown) => (typeof v === 'string' ? REFUSAL_LINES[v.trim()] || '' : '');
   return sentence(err?.error) || sentence(err?.message) || sentence(err?.reason) || word(err?.reason) || word(err?.error);
 }
+// A refusal that will refuse every file after it too: the plan's uploads for this period are used up
+// ("upload_window"), or the Library has no room ("library_full", the old bare word "quota_exceeded"). The batch stops
+// there. "file_size" is about that one file only, and a refusal with no reason code stops nothing.
+const BATCH_STOPPERS = new Set(['upload_window', 'library_full', 'quota_exceeded']);
+function uploadStopsBatch(err: { error?: unknown; reason?: unknown } | null | undefined): boolean {
+  const code = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+  return BATCH_STOPPERS.has(code(err?.reason)) || BATCH_STOPPERS.has(code(err?.error));
+}
 
 const VIEW_TITLES: Record<LibraryView, string> = { gallery: 'Gallery', albums: 'Albums', favorites: 'Favorites', sources: SOURCES_TITLE, shared: 'Shared', trash: 'Recycle bin' };
 
@@ -294,8 +302,17 @@ export function LibraryPage() {
     const bytesTotal = list.reduce((n, f) => n + f.size, 0);
     let bytesDone = 0;
     let failedCount = 0;
-    // (why files were refused, for the card when it ends: one entry per kind of reason)
-    const refusals = new Map<string, string>();
+    // Why files were not uploaded, for the card when it ends: one entry per kind of reason, with how many files it
+    // stopped. A kind is the server's reason code ("file_size", "upload_window", "library_full") when it sends one,
+    // so the same limit is one line even when its sentence changes during the batch (the Library's used space, the
+    // time until uploads come back); without a code it is the sentence itself; '' is a failure with no reason said.
+    const refusals = new Map<string, { text: string; count: number }>();
+    const refused = (kind: string, text: string, files = 1) => {
+      const had = refusals.get(kind);
+      refusals.set(kind, { text: text || had?.text || '', count: (had?.count || 0) + files });
+    };
+    // (a refusal that will refuse every file after it too ended the batch: see uploadStopsBatch)
+    let stopped = false;
     setUpload({ total: list.length, done: 0, failed: 0, skipped, current: list[0]?.name || '', bytesTotal, bytesDone: 0, finished: false });
     for (let i = 0; i < list.length; i++) {
       setUpload(u => (u ? { ...u, current: (list[i] as File).name } : u));
@@ -318,28 +335,44 @@ export function LibraryPage() {
         if (!res.ok) {
           failedCount++;
           const err = await res.json().catch(() => ({}));
-          // (the server's own reason: too big for the plan, the Library is full, too many uploads; this file only,
-          // the next ones still go)
+          // (the server's own reason: too big for the plan, the Library is full, too many uploads)
           const said = uploadRefusalText(err);
-          refusals.set(said ? String(err?.reason || said) : '', said);
-          toast.error(said || `Could not upload ${(list[i] as File).name}`);
+          const kind = said ? String(err?.reason || said) : '';
+          if (uploadStopsBatch(err)) {
+            // The plan's uploads for this period are used up, or the Library has no room: every file after this one
+            // would be refused too, so the batch stops here. The files left are not sent at all, and the reason is
+            // said once (owner, 2026-12-08: the card went on, "Uploading 2 of 16", each file sent in full and refused
+            // in turn with its own toast; "it should be stopped completely").
+            const rest = list.length - (i + 1);
+            failedCount += rest;
+            refused(kind, said, 1 + rest);
+            stopped = true;
+            toast.error(said || 'Your plan does not allow more uploads right now.', rest ? { description: `${rest} more ${rest === 1 ? 'file was' : 'files were'} not sent.` } : undefined);
+          } else {
+            // (this file only: the next ones still go)
+            refused(kind, said);
+            toast.error(said || `Could not upload ${(list[i] as File).name}`);
+          }
         }
       } catch (err) {
         failedCount++;
-        refusals.set('', '');
+        refused('', '');
         console.error('Upload error', err);
         toast.error(`Could not upload ${(list[i] as File).name}`);
       }
       bytesDone += (list[i] as File).size;
-      const doneNow = i + 1, failedNow = failedCount, bytesNow = bytesDone;
+      // (a stopped batch is over: the files not sent count as not uploaded)
+      const doneNow = stopped ? list.length : i + 1, failedNow = failedCount, bytesNow = bytesDone;
       setUpload(u => (u ? { ...u, done: doneNow, failed: failedNow, bytesDone: bytesNow } : u));
+      if (stopped) break;
       // (the new files show up as they arrive, not only at the end)
       if (doneNow % 5 === 0) fetchLibrary();
     }
-    // (the card says why only when every file that failed gave the same kind of reason; each file's own reason was
-    // said as it was refused)
-    const why = refusals.size === 1 ? [...refusals.values()][0] || '' : '';
-    setUpload(u => (u ? { ...u, finished: true, current: '', reason: why } : u));
+    // (the card says why: one reason as its sentence, several as a list with how many files each stopped; it said
+    // nothing when the files failed for different reasons, so "12 could not be uploaded" had no answer to "why":
+    // owner, 2026-12-08. The files with no reason from the server come last.)
+    const reasons = [...refusals.values()].sort((a, b) => Number(!a.text) - Number(!b.text));
+    setUpload(u => (u ? { ...u, finished: true, current: '', reasons } : u));
     uploadHide.current = window.setTimeout(() => setUpload(null), failedCount ? 9000 : 4000);
     fetchLibrary();
   }, [endpointPrefix, quota, fetchLibrary]);

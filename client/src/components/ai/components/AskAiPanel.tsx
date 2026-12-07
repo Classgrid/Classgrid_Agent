@@ -272,7 +272,7 @@ import { ANSWER_FEEDBACK_ASK, ANSWER_FEEDBACK_SET, closeReading, getReading, sta
 import { ReadingBar } from "./ReadingBar";
 import { docContextLine, getOpenDoc, openDocInStudio, splitDocContext, type OpenDoc } from "@/features/live-docs/docContext";
 
-import { AI_IMAGE_MAX_BYTES, LOCAL_IMAGE_MISSING, jpegName, keepLocalImage, loadLocalImages, readAsDataUrl, sendsInline, shrinkForAi, showLocalImages } from "@/lib/desktopImages";
+import { AI_IMAGE_MAX_BYTES, LOCAL_IMAGE_MISSING, jpegName, keepLocalImage, loadLocalImages, readAsDataUrl, sendsInline, shrinkForAi, showLocalImages, smallCopyForAi } from "@/lib/desktopImages";
 
 import { OFFLINE_CHAT_NOTE, continueChatCopy, continuedChatOf, continuedFrom, findOtherChat, isUnreachable, keepsChatCopies, readChatCopy, readOtherChatCopy, removeChatCopy, saveChatCopy, syncChatCopy, type OtherChatRef } from "@/lib/desktopChats";
 
@@ -3433,7 +3433,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     const waiting = [...toUpload];
     const uploadOne = async (newFile: UIFileAttachment) => {
       try {
-        const result = await getPresignedUrlForAskAiFile(newFile.name, newFile.type, newFile.size);
+        // A picture too big for the AI models to be handed (PNG, JPEG or WebP over 3.75 MB) is redrawn small on this
+        // computer and the small copy is what is uploaded, on the website and in the desktop app (owner, 2026-12-08:
+        // a 6.2 MB JPG was uploaded as it was and the AI could not look at it; see smallCopyForAi). The plan's size
+        // was checked above on the file as picked. One that cannot be redrawn (a GIF, a broken file) goes as it is.
+        const small = newFile.file ? await smallCopyForAi(newFile.file) : null;
+        const sent = small
+          ? { name: jpegName(newFile.name), type: "image/jpeg", size: small.size }
+          : { name: newFile.name, type: newFile.type, size: newFile.size };
+        const result = await getPresignedUrlForAskAiFile(sent.name, sent.type, sent.size);
         if ("error" in result) {
           if (!rateLimitToastShown) {
             toast.error(result.error);
@@ -3462,8 +3470,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           // A stuck upload fails after 2 minutes instead of loading forever
           const put = await fetch(result.uploadUrl, {
             method: "PUT",
-            body: newFile.file,
-            headers: { "Content-Type": newFile.type },
+            body: small || newFile.file,
+            headers: { "Content-Type": sent.type },
             signal: AbortSignal.timeout(120_000),
           });
           if (!put.ok) throw new Error(`Upload failed (${put.status})`);
@@ -3471,7 +3479,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
 
         // Mark as done and save URL
         const finalUrl = result.publicUrl === "mock" ? URL.createObjectURL(newFile.file) : result.publicUrl;
-        setAttachedFiles(prev => prev.map(f => f.id === newFile.id ? { ...f, status: "done", url: finalUrl } : f));
+        // (a small copy: the chip names what was uploaded, as for a picture the desktop app made small above)
+        setAttachedFiles(prev => prev.map(f => f.id === newFile.id ? { ...f, status: "done", url: finalUrl, ...(small ? sent : {}) } : f));
       } catch (err) {
         console.error(`Failed to upload ${newFile.name}:`, err);
         if (!rateLimitToastShown) {

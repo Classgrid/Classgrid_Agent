@@ -3,7 +3,8 @@
 //   desktop-image:<id>/<name> (sent from the desktop app, not stored)
 // so the picture itself is kept on this computer (IndexedDB) and shown again from here, also in the offline copy of
 // the chat. <id> is the first 16 hex characters of the SHA-256 of the data URL; the server works it out the same
-// way (server/src/utils/inline-images.js). On the website nothing here runs: pictures are uploaded as before.
+// way (server/src/utils/inline-images.js). On the website pictures are uploaded as before; the one thing here that
+// runs there too is making a big picture small before it is uploaded (smallCopyForAi, with shrinkForAi).
 import { onDesktop } from "@/features/superadmin/utils/projectCopies";
 
 // The largest picture the AI models are handed: 3.75 MB. The number is the server's (MAX_IMAGE_BYTES in
@@ -35,13 +36,13 @@ export const sendsInline = (file: { type?: string; size?: number }) =>
 // stay as they are. The flow is unchanged: the picture still goes inside the request and is never uploaded first.
 export const AI_IMAGE_MAX_SIDE = 1568;
 export const AI_IMAGE_QUALITY = 0.85;
-export async function shrinkForAi(file: File | Blob): Promise<{ blob: Blob; converted: boolean }> {
+export async function shrinkForAi(file: File | Blob, maxSide = AI_IMAGE_MAX_SIDE, quality = AI_IMAGE_QUALITY): Promise<{ blob: Blob; converted: boolean }> {
   const type = String(file.type || "").toLowerCase();
   if (type === "image/gif" || typeof createImageBitmap !== "function") return { blob: file, converted: false };
   let bmp: ImageBitmap | null = null;
   try {
     bmp = await createImageBitmap(file);
-    const scale = Math.min(1, AI_IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+    const scale = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
     const w = Math.max(1, Math.round(bmp.width * scale));
     const h = Math.max(1, Math.round(bmp.height * scale));
     const canvas = document.createElement("canvas");
@@ -52,7 +53,7 @@ export async function shrinkForAi(file: File | Blob): Promise<{ blob: Blob; conv
     ctx.fillStyle = "#ffffff"; // (a transparent PNG gets a white background, not a black one)
     ctx.fillRect(0, 0, w, h);
     ctx.drawImage(bmp, 0, 0, w, h);
-    const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", AI_IMAGE_QUALITY));
+    const out = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", quality));
     if (out && out.size > 0 && out.size < file.size) return { blob: out, converted: true };
     return { blob: file, converted: false };
   } catch {
@@ -60,6 +61,29 @@ export async function shrinkForAi(file: File | Blob): Promise<{ blob: Blob; conv
   } finally {
     bmp?.close?.();
   }
+}
+
+// A picture that is UPLOADED (every picture on the website; in the desktop app one that did not go inside the
+// request) and is over AI_IMAGE_MAX_BYTES: the AI models are not handed it, so the AI answered without seeing it and
+// view_image said "FAILED: the image is 6.2 MB; the limit is 3.75 MB" (owner, 2026-12-08, a 6.2 MB JPG on the website
+// and in the desktop app). It is redrawn small on this computer (shrinkForAi) and the small copy is what is uploaded.
+// Longest side and JPEG quality to try, in order, until it fits: the first is shrinkForAi's own, which nearly always
+// fits; the next two are the steps the desktop app's own tools use (desktop/picture.js).
+const SMALL_COPY_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const SMALL_COPY_STEPS: [number, number][] = [[AI_IMAGE_MAX_SIDE, AI_IMAGE_QUALITY], [1200, 0.72], [900, 0.65]];
+/**
+ * The small copy (a JPEG) of a picture too big for the AI models, or null when the file is to be uploaded as it is:
+ * it is not over AI_IMAGE_MAX_BYTES, it is not a PNG, JPEG or WebP picture (a GIF is not redrawn), it cannot be
+ * redrawn here (a broken file), or it does not fit even at the smallest step.
+ */
+export async function smallCopyForAi(file: File | Blob): Promise<Blob | null> {
+  if (!SMALL_COPY_TYPES.has(String(file.type || "").toLowerCase()) || !(Number(file.size) > AI_IMAGE_MAX_BYTES)) return null;
+  for (const [maxSide, quality] of SMALL_COPY_STEPS) {
+    const { blob, converted } = await shrinkForAi(file, maxSide, quality);
+    if (!converted) return null;
+    if (blob.size <= AI_IMAGE_MAX_BYTES) return blob;
+  }
+  return null;
 }
 /** The name of a picture saved as JPEG by shrinkForAi: the same name with a .jpg ending */
 export const jpegName = (name: string) => (name || "image").replace(/\.[a-z0-9]{2,5}$/i, "") + ".jpg";
