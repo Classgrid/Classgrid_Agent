@@ -46,8 +46,8 @@
   </p>
 
   <p>
-    <img alt="License: MIT" src="https://img.shields.io/badge/License-MIT-22C55E?style=for-the-badge" />
-    <img alt="Open source harness" src="https://img.shields.io/badge/Agent_harness-Open_source-111111?style=for-the-badge" />
+    <img alt="License: Proprietary" src="https://img.shields.io/badge/License-Proprietary-111111?style=for-the-badge" />
+    <img alt="Agent harness: Proprietary" src="https://img.shields.io/badge/Agent_harness-Proprietary-111111?style=for-the-badge" />
     <img alt="React 19" src="https://img.shields.io/badge/React-19-149ECA?style=for-the-badge&logo=react&logoColor=white" />
     <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-Strict-3178C6?style=for-the-badge&logo=typescript&logoColor=white" />
     <img alt="Node.js" src="https://img.shields.io/badge/Node.js-Runtime-339933?style=for-the-badge&logo=nodedotjs&logoColor=white" />
@@ -108,12 +108,12 @@ Real-time chat built into Classgrid AI.
 - Polls, announcements, file and voice-note sharing, message forwarding
 - The agent can read and send Grid messages for you when you ask
 
-## Open-source agent harness
+## Agent harness
 
-The **agent harness** is the engine behind Classgrid AI: the loop that lets the model think, call tools, run code in a sandbox, check its own work and stream every step to the chat live. We are building it in the open.
+The **agent harness** is the engine behind Classgrid AI: the loop that lets the model think, call tools, run code in a sandbox, check its own work and stream every step to the chat live.
 
-- The harness and this repository are open source under the **[MIT License](./license.md)**
-- You are free to use, copy, modify and build on it, as long as the license notice stays with it
+- The harness and this repository are proprietary and confidential; all rights are reserved by Classgrid
+- No part of it may be copied, modified, distributed or used without Classgrid's prior written permission
 
 ## Repository Map
 
@@ -354,7 +354,7 @@ Environment setup on EC2:
 
 ## Git and Source-Control Rules
 
-- This repository is open source under the MIT License; secrets and production config never are.
+- This repository is proprietary and confidential; secrets and production config never leave the private setup.
 - Do not commit `.env`, secret JSON, private keys, generated logs, build outputs, or temporary screenshots.
 - Review `git status --short` before every commit.
 - Use `git check-ignore -v server/.env` before pushing when working near backend secrets.
@@ -389,6 +389,6 @@ Before pushing or deploying:
 
 ## License
 
-Classgrid AI and its agent harness are open source under the **MIT License**. See [license.md](./license.md).
+Classgrid AI and its agent harness are proprietary and confidential. All rights reserved. See [license.md](./license.md).
 
 Copyright (c) 2026 Classgrid.
