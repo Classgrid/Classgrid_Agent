@@ -345,9 +345,11 @@ export function LibraryPage() {
             // in turn with its own toast; "it should be stopped completely").
             const rest = list.length - (i + 1);
             failedCount += rest;
-            refused(kind, said, 1 + rest);
+            // (the card says it itself: the reason, then how many files were held back)
+            const notSent = rest ? `${rest} more ${rest === 1 ? 'file was' : 'files were'} not sent.` : '';
+            refused(kind, [said, notSent].filter(Boolean).join(' '), 1 + rest);
             stopped = true;
-            toast.error(said || 'Your plan does not allow more uploads right now.', rest ? { description: `${rest} more ${rest === 1 ? 'file was' : 'files were'} not sent.` } : undefined);
+            // (no message box here: the upload card shows this reason, once)
           } else {
             // (this file only: the next ones still go)
             refused(kind, said);
