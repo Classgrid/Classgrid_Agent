@@ -148,7 +148,7 @@ import { phoneBlockedTool, PHONE_BLOCKED_TEXT } from "../utils/phone-tools.js";
 import { takesChatProject } from "../utils/chat-own-project.js";
 import { confirmedEmails, cleanEmail as cleanAccountEmail } from "../utils/account-email.js";
 import { offFeatures, sendFeatureOff, toolOffBy, isFlaggedTool, getFeatureFlagDefinition } from "../services/feature-flag.service.js";
-import { takeInlineImages, findInlineImage, withInlineImages, inlineImageBytes, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
+import { takeInlineImages, findInlineImage, withInlineImages, inlineImageBytes, tooBigPicturesNote, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
 import { pickedApps, pickedGroupIds, pickedAppsNote } from "../utils/picked-apps.js";
 import { isHiddenPlugin, isHiddenConnectorTool, isHiddenCustomServer } from "../utils/hidden-plugins.js";
 import CustomMcpServer from "../models/CustomMcpServer.js";
@@ -3108,7 +3108,10 @@ export const streamAskAi = async (req, res) => {
             if (body.fileUrls && body.fileUrls.length > 0) {
                 content += "\n\nAttached Files:\n" + body.fileUrls.join('\n');
                 // Only in the AI's copy of this message (not saved): how to look at a desktop app picture
-                if (inlineImages.length > 0) content += `\n(The ${INLINE_IMAGE_PREFIX} pictures above are in this message. If you can't see them yourself, call view_image with that ${INLINE_IMAGE_PREFIX} link as the url. They are not stored: no other tool, link or later message can open them.)`;
+                if (inlineImages.some((i) => !i.tooBig)) content += `\n(The ${INLINE_IMAGE_PREFIX} pictures above are in this message. If you can't see them yourself, call view_image with that ${INLINE_IMAGE_PREFIX} link as the url. They are not stored: no other tool, link or later message can open them.)`;
+                // (and a picture too big to be handed to a model: the AI is told its name and size, so it tells the
+                // person instead of answering without it; it was left out without a word. Owner, 2026-12-08)
+                content += tooBigPicturesNote(inlineImages);
             }
 
             // Short replies like "okay" or "thanks" go to the AI like any other message: "okay" often means
@@ -4223,8 +4226,11 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 try { if (!res.writableEnded) res.write(`data: ${JSON.stringify({ type: "user_note_read", id: note.id, text: note.text, thoughtAt, ...extra })}\n\n`); } catch { /* the stream is gone */ }
             }
             console.log(`[AI-STREAM] ${got.notes.length} message(s) the person sent meanwhile went to the model with this round's results${got.images ? ` (${got.images.length} picture(s))` : ""}`);
+            // (a picture among their files that was too big to be handed to a model: the AI is told its name and size,
+            // as for a picture of the answer's own message; only in what the model reads, never in the message shown)
+            const text = got.text + tooBigPicturesNote(got.notes.flatMap((n) => (n.files || []).map((f) => findInlineImage(inlineImages, f.url)).filter(Boolean)));
             // (pictures sent with them go with the text, for the model loops to show to a model that sees pictures)
-            return got.images ? { text: got.text, images: got.images } : got.text;
+            return got.images ? { text, images: got.images } : text;
         };
         // Shows a tool's step in the chat (the terminal box, file steps...) while it runs and with its result. A helper
         // calling the same handler passes { fromHelper: true }: its steps show under the helper, not as the main AI's.
@@ -8185,8 +8191,9 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         if (sayUploadsLeft !== null) sayUploadsLeft = Math.max(0, sayUploadsLeft - pics.length);
                         countUploads(req.user._id, pics.map(() => `inline:${crypto.randomUUID()}`)).then(readSayUploadsLeft);
                     }
-                    // (and the pictures themselves, for a model that sees pictures: it gets them with the message)
-                    return saidMeanwhile.add({ ...note, files: kept, images: pics.map((p) => ({ mimeType: p.mimeType, dataUrl: p.dataUrl })) });
+                    // (and the pictures themselves, for a model that sees pictures: it gets them with the message. One
+                    // too big for a model keeps its link in the message and the AI is told about it: takeSaid)
+                    return saidMeanwhile.add({ ...note, files: kept, images: pics.filter((p) => !p.tooBig).map((p) => ({ mimeType: p.mimeType, dataUrl: p.dataUrl })) });
                 },
                 // (every other stop aborts streamAbort too: the durable turn's grace running out, a newer message)
                 signal: streamAbort.signal,

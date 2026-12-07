@@ -272,7 +272,7 @@ import { ANSWER_FEEDBACK_ASK, ANSWER_FEEDBACK_SET, closeReading, getReading, sta
 import { ReadingBar } from "./ReadingBar";
 import { docContextLine, getOpenDoc, openDocInStudio, splitDocContext, type OpenDoc } from "@/features/live-docs/docContext";
 
-import { LOCAL_IMAGE_MISSING, jpegName, keepLocalImage, loadLocalImages, readAsDataUrl, sendsInline, shrinkForAi, showLocalImages } from "@/lib/desktopImages";
+import { AI_IMAGE_MAX_BYTES, LOCAL_IMAGE_MISSING, jpegName, keepLocalImage, loadLocalImages, readAsDataUrl, sendsInline, shrinkForAi, showLocalImages } from "@/lib/desktopImages";
 
 import { OFFLINE_CHAT_NOTE, continueChatCopy, continuedChatOf, continuedFrom, findOtherChat, isUnreachable, keepsChatCopies, readChatCopy, readOtherChatCopy, removeChatCopy, saveChatCopy, syncChatCopy, type OtherChatRef } from "@/lib/desktopChats";
 
@@ -3280,7 +3280,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       localStorage.setItem("askAiDraftInput", input);
 
       const filesToSave = attachedFiles
-        // Desktop app pictures sent inline (data: URLs, up to 5 MB each) don't fit in the saved draft
+        // Desktop app pictures sent inline (data: URLs, up to 3.75 MB each) don't fit in the saved draft
         .filter(f => f.status === "done" && f.url && !f.url.startsWith("data:"))
         .map(f => ({
           id: f.id,
@@ -3395,8 +3395,10 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       // Fail open so we don't break the app if DB is down
     }
 
-    // Desktop app: a picture (PNG, JPEG, GIF, WebP up to 5 MB) is read on this computer and goes to the AI inside
-    // the chat request, like Claude Code; it is never uploaded or stored. Other files are uploaded as before.
+    // Desktop app: a picture (PNG, JPEG, GIF, WebP, of any size the plan allows) is read on this computer, made small
+    // here and goes to the AI inside the chat request, like Claude Code; it is never uploaded or stored. Other files
+    // are uploaded as before. (Only a picture up to 5 MB went this way; a bigger one was uploaded as it was, too big
+    // for the AI models to be handed, and the AI answered without seeing it: owner, 2026-12-08.)
     // Every picture the plan allows goes this way (owner, 2026-11-27: "I sent all 15, it only got 6"; the server
     // kept 6 and dropped the rest). Pictures inside one message stay under INLINE_BUDGET_CHARS together, so the
     // request stays under the server's 50 MB limit; a picture past it is uploaded like any other file.
@@ -3405,6 +3407,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       try {
         // (made small here first: a full-screen screenshot of 1-3 MB took 10-15 s to send; see shrinkForAi)
         const { blob, converted } = await shrinkForAi(f.file!);
+        // (still over what the AI models are handed after that, e.g. a big GIF, which is not redrawn: uploaded below
+        // like any other file)
+        if (blob.size > AI_IMAGE_MAX_BYTES) return null;
         const dataUrl = await readAsDataUrl(blob);
         return dataUrl.startsWith("data:image/") ? { f, blob, converted, dataUrl } : null;
       } catch { return null; /* not readable here: uploaded below like any other file */ }

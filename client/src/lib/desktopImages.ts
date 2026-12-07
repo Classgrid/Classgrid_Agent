@@ -6,7 +6,11 @@
 // way (server/src/utils/inline-images.js). On the website nothing here runs: pictures are uploaded as before.
 import { onDesktop } from "@/features/superadmin/utils/projectCopies";
 
-export const INLINE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
+// The largest picture the AI models are handed: 3.75 MB. The number is the server's (MAX_IMAGE_BYTES in
+// server/src/services/llm-stream-anthropic.js and bedrock.service.js, MAX_MODEL_IMAGE_BYTES in
+// server/src/utils/inline-images.js): the models take 5 MB of base64, which is 3.75 MB of picture. A picture is made
+// small before it is sent (shrinkForAi below); one still over this after that is uploaded like any other file.
+export const AI_IMAGE_MAX_BYTES = Math.floor(3.75 * 1024 * 1024);
 // Only the picture types the AI models read; other pictures (HEIC, SVG, BMP...) are uploaded as before
 const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 const PREFIX = "desktop-image:";
@@ -14,9 +18,15 @@ const NOTE = " (sent from the desktop app, not stored)";
 /** mimeType given to a placeholder whose picture isn't on this computer: shown as a chip, not as a broken image */
 export const LOCAL_IMAGE_MISSING = "application/x-classgrid-local-image";
 
-/** A file the desktop app sends inside the chat request instead of uploading it */
+/**
+ * A file the desktop app sends inside the chat request instead of uploading it: a picture of any size the plan allows
+ * (the chat box has already left out a file over the plan's size). There was a fixed 5 MB here: a bigger picture was
+ * uploaded as it was, and the AI models, which are handed pictures up to AI_IMAGE_MAX_BYTES, answered without seeing
+ * it (owner, 2026-12-08). The picture is made small on this computer first (shrinkForAi), so its size before that
+ * does not matter here.
+ */
 export const sendsInline = (file: { type?: string; size?: number }) =>
-  onDesktop() && INLINE_TYPES.has(String(file.type || "").toLowerCase()) && Number(file.size) > 0 && Number(file.size) <= INLINE_IMAGE_MAX_BYTES;
+  onDesktop() && INLINE_TYPES.has(String(file.type || "").toLowerCase()) && Number(file.size) > 0;
 
 // The picture is made small on this computer before it goes into the request: a full-screen PNG screenshot is 1-3 MB
 // and took 10-15 s each to send on the owner's connection (two of them: 29 s before the server saw the message,
