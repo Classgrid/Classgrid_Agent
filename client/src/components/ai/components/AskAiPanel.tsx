@@ -1775,20 +1775,25 @@ export const USER_MD_COMPONENTS: any = {
   blockquote: ({ children }: any) => <blockquote className="border-l-2 border-foreground/30 pl-2 my-1">{children}</blockquote>,
   img: () => null,
 };
+// One shared formatter for the date line between messages. A new one for every message on every redraw of a
+// long chat was slow (desktop lag fix, 2026-12-08).
+const MESSAGE_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' });
 // The user's own bubble only (not doc comments): a picked app's "@Name" shows as its logo and name (mentionTokens.tsx)
 const USER_BUBBLE_MD_COMPONENTS: any = {
   ...USER_MD_COMPONENTS,
   p: ({ children }: any) => <p className="m-0 [&+p]:mt-2"><WithMentions>{children}</WithMentions></p>,
   li: ({ children }: any) => <li className="my-0.5"><WithMentions>{children}</WithMentions></li>,
 };
-function UserMessageText({ text }: { text: string }) {
+// memo: in a long chat the list is drawn again ~30 times a second while an answer streams; an old
+// message's text is the same string, so its markdown is not parsed again (desktop lag fix, 2026-12-08)
+const UserMessageText = memo(function UserMessageText({ text }: { text: string }) {
   return (
     <div className="text-[16px] leading-[24px] break-words text-[#37352f] dark:text-[#F0EFED] cursor-text">
       {/* every line break the user typed stays a line break */}
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={USER_BUBBLE_MD_COMPONENTS} skipHtml>{String(text || "").replace(/\n/g, "  \n")}</ReactMarkdown>
     </div>
   );
-}
+});
 
 // The plan card ("variant": "plan") in an answer: its plan file (the card's own "planFile", newer answers) and title
 function planCardOf(content: string): { planFile: string | null; planTitle?: string } | null {
@@ -6536,7 +6541,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               }
 
               const formattedDate = message.createdAt
-                ? new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' }).format(new Date(message.createdAt))
+                ? MESSAGE_DATE_FORMAT.format(new Date(message.createdAt))
                 : "";
 
               return (

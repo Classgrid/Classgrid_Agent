@@ -81,7 +81,7 @@ type ReplyStepsProps = {
   label?: string;
 };
 
-export function ReplySteps({ thought, steps, live, thinking, workedMs, shineSteps = true, label }: ReplyStepsProps) {
+function ReplyStepsBase({ thought, steps, live, thinking, workedMs, shineSteps = true, label }: ReplyStepsProps) {
   // Steps stay open while the agent works, then fold into "Worked for X sec" (old messages load folded)
   const isLiveReply = live;
   const toolSteps = (steps || []).filter((s) => s.type === 'tool');
@@ -581,3 +581,8 @@ export function ReplySteps({ thought, steps, live, thinking, workedMs, shineStep
     </MasterWorkflowWrapper>
   ) : stepperLive;
 }
+
+// memo: while an answer streams the chat list is drawn again ~30 times a second. An old reply gets the same
+// thought string and the same steps array every time (messages are updated without changing old ones), so
+// its steps are not parsed and drawn again. The reply being written still updates (desktop lag fix, 2026-12-08)
+export const ReplySteps = React.memo(ReplyStepsBase);

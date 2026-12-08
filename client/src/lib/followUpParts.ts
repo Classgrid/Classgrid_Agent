@@ -58,10 +58,16 @@ export const isUserNoteStep = (s: StepLike | null | undefined): boolean => !!s &
  * happened. `thoughtAt` on a message's step is how much of the thinking was written when it was read.
  * An answer with no such message is one part with everything (drawn as before).
  */
+// The last cut for each steps array: an old answer gets the same steps array and thinking on every redraw of the
+// chat, so it gets the same parts back and its steps are not drawn again (desktop lag fix, 2026-12-08). The
+// result is only read, never changed.
+const partsCache = new WeakMap<object, { thought: string; parts: any[] }>();
 export function partsAtUserNotes<S extends StepLike>(steps: S[] | undefined, thought: string | undefined): { steps: S[]; thought: string; said?: string; saidId?: string; saidFiles?: NoteFile[]; saidPasted?: number }[] {
   const all = steps || [];
   const whole = String(thought || "");
   if (!all.some(isUserNoteStep)) return [{ steps: all, thought: whole }];
+  const cached = steps ? partsCache.get(steps) : undefined;
+  if (cached && cached.thought === whole) return cached.parts;
   const parts: { steps: S[]; thought: string; said?: string; saidId?: string; saidFiles?: NoteFile[]; saidPasted?: number }[] = [];
   let work: S[] = [];
   let from = 0;
@@ -73,5 +79,6 @@ export function partsAtUserNotes<S extends StepLike>(steps: S[] | undefined, tho
     from = at;
   }
   parts.push({ steps: work, thought: whole.slice(from) });
+  if (steps) partsCache.set(steps, { thought: whole, parts });
   return parts;
 }
