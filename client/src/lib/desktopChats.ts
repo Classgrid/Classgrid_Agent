@@ -47,16 +47,11 @@ export function saveChatCopy(id: string | null | undefined, details: any, messag
 }
 
 // Load a chat from the server again and keep it (after an answer finishes)
-export async function syncChatCopy(id: string | null | undefined, localMessages?: any[]) {
+export async function syncChatCopy(id: string | null | undefined) {
   if (!desktop() || !id) return;
   const get = (url: string) => fetchWithRescue(url, { credentials: "include" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-  if (localMessages) {
-    const details = await get(`${apiBase()}/api/ai/sessions/${id}`);
-    if (details) saveChatCopy(id, details, localMessages);
-  } else {
-    const [details, data] = await Promise.all([get(`${apiBase()}/api/ai/sessions/${id}`), get(`${apiBase()}/api/ai/sessions/${id}/messages`)]);
-    if (data?.messages) saveChatCopy(id, details, data.messages);
-  }
+  const [details, data] = await Promise.all([get(`${apiBase()}/api/ai/sessions/${id}`), get(`${apiBase()}/api/ai/sessions/${id}/messages`)]);
+  if (data?.messages) saveChatCopy(id, details, data.messages);
 }
 
 // The saved copy of a chat: { details, messages } in the same shape the server sends, or null

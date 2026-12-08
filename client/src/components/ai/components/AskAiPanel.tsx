@@ -21,7 +21,7 @@
  * =========================================================================================
  */
 
-import React, { useEffect, useMemo, useRef, useState, useCallback, memo, useContext, startTransition } from "react";
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback, memo, useContext, startTransition } from "react";
 import { useParams } from "react-router-dom";
 
 import { SidebarTrigger } from "@/components/marketing_ui/sidebar";
@@ -1754,29 +1754,6 @@ function toChatMessage(m: any): ChatMessage {
 
 // The user's own message bubble: markdown they pasted (links, bold, inline code, lists) shows formatted.
 // Plain markdown only: raw HTML is skipped and unsafe links are removed by react-markdown.
-function fromChatMessage(m: ChatMessage): any {
-  let content = m.content;
-  if (m.role === "assistant") {
-    content = JSON.stringify({
-      classgrid_ai_message: true,
-      content: m.content,
-      thought: m.thought,
-      steps: m.steps,
-      sources: m.sources,
-      worked_ms: m.workedMs,
-      checkpoint: m.checkpoint
-    });
-  }
-  return {
-    id: m.id,
-    role: m.role,
-    content,
-    created_at: new Date(m.createdAt).toISOString(),
-    sender_email: m.senderEmail,
-    file_urls: m.fileUrls || m.attachments?.map(a => a.url) || []
-  };
-}
-
 export const USER_MD_COMPONENTS: any = {
   p: ({ children }: any) => <p className="m-0 [&+p]:mt-2">{children}</p>,
   a: ({ href, children }: any) => (
@@ -1805,23 +1782,47 @@ const MESSAGE_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { weekday: 'short',
 
 // Long chats: a message row far off-screen is swapped for an empty box of the same height, so its content is not
 // kept in the page. It comes back when scrolled near. `keep` rows (the newest, the one being written) never unmount.
+const CAN_WATCH_ROWS = typeof IntersectionObserver !== "undefined";
+// The box that scrolls a row (the chat's own scroll area), found once per list. Rows are watched against it, so a
+// row is drawn while it is still on its way into view (2000px before), not only once it is already on screen.
+// None found: the window itself, as before.
+const rowScrollers = new WeakMap<Element, Element | null>();
+function rowScrollerOf(el: Element): Element | null {
+  const list = el.parentElement;
+  if (!list) return null;
+  const known = rowScrollers.get(list);
+  if (known !== undefined && (known === null || known.isConnected)) return known;
+  let e: Element | null = list;
+  while (e && e !== document.documentElement) {
+    const overflowY = getComputedStyle(e).overflowY;
+    if (overflowY === "auto" || overflowY === "scroll") break;
+    e = e.parentElement;
+  }
+  const found = e && e !== document.documentElement ? e : null;
+  rowScrollers.set(list, found);
+  return found;
+}
 const VirtualRow = memo(function VirtualRow({ keep, anchorId, className, style, motionProps, children }: { keep: boolean; anchorId: string; className?: string; style?: React.CSSProperties; motionProps: any; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const heightRef = useRef(240);
   const [near, setNear] = useState(keep);
-  const shown = keep || near;
-  useEffect(() => {
+  const shown = keep || near || !CAN_WATCH_ROWS;
+  // The row and its empty box are two different elements, so the watcher is set again each time one replaces the
+  // other (`shown`), in the same step that puts the new one on the page (useLayoutEffect). It used to go on watching
+  // the box it had just replaced: that read as "left the screen", the row went back to an empty box that nothing
+  // watched, and it stayed blank for good (owner, 2026-12-08: "old messages not showing").
+  useLayoutEffect(() => {
     const el = ref.current;
-    if (!el || keep || typeof IntersectionObserver === "undefined") return;
+    if (!el || keep || !CAN_WATCH_ROWS) return;
     const io = new IntersectionObserver((entries) => {
       const e = entries[entries.length - 1];
-      if (!e) return;
+      if (!e || e.target !== ref.current) return; // (word about an element that is already replaced)
       if (e.isIntersecting) setNear(true);
       else { if (el.offsetHeight > 0 && el.dataset.virtual !== "1") heightRef.current = el.offsetHeight; setNear(false); }
-    }, { rootMargin: "2000px 0px 2000px 0px" });
+    }, { root: rowScrollerOf(el), rootMargin: "2000px 0px 2000px 0px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [keep]);
+  }, [keep, shown]);
   if (!shown) return <div ref={ref} id={`msg-${anchorId}`} data-virtual="1" className="w-full mb-6" style={{ height: heightRef.current }} />;
   return <motion.div ref={ref} {...motionProps} className={className} style={style}>{children}</motion.div>;
 });
@@ -2424,7 +2425,8 @@ const GeneratedImageCard = React.memo(function GeneratedImageCard({ marker, mess
               <img
                 src={url}
                 alt=""
-                loading="lazy"
+                // (never loading="lazy" here: a hidden lazy picture is never loaded, so the card stayed on
+                // "generating" for ever)
                 style={{ display: 'none' }}
                 onLoad={(e) => {
                   const el = e.currentTarget;
@@ -6005,11 +6007,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   const step = updatedSteps[actualIndex];
                   if (step.type === 'tool') {
                     const isError = event.result && typeof event.result === 'string' && (event.result.trim().startsWith('Error:') || event.result.trim().startsWith('ERROR:') || event.result.trim().startsWith('FAILED:'));
-                    let res = event.result;
-                    if (typeof res === 'string' && res.length > 15000) {
-                      res = res.slice(0, 15000) + `\n\n...[TRUNCATED] (Output was ${Math.round(res.length / 1024)} KB. The agent read it all, but it is shortened here to save memory.)`;
-                    }
-                    updatedSteps[actualIndex] = { ...step, status: isError ? 'error' : 'success', result: res };
+                    // (kept whole: steps read their result as data, and helper reports and messages from other
+                    // sessions sit at its end, so a cut result broke them)
+                    updatedSteps[actualIndex] = { ...step, status: isError ? 'error' : 'success', result: event.result };
                   } else if (step.type === 'thought') {
                     updatedSteps[actualIndex] = { ...step, status: 'success' };
                   }
@@ -6247,12 +6247,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       // Desktop app: keep the finished chat on this computer (a moment later, so the server has saved the answer)
       const finishedChat = keepChatId;
       touchChat(finishedChat); // (its answer landed: the chat is the newest in the list)
-      if (finishedChat && keepsChatCopies()) window.setTimeout(() => {
-        setMessages(currentMessages => {
-          void syncChatCopy(finishedChat, currentMessages.map(fromChatMessage));
-          return currentMessages;
-        });
-      }, 1500);
+      // (the chat is read from the server by its own id: what is on screen 1.5 s later may be another chat's
+      // messages, and the screen's copy is not the saved one)
+      if (finishedChat && keepsChatCopies()) window.setTimeout(() => { void syncChatCopy(finishedChat); }, 1500);
       if (keepsChatCopies()) window.setTimeout(() => { void syncComputerMemory(session?.user); }, 2500);
       if (!isStale() && !superseded()) setSubmitting(false);
     }

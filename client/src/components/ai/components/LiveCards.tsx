@@ -319,10 +319,14 @@ export function CountdownCard({ data, startedAt }: { data: CountdownData; starte
     [isTimer, startedAt, mountedAt, durationMs, data.date],
   );
   const [now, setNow] = useState(() => Date.now());
+  // A timer that has reached zero stays at zero, so its clock stops there: it used to go on ticking four times a
+  // second for as long as the chat was open (desktop lag fix, 2026-12-08). A date keeps counting the time since.
+  const timerOver = isTimer && Number.isFinite(target) && now >= target;
   useEffect(() => {
+    if (timerOver) return;
     const t = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(t);
-  }, []);
+  }, [timerOver]);
 
   if (!Number.isFinite(target)) return <CardMessage>That date couldn&apos;t be read.</CardMessage>;
   const diff = target - now;

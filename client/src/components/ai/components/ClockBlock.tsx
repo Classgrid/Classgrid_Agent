@@ -10,7 +10,7 @@
  * super admin dashboard are live.
  * ─────────────────────────────────────────────────────────
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 // ```clock block: a live clock card for a place (digital time + analog clock with moving hands), like
 // ChatGPT's time answer. The time is computed in the browser every second, so it stays correct after the
@@ -72,20 +72,37 @@ export function ClockBlock({ data }: { data: ClockData }) {
   const timeZone = useMemo(() => validZone(data.timeZone), [data.timeZone]);
   const [now, setNow] = useState(() => new Date());
 
+  const cardRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // Every animation frame, so the second hand sweeps smoothly (the browser pauses it in hidden tabs)
+    // Every animation frame, so the second hand sweeps smoothly (the browser pauses it in hidden tabs). Only while
+    // the card is on screen: a clock scrolled out of view used to go on drawing 60 times a second for as long as the
+    // chat was open (desktop lag fix, 2026-12-08). Back in view it shows the right time at once.
     let frame = 0;
     const tick = () => {
       setNow(new Date());
       frame = requestAnimationFrame(tick);
     };
-    frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    const start = () => { if (!frame) frame = requestAnimationFrame(tick); };
+    const stop = () => { cancelAnimationFrame(frame); frame = 0; };
+    const card = cardRef.current;
+    const watcher = card && typeof IntersectionObserver === "function"
+      ? new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) start(); else stop(); })
+      : null;
+    if (watcher && card) watcher.observe(card);
+    else start();
+    return () => { stop(); watcher?.disconnect(); };
   }, []);
 
-  const { h, mi } = partsIn(now, timeZone);
-  const s = partsIn(now, timeZone).s + now.getMilliseconds() / 1000;
-  const digital = new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(now);
+  // The words and the hour, minute and second are worked out once a second, not on every frame: only the second
+  // hand's place between two seconds changes within a second (same result; five date formatters were made per frame)
+  const second = Math.floor(now.getTime() / 1000);
+  const { h, mi, s: wholeSecond } = useMemo(() => partsIn(new Date(second * 1000), timeZone), [second, timeZone]);
+  const s = wholeSecond + now.getMilliseconds() / 1000;
+  const digital = useMemo(
+    () => new Intl.DateTimeFormat("en-US", { timeZone, hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(second * 1000)),
+    [second, timeZone],
+  );
+  const relative = useMemo(() => relativeLabel(new Date(second * 1000), timeZone), [second, timeZone]);
   const zoneName = useMemo(() => zoneAbbreviation(timeZone, now), [timeZone, now.getHours()]); // eslint-disable-line react-hooks/exhaustive-deps
   const placeText = data.place
     ? (zoneName && !data.place.includes(`(${zoneName})`) ? `${data.place} (${zoneName})` : data.place)
@@ -96,11 +113,11 @@ export function ClockBlock({ data }: { data: ClockData }) {
   const hourAngle = (h % 12) * 30 + mi * 0.5;
 
   return (
-    <div className="my-4 flex max-w-[540px] items-center justify-between gap-6 rounded-3xl bg-black/[0.05] px-6 py-6 sm:px-8 dark:bg-white/[0.08]">
+    <div ref={cardRef} className="my-4 flex max-w-[540px] items-center justify-between gap-6 rounded-3xl bg-black/[0.05] px-6 py-6 sm:px-8 dark:bg-white/[0.08]">
       <div className="min-w-0">
         <p className="text-[30px] font-semibold leading-tight tabular-nums text-[#2C2C2B] dark:text-[#F0EFED]">{digital}</p>
         <p className="mt-3 text-[16px] text-[#2C2C2B]/85 dark:text-[#F0EFED]/85">{placeText}</p>
-        <p className="mt-1 text-[16px] text-[#2C2C2B]/85 dark:text-[#F0EFED]/85">{relativeLabel(now, timeZone)}</p>
+        <p className="mt-1 text-[16px] text-[#2C2C2B]/85 dark:text-[#F0EFED]/85">{relative}</p>
       </div>
 
       <svg viewBox="0 0 140 140" className="h-[124px] w-[124px] shrink-0 sm:h-[140px] sm:w-[140px]" role="img" aria-label={`Clock showing ${digital}`}>
