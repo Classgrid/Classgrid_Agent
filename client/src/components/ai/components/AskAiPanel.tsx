@@ -624,7 +624,8 @@ export type ChatMessage = {
 // end of the chat while it still waits for the AI's next step. It looks the same in both places, like any message of
 // theirs (it was dimmed while it waited: owner, 2026-11-24, "don't make these messages blur")
 // (files and pasted text sent with it: a chip each under the words, owner 2026-11-27 "remove the queue for uploads")
-function SaidWhileWorking({ text, waiting = false, files, pasted = 0 }: { text: string; waiting?: boolean; files?: { name: string; url?: string }[]; pasted?: number }) {
+// memo: drawn again only when its own words, files or pasted count change, not on every streamed piece of an answer
+const SaidWhileWorking = memo(function SaidWhileWorking({ text, waiting = false, files, pasted = 0 }: { text: string; waiting?: boolean; files?: { name: string; url?: string }[]; pasted?: number }) {
   const chips = [...(files || []).map((f) => f.name), ...Array.from({ length: pasted }, (_, i) => (pasted > 1 ? `Pasted text ${i + 1}.txt` : "Pasted text.txt"))];
   return (
     <div className={cn("flex w-full flex-col items-end gap-1.5", waiting ? "mb-3" : "mb-4")}>
@@ -636,7 +637,7 @@ function SaidWhileWorking({ text, waiting = false, files, pasted = 0 }: { text: 
       {text.trim() && <div className={cn("max-w-[75%] rounded-[16px] px-[14px] py-[6px] bg-[#f1f1ef] dark:bg-[#2C2C2C] text-[15px] leading-relaxed text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]")}>{text}</div>}
     </div>
   );
-}
+});
 
 // A queued message's own files and pasted text, for askQuestion (a queued message went out without them until
 // 2026-11-27: askQuestion only read the chat box's, which had been cleared when it was queued)
