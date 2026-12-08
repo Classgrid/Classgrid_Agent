@@ -135,7 +135,8 @@ export function VideoArtifactView({
   const [failed, setFailed] = useState(false);
   const [commentMode, setCommentMode] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
-  const [filter, setFilter] = useState<CommentFilter>("open");
+  // (every comment shows from the start, a resolved one with its tick: owner, 2026-12-08; see SharePageView.tsx)
+  const [filter, setFilter] = useState<CommentFilter>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [composer, setComposer] = useState<VideoComposer | null>(null);
   // (a box being drawn on the video, each corner 0 to 1 of the frame)
@@ -285,7 +286,7 @@ export function VideoArtifactView({
     };
     change((all) => [...all, temp]);
     setComposer(null);
-    setFilter((f) => (f === "resolved" ? "open" : f));
+    setFilter((f) => (f === "resolved" ? "all" : f));
     api.addComment(page.id, text, "", mark).then((r) => {
       keep(r.page);
       if (toAI) onAsk(videoCommentAsk(page, { id: r.commentId, text, ...mark }));
@@ -386,7 +387,7 @@ export function VideoArtifactView({
   const showInList = (c: PageComment) => {
     goTo(c);
     setPanelOpen(true);
-    setFilter((f) => (f === "resolved" ? "open" : f));
+    setFilter((f) => (f === "resolved" ? "all" : f));
     setTimeout(() => document.getElementById(`doc-comment-${c.id}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
   };
 

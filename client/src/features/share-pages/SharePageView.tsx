@@ -69,7 +69,9 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
   const [loading, setLoading] = useState(true);
   const [renaming, setRenaming] = useState(false);
   const [commentsOn, setCommentsOn] = useState(false);
-  const [filter, setFilter] = useState<CommentFilter>("open");
+  // (every comment shows from the start, a resolved one with its tick: owner, 2026-12-08, "keep resolving, just show
+  // the tick mark, don't delete the chat". Before, the list began on the open ones, so a resolved comment left it.)
+  const [filter, setFilter] = useState<CommentFilter>("all");
   const [pick, setPick] = useState<{ quote: string; top: number; left: number } | null>(null);
   const [composer, setComposer] = useState<Composer | null>(null);
   const [activeComment, setActiveComment] = useState<string | null>(null);
@@ -252,7 +254,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     withComments((all) => [...all, temp]);
     setComposer(null);
     setCommentsOn(true);
-    setFilter((f) => (f === "resolved" ? "open" : f));
+    setFilter((f) => (f === "resolved" ? "all" : f));
     api.addComment(page.id, sent.text, sent.quote).then((r) => {
       keep(r.page);
       if (!toAI) return;
@@ -267,7 +269,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
 
   const showComment = (commentId: string) => {
     setCommentsOn(true);
-    setFilter((f) => (f === "resolved" ? "open" : f));
+    setFilter((f) => (f === "resolved" ? "all" : f));
     setActiveComment(commentId);
     setTimeout(() => document.getElementById(`doc-comment-${commentId}`)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 60);
   };
@@ -433,7 +435,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     const addFileComment = (text: string) => {
       const temp: Thread = { id: `new-${Date.now()}`, userId: String(me?._id || ""), name: me?.name || "You", photo: me?.profilePicture || "", text, quote: "", at: new Date().toISOString(), resolved: false, replies: [] };
       withComments((all) => [...all, temp]);
-      setFilter((f) => (f === "resolved" ? "open" : f));
+      setFilter((f) => (f === "resolved" ? "all" : f));
       api.addComment(page.id, text, "").then((r) => keep(r.page)).catch((e) => {
         withComments((all) => all.filter((c) => c.id !== temp.id));
         say(errorText(e, "The comment could not be added."), true);
