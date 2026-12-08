@@ -3664,7 +3664,9 @@ export const chatFinalizeOnboarding = async (req, res) => {
             return res.status(401).json({ message: 'Email verification expired. Please verify your email again.' });
         }
         
-        if (ticket?.purpose !== CHAT_EMAIL_TICKET_PURPOSE) {
+        // (a login token as the proof: it proves its own account only, see the check after the account is read below)
+        const byLoginToken = ticket?.purpose !== CHAT_EMAIL_TICKET_PURPOSE;
+        if (byLoginToken) {
             // Normal token fallback: only a login that is still signed in (not logged out in Settings > Devices, by
             // Log out from all devices or by a password change), checked like the auth middleware checks it
             if (!ticket?.id || !(await loginTokenStillSignedIn(ticket, emailVerifiedTicket))) {
@@ -3692,6 +3694,15 @@ export const chatFinalizeOnboarding = async (req, res) => {
         let passwordSet = true; // false when a chosen password was not applied to an existing account
 
         if (user && ticket.uid && user._id.toString() !== ticket.uid) {
+            return res.status(401).json({ message: 'Email verification expired. Please verify your email again.' });
+        }
+        // A login token proves its own account and nothing else (owner, 2026-12-08). The check above only compared
+        // the token with an account that already had this email: with no account under the email yet, nothing tied
+        // the email to the token, so a signed-in person could have an account made in an address they never proved
+        // was theirs (marked verified, with a password of their choice), and the address's real owner was later
+        // signed into that same account. With a login token the email must be the token's own account's; a new
+        // account is only ever made with the email ticket, which is bound to the email.
+        if (byLoginToken && (!user || user._id.toString() !== String(ticket.id))) {
             return res.status(401).json({ message: 'Email verification expired. Please verify your email again.' });
         }
 
