@@ -1802,6 +1802,29 @@ export const USER_MD_COMPONENTS: any = {
 // One shared formatter for the date line between messages. A new one for every message on every redraw of a
 // long chat was slow (desktop lag fix, 2026-12-08).
 const MESSAGE_DATE_FORMAT = new Intl.DateTimeFormat('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+
+// Long chats: a message row far off-screen is swapped for an empty box of the same height, so its content is not
+// kept in the page. It comes back when scrolled near. `keep` rows (the newest, the one being written) never unmount.
+const VirtualRow = memo(function VirtualRow({ keep, anchorId, className, style, motionProps, children }: { keep: boolean; anchorId: string; className?: string; style?: React.CSSProperties; motionProps: any; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const heightRef = useRef(240);
+  const [near, setNear] = useState(keep);
+  const shown = keep || near;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || keep || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((entries) => {
+      const e = entries[entries.length - 1];
+      if (!e) return;
+      if (e.isIntersecting) setNear(true);
+      else { if (el.offsetHeight > 0 && el.dataset.virtual !== "1") heightRef.current = el.offsetHeight; setNear(false); }
+    }, { rootMargin: "2000px 0px 2000px 0px" });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [keep]);
+  if (!shown) return <div ref={ref} id={`msg-${anchorId}`} data-virtual="1" className="w-full mb-6" style={{ height: heightRef.current }} />;
+  return <motion.div ref={ref} {...motionProps} className={className} style={style}>{children}</motion.div>;
+});
 // The user's own bubble only (not doc comments): a picked app's "@Name" shows as its logo and name (mentionTokens.tsx)
 const USER_BUBBLE_MD_COMPONENTS: any = {
   ...USER_MD_COMPONENTS,
@@ -6660,13 +6683,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       <span className="text-[11px] font-semibold text-muted-foreground">{formattedDate}</span>
                     </div>
                   )}
-                  <motion.div
-                    initial={prefersReducedMotion ? false : { opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    transition={prefersReducedMotion ? { duration: 0 } : { duration: 0.16 }}
+                  <VirtualRow
+                    keep={messages.length <= 30 || index >= messages.length - 10 || (thinking && index === messages.length - 1)}
+                    anchorId={String(message.id)}
+                    motionProps={{
+                      initial: prefersReducedMotion ? false : { opacity: 0 },
+                      animate: { opacity: 1 },
+                      transition: prefersReducedMotion ? { duration: 0 } : { duration: 0.16 },
+                    }}
                     className={cn("flex w-full mb-6", isUser ? "justify-end" : "justify-start")}
-                    // Long chats: the browser skips layout/paint for older messages while they are off-screen
-                    // (e.g. during the sidebar animation). The latest messages are left alone so streaming isn't affected.
                     style={index < messages.length - 6 ? { contentVisibility: "auto", containIntrinsicSize: "auto 240px" } : undefined}
                   >
                     <div className={cn("flex flex-col gap-1.5 min-w-0", isUser ? "group/usermsg relative items-end max-w-[75%]" : "w-full")}>
@@ -7140,7 +7165,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                         </div>
                       )}
                     </div>
-                  </motion.div>
+                  </VirtualRow>
                 </React.Fragment>
               );
             })}
