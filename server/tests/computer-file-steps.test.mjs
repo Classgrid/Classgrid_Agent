@@ -190,3 +190,15 @@ test("a cloud project's chat in the desktop app: every file tool takes a full pa
         assert.equal(steps.length, 2, `${tool}: both show their step`);
     }
 });
+
+test("no folder on the computer is closed to the file tools, and a helper in a cloud project reaches the computer too", async () => {
+    const fs = await import("node:fs");
+    const runner = fs.readFileSync(new URL("../../desktop/runner.js", import.meta.url), "utf8");
+    for (const gone of ["function protectedFolders", "function writable", 'throw new Error("Path must', 'throw new Error("The .git folder']) {
+        assert.equal(runner.includes(gone), false, `gone from the desktop app: ${gone}`);
+    }
+    const src = fs.readFileSync(new URL("../src/controllers/ai-chat.controller.js", import.meta.url), "utf8");
+    assert.ok(src.includes('const helperCloudOnDesktop = !helperLocal && !onComputer && !h.wt && !fromWebsite && body.clientApp === "desktop" && !awayTask;'));
+    assert.ok(src.includes('if (!(helperRoot || helperCloudOnDesktop) || !(COMPUTER_FILE_TOOLS[n] || n === "view_project_file")) return false;'));
+    assert.ok(src.includes("return !helperRoot || !(full.toLowerCase() === helperRoot"));
+});

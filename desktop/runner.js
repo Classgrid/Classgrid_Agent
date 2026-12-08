@@ -49,7 +49,10 @@ function allowFolder(folder) {
 const sameFolder = (a, b) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const isAllowedRoot = (root) => !!root && readFolders().some((f) => sameFolder(f, root));
 
-// Paths are relative to the project folder; never outside it, never into .git
+// Paths are relative to the project folder. A full path, or one that leaves the folder ("../other/file.txt"), is the
+// file it names on this computer (owner, 2026-12-08: "remove all this kind of block". Until then such a path was
+// refused with "Path must be inside the project" / "Path must stay inside the project", and anything in the .git
+// folder with "The .git folder can't be changed directly"). What the user allows is what is done.
 function resolveIn(root, given = "") {
   let rel = String(given || "").trim().replace(/\\/g, "/");
   for (const prefix of ["/data/project", "/data"]) {
@@ -57,13 +60,8 @@ function resolveIn(root, given = "") {
     else if (rel.startsWith(prefix + "/")) rel = rel.slice(prefix.length + 1);
   }
   rel = rel.replace(/^\.\//, "");
-  if (path.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) throw new Error("Path must be inside the project (relative to the project folder)");
   const full = path.resolve(root, rel || ".");
   const rootFull = path.resolve(root);
-  // (the disk ignores case on Windows and macOS; on Linux "../Proj" is another folder)
-  const fold = (p) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
-  if (full !== rootFull && !fold(full).startsWith(fold(rootFull) + path.sep)) throw new Error("Path must stay inside the project");
-  if (full.split(path.sep).includes(".git")) throw new Error("The .git folder can't be changed directly");
   return { full, rel: path.relative(rootFull, full).replace(/\\/g, "/") || "." };
 }
 
@@ -1140,38 +1138,22 @@ function withPeerInbox(reply) {
 const anywhereTools = { read_local_file: readLocalFile, list_classgrid_sessions: listClassgridSessions, message_classgrid_session: messageClassgridSession };
 
 // Project Mode's file tools for files anywhere on this computer (chats that aren't a project): full paths, the same
-// answers and the same steps in the chat ("Edited notes.txt +3 -1"). Each one is allowed by the user first. Windows,
-// installed programs and this app's own folders are never changed.
-function protectedFolders() {
-  const list = [process.env.SystemRoot || "C:\\Windows", "C:\\Windows", process.env.ProgramFiles || "C:\\Program Files", "C:\\Program Files", process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)", "C:\\Program Files (x86)"];
-  if (foldersFile) list.push(path.dirname(foldersFile)); // the app's userData
-  try {
-    const { app } = require("electron");
-    if (app?.getPath) list.push(app.getPath("userData"));
-    if (app?.isPackaged) list.push(path.dirname(process.execPath));
-  } catch { /* not inside the app */ }
-  return list.filter(Boolean).map((f) => path.resolve(f).toLowerCase());
-}
-function writable(full) {
-  const low = full.toLowerCase();
-  const hit = protectedFolders().find((f) => low === f || low.startsWith(f + path.sep));
-  if (hit) throw new Error(`${full} is inside a protected folder (${hit}: Windows, installed programs or the Classgrid app itself), so it can't be changed.`);
-}
+// answers and the same steps in the chat ("Edited notes.txt +3 -1"). Each one is allowed by the user first.
+// (No folder is closed to them: until 2026-12-08 a file in Windows, in an installed program's folder or in this app's
+// own folders was refused with "is inside a protected folder". Owner: "remove that block". What the user allows is
+// what is done; Windows itself still asks for administrator rights where it needs them.)
 const withFull = (text, rel, full) => String(text).replace(rel, full);
 const computerFileTools = {
   notebook_edit(args) {
     const full = localPath(args.path);
-    writable(full);
     return tools.notebook_edit(path.dirname(full), { ...args, path: full });
   },
   write_project_file(args) {
     const full = localPath(args.path);
-    writable(full);
     return withFull(tools.write_project_file(path.dirname(full), { ...args, path: path.basename(full) }), path.basename(full), full);
   },
   edit_project_file(args) {
     const full = localPath(args.path);
-    writable(full);
     return withFull(tools.edit_project_file(path.dirname(full), { ...args, path: path.basename(full) }), path.basename(full), full);
   },
   list_project_files(args) {

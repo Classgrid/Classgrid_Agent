@@ -5183,10 +5183,15 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                             // Desktop) works for the helper's file tools too, like it does for the main AI
                             const helperLocal = onComputer || h.wt || fromWebsite ? null : await localProjectFor(sessionId).catch(() => null);
                             const helperRoot = helperLocal ? String(helperLocal.localPath || "").replace(/[\\/]+$/, "").replace(/\//g, "\\").toLowerCase() : "";
+                            // A cloud project's chat in the desktop app (owner, 2026-12-08: "remove that block"): the project has
+                            // no folder on the computer, so every full path a helper gives is a file on the computer, as it
+                            // is for the main AI. It was sent to the cloud copy, which has no such path, and refused.
+                            const helperCloudOnDesktop = !helperLocal && !onComputer && !h.wt && !fromWebsite && body.clientApp === "desktop" && !awayTask;
                             const outsideProject = (n, a) => {
-                                if (!helperRoot || !(COMPUTER_FILE_TOOLS[n] || n === "view_project_file")) return false;
+                                if (!(helperRoot || helperCloudOnDesktop) || !(COMPUTER_FILE_TOOLS[n] || n === "view_project_file")) return false;
                                 const full = String(a?.path || "").trim().replace(/^["']+|["']+$/g, "").replace(/\//g, "\\");
-                                return /^[a-z]:\\/i.test(full) && !(full.toLowerCase() === helperRoot || full.toLowerCase().startsWith(helperRoot + "\\"));
+                                if (!/^[a-z]:\\/i.test(full)) return false;
+                                return !helperRoot || !(full.toLowerCase() === helperRoot || full.toLowerCase().startsWith(helperRoot + "\\"));
                             };
                             const liveHandlers = Object.fromEntries(names.map((n) => [n, async (a) => {
                                 if (Date.now() > deadline) return "Time is up: do not call any more tools. Write your full final answer now from what you already did.";
