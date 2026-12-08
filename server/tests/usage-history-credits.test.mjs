@@ -52,6 +52,7 @@ mock.module("../src/services/ai-credits.service.js", { namedExports: { freeWindo
 mock.module("../src/services/ai-feature-limits.js", { namedExports: { resolveFeatureLimit: () => 0, resolveResetPeriod: () => 0, checkWhatsappLimit: async () => ({}), formatPeriodLength: () => "" } });
 mock.module("../src/services/plan-usage.service.js", { namedExports: { usedToday: async () => 0, dayKey: () => "" } });
 mock.module("../src/services/ai-chat.service.js", { namedExports: { chatsStartedSince: async () => 0, getUserGeneratedImages: async () => [] } });
+mock.module("../src/services/daily-messages.service.js", { namedExports: { messagesToday: async () => 0, dailyMessageLimit: () => null, dailyMessagesResetAt: () => new Date(0) } });
 
 const { usageHistoryFor } = await import("../src/controllers/ai-plan-overview.controller.js");
 

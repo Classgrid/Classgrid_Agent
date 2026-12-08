@@ -201,6 +201,16 @@ export async function keptOrgStatus(orgId) {
     return promise;
 }
 
+// A token that is bad itself: jsonwebtoken's own errors (a wrong signature or a broken token, one that has expired,
+// one that is not valid yet). Only these, and a database that answered "no such user", are a 401.
+const isTokenError = (err) => err instanceof jwt.JsonWebTokenError || err instanceof jwt.TokenExpiredError || err instanceof jwt.NotBeforeError;
+// The sign-in could not be checked (the database is away, a read failed): 503 in the words the sign-in check already
+// uses for it (user-session.service.js sessionCheckAnswer, code SESSION_CHECK_FAILED), so there is one wording
+const checkNotMade = (res) => {
+    const answer = sessionCheckAnswer("error");
+    return res.status(answer.status).json(answer.body);
+};
+
 export const isAuthenticated = async (req, res, next) => {
     let token;
 
@@ -214,8 +224,23 @@ export const isAuthenticated = async (req, res, next) => {
         return res.status(401).json({ message: "Not authenticated" });
     }
 
+    // The token is checked first and by itself, before anything that can fail for another reason (owner, 2026-12-08).
+    // The apps take any 401 as "this sign-in is dead" and throw the sign-in away (the phone clears the token, the
+    // account and the chats kept for offline). Everything below used to share one catch that answered 401 "Token
+    // invalid", so a database that could not be reached for a few seconds signed people out although their token was
+    // fine. Now: 401 only for a token that is bad itself (jsonwebtoken's own errors) and for the answers of a database
+    // that DID answer ("User no longer exists"); every other failure is 503 "the check couldn't be made"
+    // (checkNotMade), and the person stays signed in.
+    let decoded;
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
+        decoded = jwt.verify(token, JWT_SECRET);
+    } catch (err) {
+        console.error("Auth Middleware Error:", err.message);
+        if (isTokenError(err)) return res.status(401).json({ message: "Token invalid" });
+        return checkNotMade(res);
+    }
+
+    try {
         // A refused sign-in's ticket (it only lists and logs out devices, routes/auth.routes.js) is never a login
         if (decoded?.purpose === DEVICE_TICKET_PURPOSE) {
             return res.status(401).json({ message: "Token invalid" });
@@ -343,7 +368,12 @@ export const isAuthenticated = async (req, res, next) => {
         next();
     } catch (err) {
         console.error("Auth Middleware Error:", err.message);
-        return res.status(401).json({ message: "Token invalid" });
+        // The token was good (checked above). What failed here is the check: the database connection, a read that
+        // timed out or threw, anything unexpected. Never a 401: the person is still signed in.
+        // (one thing here is the token's own fault: an id in it that is no id at all, which the read refuses before
+        // it asks the database. That token names nobody, so it stays the 401 it always was.)
+        if (err?.name === "CastError") return res.status(401).json({ message: "Token invalid" });
+        return checkNotMade(res);
     }
 };
 

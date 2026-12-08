@@ -2945,12 +2945,49 @@ export const streamAskAi = async (req, res) => {
             return res.end();
         }
 
+        // A message with no chat yet starts one (2a, below)
+        const startsChat = !isIncognito && !sessionId && !!body.question;
+        // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit).
+        // The rule is one function for every place a chat is made (services/plan-limits.service.js newChatAllowed)
+        // (asked here, in front of the day's message: until 2026-12-08 it was asked after one was taken, so a message
+        // refused for the plan's new chats still used up one of the day's messages, and so did each Retry)
+        if (startsChat) {
+            const chatCheck = await newChatAllowed(req.user, userEmail).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
+            if (!chatCheck.ok) {
+                // The answer's stream has already started here (its headers are sent), so the refusal goes
+                // down the stream as an error event, never as a second set of headers (that threw
+                // ERR_HTTP_HEADERS_SENT and the chat showed "The AI took too long", 2026-11-14)
+                const refusal = chatCheck.refusal;
+                if (res.headersSent) {
+                    res.write(`data: ${JSON.stringify({ type: "error", ...refusal })}
+
+`);
+                    res.end();
+                } else {
+                    res.writeHead(429, { "Content-Type": "application/json" });
+                    res.end(JSON.stringify(refusal));
+                }
+                return;
+            }
+        }
+
+        // An answer picked up again after a server restart (resumeTurn, below): the app sends the same message a
+        // second time. It was counted in the day's messages when it was first sent, so it is not counted again (such
+        // a request either goes on with that answer or ends with an error; it never starts a new one).
+        const picksUpAnswer = !!durableTurn && typeof body.resumeTurn === "string" && !!body.resumeTurn;
         // The plan's messages a day (Super Admin > Launch sets it for Free): each message the person sends counts;
         // woken turns, tasks, calls and system notes don't
-        if (req.user?._id && typeof body.question === "string" && body.question.trim() && !body.wakeUp && !body.taskOrigin && body.liveCall !== true && !body.question.trim().startsWith("[SYSTEM:")) {
+        // A message the server refuses costs none of the day's (owner, 2026-12-08). So the day's message is taken
+        // last, after every check that can still refuse the message before anything of it is kept (as voice mode
+        // does, ai-voice.controller.js), and the refusals that can only come later, once the chat's project and the
+        // model are known (Projects switched off; the usage check just before the model is asked), give it back:
+        // giveDayMessageBack. It gives back only a message this request really took, once.
+        let giveDayMessageBack = async () => false; // (nothing taken: nothing to give back)
+        if (req.user?._id && typeof body.question === "string" && body.question.trim() && !body.wakeUp && !body.taskOrigin && body.liveCall !== true && !body.question.trim().startsWith("[SYSTEM:") && !picksUpAnswer) {
             const dayPlan = await planOf(req.user).catch(() => null);
-            const { takeDailyMessage } = await import("../services/daily-messages.service.js");
+            const { takeDailyMessage, giveBackDailyMessage } = await import("../services/daily-messages.service.js");
             const day = dayPlan ? await takeDailyMessage(req.user._id, dayPlan) : { ok: true };
+            giveDayMessageBack = () => giveBackDailyMessage(req.user._id, day);
             if (!day.ok) {
                 const refusal = { error: `You've sent all ${day.limit} messages your ${dayPlan.name} plan allows today. They come back at midnight (India time), or upgrade your plan for more.`, code: "messages_cap_reached", plan: dayPlan.key };
                 if (res.headersSent) {
@@ -2967,7 +3004,7 @@ export const streamAskAi = async (req, res) => {
         }
 
         // 2a. If not incognito and no session exists, create one
-        if (!isIncognito && !sessionId && body.question) {
+        if (startsChat) {
             let initialTitle = body.question;
             let skipAutoTitle = false;
             
@@ -2981,28 +3018,8 @@ export const streamAskAi = async (req, res) => {
             } else {
                 initialTitle = initialTitle.length > 50 ? initialTitle.substring(0, 47) + "..." : initialTitle;
             }
-            
-            // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit).
-            // The rule is one function for every place a chat is made (services/plan-limits.service.js newChatAllowed)
-            {
-                const chatCheck = await newChatAllowed(req.user, userEmail).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
-                if (!chatCheck.ok) {
-                    // The answer's stream has already started here (its headers are sent), so the refusal goes
-                    // down the stream as an error event, never as a second set of headers (that threw
-                    // ERR_HTTP_HEADERS_SENT and the chat showed "The AI took too long", 2026-11-14)
-                    const refusal = chatCheck.refusal;
-                    if (res.headersSent) {
-                        res.write(`data: ${JSON.stringify({ type: "error", ...refusal })}
 
-`);
-                        res.end();
-                    } else {
-                        res.writeHead(429, { "Content-Type": "application/json" });
-                        res.end(JSON.stringify(refusal));
-                    }
-                    return;
-                }
-            }
+            // (the plan's number of new chats was asked above, in front of the day's message)
             const session = await createSession(userEmail, initialTitle, hideFromUser);
             if (session) {
                 sessionId = session.id;
@@ -3036,7 +3053,7 @@ export const streamAskAi = async (req, res) => {
 
         // Going on with an answer after a server restart: the app asks for the same answer again (resumeTurn), its
         // rounds saved in Redis replace a fresh start, and the user's message isn't saved a second time
-        if (durableTurn && typeof body.resumeTurn === "string" && body.resumeTurn) {
+        if (picksUpAnswer) { // (no message of the day was taken for it, above: nothing to give back if it ends here)
             const { loadTurnState } = await import("../services/turn-state.service.js");
             const saved = await loadTurnState(body.resumeTurn);
             if (saved && saved.userId === String(userId) && saved.sessionId === String(sessionId) && Array.isArray(saved.conversation) && saved.conversation.length) {
@@ -3257,6 +3274,7 @@ You are currently talking to Nikhil Shinde (nikhil.shinde@classgrid.in), the CRE
         // Feature flags: a chat that belongs to a project is refused while Projects are off (the message may not say so
         // itself; the chat's project is known only here). The answer has started streaming, so it ends with the error.
         if (isProjectChat && flagsOff.has("projects")) {
+            await giveDayMessageBack(); // (refused: it costs none of the day's messages)
             res.write(`data: ${JSON.stringify({ type: "error", error: getFeatureFlagDefinition("projects").message, code: "feature_off", feature: "projects" })}\n\n`);
             return;
         }
@@ -7939,11 +7957,15 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         let quotaRemaining; // the user's tokens left (undefined = no limit); long answers continue only within it
         try {
             const check = firstCheck?.allowed ? firstCheck : await hasEnoughTokens(userId, orgId, 1, { paidOnly: fablePaidOnly, modelId: body.selectedModel });
+            // (a message refused here, or by the check failing below, costs none of the day's messages: the one taken
+            // where the message came in is given back)
             if (!check.allowed && check.paidOnly) {
+                await giveDayMessageBack();
                 res.write(`data: ${JSON.stringify({ type: "error", error: `${fableName} runs on paid AI credits only, and you don't have enough left for this message. Top up AI credits, or pick another model (your plan's limits work with every other model).` })}\n\n`);
                 return;
             }
             if (!check.allowed) {
+                await giveDayMessageBack();
                 const blocked = await quotaBlocked(check);
                 console.warn(`[AI-TOKEN] Blocked before the model call: nothing left, reason="${check.reason}"`);
                 // Same error text the client gets from the 429 response of part 1 ("ai_quota_exceeded|<reset>")
@@ -7997,6 +8019,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             playground("start", { question: String(body.question || "").slice(0, 300), model: typeof body.selectedModel === "string" ? body.selectedModel : "auto", spendable: liveMeter.spendable ?? null });
         } catch (err) {
             console.error("Quota check error:", err);
+            await giveDayMessageBack();
             res.write(`data: ${JSON.stringify({ type: "error", error: "We couldn't check your AI usage balance right now, so this message was not answered. Please try again in a minute." })}\n\n`);
             return;
         }

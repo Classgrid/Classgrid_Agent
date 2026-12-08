@@ -41,10 +41,11 @@ const voiceTurn = async (userId, plan) => (plan ? dailyMessageRefusal(await take
 
 test("typed messages and voice turns add to one count; the one past the plan's number is refused", async () => {
     store.clear();
-    assert.deepEqual(await typed("u1", FREE), { ok: true });
+    // (a take that was counted also says so, for giveBackDailyMessage: { ok: true, taken: true, day })
+    assert.equal((await typed("u1", FREE)).ok, true);
     assert.equal(await voiceTurn("u1", FREE), null);
     assert.equal(await messagesToday("u1"), 2, "the voice turn is in the day's count");
-    assert.deepEqual(await typed("u1", FREE), { ok: true });
+    assert.equal((await typed("u1", FREE)).ok, true);
     const refused = await voiceTurn("u1", FREE);
     assert.deepEqual(refused, {
         status: 429, code: "messages_cap_reached", plan: "free",

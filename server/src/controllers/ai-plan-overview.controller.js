@@ -16,6 +16,7 @@ import { freeWindow, weekCounters, tokenWindowEnd } from "../services/ai-credits
 import { resolveFeatureLimit, resolveResetPeriod, checkWhatsappLimit, formatPeriodLength } from "../services/ai-feature-limits.js";
 import { usedToday, dayKey } from "../services/plan-usage.service.js";
 import { chatsStartedSince, getUserGeneratedImages } from "../services/ai-chat.service.js";
+import { messagesToday, dailyMessageLimit, dailyMessagesResetAt } from "../services/daily-messages.service.js";
 
 const num = (v, fallback = null) => (v === undefined || v === null || v === "" ? fallback : (Number.isFinite(Number(v)) ? Number(v) : fallback));
 const lim = (v) => (v === Infinity ? -1 : num(v));
@@ -36,6 +37,8 @@ function nextIstMidnight() {
 // Every limit of a plan, as the Plan page lists them (the super admin's fields, nothing else)
 const PLAN_FIELDS = [
     "tokens_per_window", "window_reset_value", "window_reset_unit", "tokens_per_week", "chats_per_window", "chats_per_week",
+    // (the plan's messages a day: it was missing here, so the phone's Plan page always showed "No limit". Owner, 2026-12-08)
+    "messages_per_day",
     "claude_credits_per_week", "fable_share_percent", "models_allowed", "default_model", "thinking_modes", "context_tokens", "helpers_per_chat",
     "images_per_period", "images_reset_value", "images_reset_unit", "voice_replies_per_day", "voice_input_minutes_per_day",
     "call_minutes_per_period", "call_reset_value", "call_reset_unit", "calls_per_day", "call_max_minutes",
@@ -153,6 +156,11 @@ export async function planOverviewFor(userId) {
             // (the plan's own number, or null when it could not be read: never a number in its place. An app that
             // gets null holds the person to no count and the chat request has the last word.)
             files_per_message: await filesPerMessage(user).catch(() => null),
+            // The plan's messages a day, as they stand now (owner, 2026-12-08: the apps show the count). All three
+            // come from the count itself (services/daily-messages.service.js), so the apps show what the chat goes
+            // by: `used` is today's messages taken, `limit` the plan's number (null when the plan has no such limit:
+            // no plan row, or -1), `resets_at` the next midnight India time, when the count goes back to 0.
+            messages_today: { used: await messagesToday(user._id), limit: dailyMessageLimit(plan), resets_at: dailyMessagesResetAt().toISOString() },
             balance: {
                 topup: paidOk ? (user.ai_tokens?.ai_credits_balance || 0) : 0,
                 promotion: promoOk ? (user.ai_tokens?.promotion_credits_balance || 0) : 0,
