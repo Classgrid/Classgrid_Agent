@@ -115,3 +115,78 @@ test("a tool that fails still shows its step, as failed", async () => {
     assert.equal(steps.length, 1);
     assert.equal(steps[0].status, "error");
 });
+
+// ── view_project_file reads a file that is not in the project's folder (owner, 2026-12-08) ──
+// In a project's chat a full path outside the project's folder was refused and the chat showed "Could not open".
+const { outsideFolder, relativeInFolder, inFolderOrOutside } = await import("../src/utils/computer-file-steps.js");
+const ROOT = "C:\\Users\\name\\Lovable";
+
+test("which paths are outside the project's folder", () => {
+    // inside: paths with no drive letter, the folder itself, anything under it (any case, either slash, quoted)
+    for (const p of ["src/app.js", "./src/app.js", "", undefined, ROOT, ROOT + "\\\\", "c:/users/NAME/lovable/src/app.js", `"${ROOT}\\readme.md"`]) assert.equal(outsideFolder(ROOT, p), false, String(p));
+    // outside: another folder, another drive, a folder whose name only starts the same
+    for (const p of ["C:\\CLASSGRIDPLATFORM\\server\\src\\controllers\\auth.controller.js", "D:\\notes.txt", "C:\\Users\\name\\Lovable-old\\a.js", "C:/Users/name/Desktop/a.png"]) assert.equal(outsideFolder(ROOT, p), true, p);
+    // a cloud project has no folder on the computer: every full path is on the computer, a project path is not
+    assert.equal(outsideFolder("", "C:\\Users\\name\\Desktop\\a.png"), true);
+    assert.equal(outsideFolder("", "src/app.js"), false);
+    assert.equal(outsideFolder("", "/data/project/src/app.js"), false);
+});
+
+test("a full path inside the folder becomes the project's own path; every other path stays as it is", () => {
+    assert.equal(relativeInFolder(ROOT, ROOT + "\\src\\app.js"), "src/app.js");
+    assert.equal(relativeInFolder(ROOT + "\\\\", "c:/users/name/lovable/src/pages/Home.tsx"), "src/pages/Home.tsx");
+    assert.equal(relativeInFolder(ROOT, ROOT), ".");
+    assert.equal(relativeInFolder(ROOT, "src/app.js"), "src/app.js");
+    assert.equal(relativeInFolder(ROOT, "D:\\notes.txt"), "D:\\notes.txt");
+    assert.equal(relativeInFolder("", "C:\\a.txt"), "C:\\a.txt");
+});
+
+test("view_project_file: a file of the project is read as before, a file anywhere else with the read-any-file tool", async () => {
+    const calls = [];
+    const view = inFolderOrOutside(ROOT, {
+        inFolder: async (args, ...rest) => { calls.push(["project", args, rest]); return "in the project"; },
+        outside: async (args, ...rest) => { calls.push(["computer", args, rest]); return "on the computer"; },
+    });
+    const other = "C:\\CLASSGRIDPLATFORM\\server\\src\\controllers\\auth.controller.js";
+    assert.equal(await view({ path: other, start_line: 10, end_line: 40 }), "on the computer", "it was refused: Could not open");
+    assert.equal(await view({ path: "src/app.js" }), "in the project");
+    assert.equal(await view({ path: ROOT + "\\src\\app.js", start_line: 5 }, { fromHelper: true }), "in the project");
+    assert.equal(await view(undefined), "in the project", "no path: the project tool gives its own error");
+    assert.deepEqual(calls, [
+        ["computer", { path: other, start_line: 10, end_line: 40 }, []],
+        ["project", { path: "src/app.js" }, []],
+        ["project", { path: "src/app.js", start_line: 5 }, [{ fromHelper: true }]],
+        ["project", undefined, []],
+    ]);
+    // A cloud project's chat in the desktop app
+    const cloud = inFolderOrOutside("", { inFolder: async () => "cloud copy", outside: async () => "on the computer" });
+    assert.equal(await cloud({ path: "C:\\Users\\name\\Desktop\\a.png" }), "on the computer");
+    assert.equal(await cloud({ path: "src/app.js" }), "cloud copy");
+});
+
+test("the chat's view_project_file is set up this way, with both ways showing their step", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(new URL("../src/controllers/ai-chat.controller.js", import.meta.url), "utf8");
+    assert.ok(src.includes('llmConfig.toolHandlers.view_project_file = inFolderOrOutside(chatProject.location === "local" ? chatProject.localPath : "", {'));
+    assert.ok(src.includes('outside: showStep("view_project_file", (args, ctx) => readLocalFile(viewUser, { path: args?.path, start_line: args?.start_line, end_line: args?.end_line }'));
+});
+
+test("a cloud project's chat in the desktop app: every file tool takes a full path on the computer, asked first", async () => {
+    const fs = await import("node:fs");
+    const src = fs.readFileSync(new URL("../src/controllers/ai-chat.controller.js", import.meta.url), "utf8");
+    assert.ok(src.includes('if (chatProject && chatProject.location !== "local") {'));
+    assert.ok(src.includes('outside: askedThenShown(name, { show: showStep, ask: (args) => askComputerFile(askAs, args), run: (args) => runOnComputer(cloudUser, name, args, sessionId) }),'));
+    // acted out with the same parts
+    for (const tool of ["write_project_file", "edit_project_file", "search_project", "find_project_files", "list_project_files", "notebook_edit"]) {
+        const { steps, show } = chat();
+        const asked = [];
+        const handler = inFolderOrOutside("", {
+            inFolder: show(tool, async () => "cloud copy"),
+            outside: askedThenShown(tool, { show, ask: async (a) => { asked.push(a.path); return null; }, run: async () => "on the computer" }),
+        });
+        assert.equal(await handler({ path: NOTES }), "on the computer", tool);
+        assert.equal(await handler({ path: "src/app.js" }), "cloud copy", tool);
+        assert.deepEqual(asked, [NOTES], `${tool}: asked only for the file on the computer`);
+        assert.equal(steps.length, 2, `${tool}: both show their step`);
+    }
+});

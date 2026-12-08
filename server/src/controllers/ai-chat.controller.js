@@ -120,7 +120,7 @@ import { notStartedNote } from "../utils/helper-room.js";
 import { makeUserNotes, earlierMessages, turnWithEarlier } from "../utils/user-notes.js";
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
-import { askedThenShown } from "../utils/computer-file-steps.js";
+import { askedThenShown, inFolderOrOutside } from "../utils/computer-file-steps.js";
 import { isComputerJobCall } from "../utils/computer-job-id.js";
 import { comesBackText, limitStopNote, libraryFullNote, paidFromCreditsNote, notTranscribedText, helperLimitReport, READER_LIMIT_ERROR, usageUsedUpText, helpersBusyText, helpersNotInPlanText, helperModelWhy, helperModelNote, thinkingNotInPlanNote, contextCutNote } from "../utils/plan-words.js";
 import { parseHTML } from "linkedom";
@@ -7841,6 +7841,33 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     }
                     return outsideFolder(args, ...rest);
                 };
+            }
+        }
+        // A project's chat in the desktop app: view_project_file also reads a file that is not in the project's
+        // folder, by its full path (owner, 2026-12-08: it was refused and the chat showed "Could not open", so the AI
+        // read the file with a terminal command instead; utils/computer-file-steps.js inFolderOrOutside). A folder
+        // project: any full path outside its folder. A cloud project (no folder on this computer): any full path.
+        if (chatProject && llmConfig.toolHandlers.view_project_file) {
+            const viewUser = req.user?._id || req.user?.id;
+            const inProject = llmConfig.toolHandlers.view_project_file;
+            llmConfig.toolHandlers.view_project_file = inFolderOrOutside(chatProject.location === "local" ? chatProject.localPath : "", {
+                inFolder: stepWrapped.has(inProject) ? inProject : showStep("view_project_file", inProject),
+                outside: showStep("view_project_file", (args, ctx) => readLocalFile(viewUser, { path: args?.path, start_line: args?.start_line, end_line: args?.end_line }, { seesImages: ctx?.fromHelper ? false : modelSeesImages, chat: sessionId })),
+            });
+        }
+        // A cloud project's chat in the desktop app: the other file tools take a full path on the user's computer too
+        // (owner, 2026-12-08: "remove all this kind of block"). A folder project's chat already did (above); here a
+        // full path was sent to the cloud copy, which has no such path, and refused. On the computer the user is
+        // asked first, as in every other chat; a project path goes to the cloud copy as before.
+        if (chatProject && chatProject.location !== "local") {
+            const cloudUser = req.user?._id || req.user?.id;
+            for (const [name, askAs] of Object.entries(COMPUTER_FILE_TOOLS)) {
+                const inProject = llmConfig.toolHandlers[name];
+                if (!inProject) continue;
+                llmConfig.toolHandlers[name] = inFolderOrOutside("", {
+                    inFolder: stepWrapped.has(inProject) ? inProject : showStep(name, inProject),
+                    outside: askedThenShown(name, { show: showStep, ask: (args) => askComputerFile(askAs, args), run: (args) => runOnComputer(cloudUser, name, args, sessionId) }),
+                });
             }
         }
         if (body.clientApp === "desktop" && !awayTask) {
