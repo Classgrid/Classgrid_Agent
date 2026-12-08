@@ -1754,6 +1754,29 @@ function toChatMessage(m: any): ChatMessage {
 
 // The user's own message bubble: markdown they pasted (links, bold, inline code, lists) shows formatted.
 // Plain markdown only: raw HTML is skipped and unsafe links are removed by react-markdown.
+function fromChatMessage(m: ChatMessage): any {
+  let content = m.content;
+  if (m.role === "assistant") {
+    content = JSON.stringify({
+      classgrid_ai_message: true,
+      content: m.content,
+      thought: m.thought,
+      steps: m.steps,
+      sources: m.sources,
+      worked_ms: m.workedMs,
+      checkpoint: m.checkpoint
+    });
+  }
+  return {
+    id: m.id,
+    role: m.role,
+    content,
+    created_at: new Date(m.createdAt).toISOString(),
+    sender_email: m.senderEmail,
+    file_urls: m.fileUrls || m.attachments?.map(a => a.url) || []
+  };
+}
+
 export const USER_MD_COMPONENTS: any = {
   p: ({ children }: any) => <p className="m-0 [&+p]:mt-2">{children}</p>,
   a: ({ href, children }: any) => (
@@ -4861,7 +4884,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         // Reset the typing active ref so the queue engine can proceed
         wordTypingActiveRef.current = false;
       }
-    }, 33);
+    }, 100);
 
     return () => clearInterval(interval);
   }, []);
@@ -6201,7 +6224,12 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       // Desktop app: keep the finished chat on this computer (a moment later, so the server has saved the answer)
       const finishedChat = keepChatId;
       touchChat(finishedChat); // (its answer landed: the chat is the newest in the list)
-      if (finishedChat && keepsChatCopies()) window.setTimeout(() => { void syncChatCopy(finishedChat); }, 1500);
+      if (finishedChat && keepsChatCopies()) window.setTimeout(() => {
+        setMessages(currentMessages => {
+          void syncChatCopy(finishedChat, currentMessages.map(fromChatMessage));
+          return currentMessages;
+        });
+      }, 1500);
       if (keepsChatCopies()) window.setTimeout(() => { void syncComputerMemory(session?.user); }, 2500);
       if (!isStale() && !superseded()) setSubmitting(false);
     }
@@ -8831,6 +8859,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     </>
   );
 }
+
 
 
 
