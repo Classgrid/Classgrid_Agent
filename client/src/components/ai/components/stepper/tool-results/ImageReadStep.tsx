@@ -96,6 +96,7 @@ export function ImageReadStep({ tool, args, result, status, text }: ImageReadSte
                 <img
                   src={src}
                   alt={fileName}
+                  loading="lazy"
                   onError={() => setBroken(true)}
                   className={cn('max-h-[280px] max-w-full rounded-lg border border-slate-200 dark:border-[#2a2a2a] object-contain bg-slate-50 dark:bg-[#111]', loading && 'animate-pulse')}
                 />

@@ -1034,7 +1034,7 @@ export function markCheckpoint(id: string, change: CheckpointState) {
   window.dispatchEvent(new CustomEvent(CHECKPOINT_STATE_EVENT, { detail: { id, state: next } }));
 }
 
-export function FilesChangedSummary({ steps, checkpoint, sessionId }: { steps: Step[]; checkpoint?: string; sessionId?: string }) {
+export const FilesChangedSummary = React.memo(function FilesChangedSummary({ steps, checkpoint, sessionId }: { steps: Step[] | undefined; checkpoint?: string; sessionId?: string }) {
   const [open, setOpen] = useState(false);
   const [cpState, setCpState] = useState<CheckpointState>(() => readCheckpointState(checkpoint));
   const byFile = new Map<string, FileChange>();
@@ -1097,7 +1097,7 @@ export function FilesChangedSummary({ steps, checkpoint, sessionId }: { steps: S
       )}
     </div>
   );
-}
+});
 
 // A file the AI names in its answer (`src/App.tsx`, `calculator.ts:25`, `logger.ts#L10-20`), shown as a link that
 // opens it in the Project Mode editor at that line. Only in Project Mode; elsewhere it stays normal code.

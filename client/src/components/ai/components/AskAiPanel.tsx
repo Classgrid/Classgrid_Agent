@@ -1116,7 +1116,7 @@ function answerPlainText(content: string): string {
 // above the chat box is ReadingBar.tsx (the phone app's player, on the website too from 2026-11-16).
 const READ_ALOUD = import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1";
 
-function MessageActions({ content, messageId, onReply, time }: { content: string; messageId: string, onReply?: () => void, time?: number }) {
+const MessageActions = React.memo(function MessageActions({ content, messageId, onReply, time }: { content: string; messageId: string, onReply?: () => void, time?: number }) {
   const [copied, setCopied] = useState(false);
   // This answer's reading, while it is on (a reading heard to its end is over for this button: the bar offers "play again")
   const reading = useReadingOf(messageId);
@@ -1373,7 +1373,7 @@ function MessageActions({ content, messageId, onReply, time }: { content: string
       )}
     </>
   );
-}
+}, (prev, next) => prev.content === next.content && prev.messageId === next.messageId && prev.time === next.time);
 
 const preprocessLaTeX = (content: string) => {
   if (!content) return "";
@@ -2336,6 +2336,81 @@ registerMentionItems("builtin", [
 function notifyDesktop(body: string, kind: "aiFinished" | "needsYou" | "gridMessages" = "aiFinished") {
   showDesktopNotification(kind, body);
 }
+const GeneratedImageCard = React.memo(function GeneratedImageCard({ marker, messageId, partIndex }: { marker: string, messageId: string, partIndex: number }) {
+  const isQueued = marker.includes("[IMAGE_GENERATION_QUEUED");
+  const isError = marker.includes("[IMAGE_GENERATION_ERROR");
+  const isComplete = marker.includes("[IMAGE_GENERATION_COMPLETE");
+
+  let prompt = "Image generation";
+  let url = "";
+
+  if (isQueued || isError) {
+    prompt = marker.match(/\[IMAGE_GENERATION(?:_QUEUED|_ERROR):\s*(.*?)\]/)?.[1] || prompt;
+  } else if (isComplete) {
+    let match = marker.match(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*\|\s*(https?:\/\/.*?)\]/);
+    if (!match) {
+      const oldMatch = marker.match(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*:\s*(https?:\/\/.*?)\]/);
+      if (oldMatch) match = oldMatch;
+    }
+    if (match) {
+      prompt = match[1];
+      url = match[2];
+    }
+  }
+
+  const [isImgLoaded, setIsImgLoaded] = React.useState(false);
+  const [imgRatio, setImgRatio] = React.useState(1);
+
+  const imgBoxWidth = imgRatio >= 1 ? Math.min(520, Math.round(320 * imgRatio)) : Math.min(320, Math.round(480 * imgRatio));
+
+  return (
+    <div className="mb-2 mt-1 w-full" style={{ maxWidth: imgBoxWidth }}>
+      <ImageGeneration
+        status={isError ? "error" : (isComplete && isImgLoaded) ? "complete" : "generating"}
+        size="fluid"
+        showStatus={false}
+        resolution=""
+        aspectRatio={imgRatio}
+      >
+        {isComplete && url && (
+          <>
+            {!isImgLoaded && (
+              <img
+                src={url}
+                alt=""
+                loading="lazy"
+                style={{ display: 'none' }}
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  if (el.naturalWidth > 0 && el.naturalHeight > 0) setImgRatio(el.naturalWidth / el.naturalHeight);
+                  setIsImgLoaded(true);
+                }}
+                onError={() => {
+                  setIsImgLoaded(true);
+                }}
+              />
+            )}
+            {isImgLoaded && (
+              <DocsImageViewer
+                images={[{ id: `gen-${messageId}-${partIndex}`, src: url, alt: prompt }]}
+                renderThumbnails={(images, openImage) => (
+                  <img
+                    src={images[0].src}
+                    alt={images[0].alt}
+                    loading="lazy"
+                    className="w-full h-full object-cover rounded-xl cursor-zoom-in hover:opacity-95 transition-opacity"
+                    onClick={(e) => openImage(images[0], e)}
+                  />
+                )}
+              />
+            )}
+          </>
+        )}
+      </ImageGeneration>
+    </div>
+  );
+});
+
 export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow", initialMessages, autoFocus = true, readOnly = false, hideClearChat = false, overlayWidth, onOverlayWidthChange, onOverlayResizingChange, inputHeader, studioMenu = false }: AskAiPanelProps) {
   const { data: user } = useCurrentUser();
   const session = user ? { user } : null;
@@ -5884,7 +5959,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   const step = updatedSteps[actualIndex];
                   if (step.type === 'tool') {
                     const isError = event.result && typeof event.result === 'string' && (event.result.trim().startsWith('Error:') || event.result.trim().startsWith('ERROR:') || event.result.trim().startsWith('FAILED:'));
-                    updatedSteps[actualIndex] = { ...step, status: isError ? 'error' : 'success', result: event.result };
+                    let res = event.result;
+                    if (typeof res === 'string' && res.length > 15000) {
+                      res = res.slice(0, 15000) + `\n\n...[TRUNCATED] (Output was ${Math.round(res.length / 1024)} KB. The agent read it all, but it is shortened here to save memory.)`;
+                    }
+                    updatedSteps[actualIndex] = { ...step, status: isError ? 'error' : 'success', result: res };
                   } else if (step.type === 'thought') {
                     updatedSteps[actualIndex] = { ...step, status: 'success' };
                   }
@@ -6731,94 +6810,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               {message.content.includes("[IMAGE_GENERATION") ? (() => {
                                 // One reply can mix text and images: the text before/after each image marker is shown too, so the AI can
                                 // keep writing after an image (it used to show only the image and hide everything else).
-                                const renderImageCard = (marker: string, partIndex: number) => {
-                                const isQueued = marker.includes("[IMAGE_GENERATION_QUEUED");
-                                const isError = marker.includes("[IMAGE_GENERATION_ERROR");
-                                const isComplete = marker.includes("[IMAGE_GENERATION_COMPLETE");
-
-                                let prompt = "Image generation";
-                                let url = "";
-
-                                if (isQueued || isError) {
-                                  prompt = marker.match(/\[IMAGE_GENERATION(?:_QUEUED|_ERROR):\s*(.*?)\]/)?.[1] || prompt;
-                                } else if (isComplete) {
-                                  // Try pipe separator first (new format), then fall back to colon (old format)
-                                  let match = marker.match(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*\|\s*(https?:\/\/.*?)\]/);
-                                  if (!match) {
-                                    // Old format: split on last https:// occurrence
-                                    const oldMatch = marker.match(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*:\s*(https?:\/\/.*?)\]/);
-                                    if (oldMatch) match = oldMatch;
-                                  }
-                                  if (match) {
-                                    prompt = match[1];
-                                    url = match[2];
-                                  }
-                                }
-
-                                // Track whether this specific image has loaded in the browser
-                                const imgKey = `img-loaded-${message.id}-${partIndex}`;
-                                const isImgLoaded = (window as any)[imgKey] === true;
-                                // The picture's own shape (width / height), known once it has loaded: the box takes it, so a
-                                // tall poster or a wide banner is shown whole instead of cut to a square. A square stays
-                                // 320px wide as before; a wide picture is shown wider (up to 520px); a tall one is never
-                                // taller than 480px.
-                                const imgRatio: number = Number((window as any)[`${imgKey}-ratio`]) || 1;
-                                const imgBoxWidth = imgRatio >= 1 ? Math.min(520, Math.round(320 * imgRatio)) : Math.min(320, Math.round(480 * imgRatio));
-
-                                return (
-                                  <div key={`img-${partIndex}`} className="mb-2 mt-1 w-full" style={{ maxWidth: imgBoxWidth }}>
-                                    <ImageGeneration
-                                      status={isError ? "error" : (isComplete && isImgLoaded) ? "complete" : "generating"}
-                                      size="fluid"
-                                      showStatus={false}
-                                      resolution=""
-                                      aspectRatio={imgRatio}
-                                    >
-                                      {isComplete && url && (
-                                        <>
-                                          {/* Hidden img to trigger browser load; once loaded, re-render shows the image */}
-                                          {!isImgLoaded && (
-                                            <img
-                                              src={url}
-                                              alt=""
-                                              style={{ display: 'none' }}
-                                              onLoad={(e) => {
-                                                const el = e.currentTarget;
-                                                if (el.naturalWidth > 0 && el.naturalHeight > 0) (window as any)[`${imgKey}-ratio`] = el.naturalWidth / el.naturalHeight;
-                                                (window as any)[imgKey] = true;
-                                                // Force a re-render by dispatching a tiny state update
-                                                setMessages(prev => [...prev]);
-                                              }}
-                                              onError={() => {
-                                                (window as any)[imgKey] = true;
-                                                setMessages(prev => [...prev]);
-                                              }}
-                                            />
-                                          )}
-                                          {isImgLoaded && (
-                                            <DocsImageViewer
-                                              images={[{ id: `gen-${message.id}-${partIndex}`, src: url, alt: prompt }]}
-                                              renderThumbnails={(images, openImage) => (
-                                                <img
-                                                  src={images[0].src}
-                                                  alt={images[0].alt}
-                                                  className="w-full h-full object-cover rounded-xl cursor-zoom-in hover:opacity-95 transition-opacity"
-                                                  onClick={(e) => openImage(images[0], e)}
-                                                />
-                                              )}
-                                            />
-                                          )}
-                                        </>
-                                      )}
-                                    </ImageGeneration>
-                                  </div>
-                                );
-                                                              };
                                 const parts = message.content.split(/(\[IMAGE_GENERATION_(?:QUEUED|ERROR|COMPLETE):[\s\S]*?\])/);
                                 const lastTextIndex = parts.reduce((last, part, i) => (!part.startsWith("[IMAGE_GENERATION_") && part.trim() ? i : last), -1);
                                 return (
                                   <>
-                                    {parts.map((part, i) => part.startsWith("[IMAGE_GENERATION_") ? renderImageCard(part, i) : part.trim() ? (
+                                    {parts.map((part, i) => part.startsWith("[IMAGE_GENERATION_") ? <GeneratedImageCard key={`img-${i}`} marker={part} messageId={message.id} partIndex={i} /> : part.trim() ? (
                                       <AssistantMessageContent
                                         key={`txt-${i}`}
                                         content={part}
@@ -6948,6 +6944,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                       <img
                                         src={img.src}
                                         alt={img.alt}
+                                        loading="lazy"
                                         className={cn("absolute inset-0 h-full w-full transition-transform duration-300 group-hover:scale-105", images.length === 1 && !message.content ? "relative object-contain" : "object-cover")}
                                       />
                                       <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 dark:group-hover:bg-white/10 transition-colors" />

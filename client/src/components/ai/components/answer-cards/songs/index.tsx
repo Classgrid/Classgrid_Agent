@@ -46,6 +46,7 @@ function YouTubePlayer({ videoId, title }: { videoId: string; title: string }) {
         title={title || 'YouTube player'}
         src={`https://www.youtube-nocookie.com/embed/${videoId}?autoplay=1&rel=0`}
         className="h-full w-full border-0"
+        loading="lazy"
         allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
         allowFullScreen
       />
