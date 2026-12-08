@@ -89,13 +89,28 @@ UsageMark.updateOne = async (f, update) => {
     return { acknowledged: true };
 };
 
+// The Library's own check for attached files that never reached storage (controllers/ai-library.controller.js): here
+// it takes away the files named in neverArrived, and keeps who it was asked about and since when
+let neverArrived = [];
+let dropAsked = [];
+mock.module("../src/controllers/ai-library.controller.js", {
+    namedExports: {
+        dropUploadsThatNeverArrived: async (userId, since) => {
+            dropAsked.push([String(userId), new Date(since).getTime()]);
+            const n = files.length;
+            files = files.filter((f) => !neverArrived.includes(f._id));
+            return n - files.length;
+        },
+    },
+});
+
 const { messageFiles, filesPerMessage, checkUploadAllowed, uploadsLeft, countUploads, resetUploadWindow, realSizeDecision, forgetPlans } = await import("../src/services/plan-limits.service.js");
 
 const person = (plan = "free", more = {}) => ({ _id: A, role: "user", email: "someone@example.com", plan: { id: plan, status: "active" }, ...more });
 let nextId = 1;
 const upload = (at, more = {}) => { const f = { _id: `file-${nextId++}`, user_id: A, source: "uploaded", created_at: new Date(at), size_bytes: MB, ...more }; files.push(f); return f; };
 const mark = (at, key = `gone-${nextId++}`, who = A) => marks.push({ kind: "upload", who, at: new Date(at), key });
-const reset = () => { files = []; marks = []; windows = new Map(); libraryDown = false; marksDown = false; plansOn = true; forgetPlans(); };
+const reset = () => { files = []; marks = []; windows = new Map(); neverArrived = []; dropAsked = []; libraryDown = false; marksDown = false; plansOn = true; forgetPlans(); };
 /** Where this person's running window began, as the service kept it (ms), or null */
 const windowStart = (who = A) => windows.get(`upload-window:${who}`)?.at?.getTime() ?? null;
 // (reason: which limit refused: the file's size, the window's count, or the Library's room)
@@ -229,6 +244,25 @@ test("Reset Limit gives the uploads back: a fresh window begins, and what was up
     upload(ago(HOUR), { user_id: B }); upload(ago(HOUR), { user_id: B }); upload(ago(HOUR), { user_id: B });
     assert.equal(await uploadsLeft(person("free", { _id: B })), 0);
     assert.equal(await resetUploadWindow(null), false);
+});
+
+// (owner, 2026-12-08: a file whose sending broke on the way still used one of the plan's uploads)
+test("before the window refuses, the attached files that never reached storage are taken away and it is counted again", async () => {
+    reset();
+    const first = upload(ago(3 * HOUR)); const lost = upload(ago(2 * HOUR));
+    // With room left nothing is asked
+    assert.deepEqual(await checkUploadAllowed(person(), MB), { ok: true });
+    assert.deepEqual(dropAsked, []);
+    upload(ago(2 * HOUR));
+    // Used up, and every file really arrived: refused as before
+    assert.equal((await checkUploadAllowed(person(), MB)).ok, false);
+    assert.deepEqual(dropAsked, [[A, first.created_at.getTime()]], "asked about this person's window");
+    // Used up, and one of the three never arrived: it is not an upload, so there is room for one
+    neverArrived = [lost._id];
+    assert.deepEqual(await checkUploadAllowed(person(), MB), { ok: true });
+    assert.equal(await uploadsLeft(person()), 1);
+    // ...but not for two
+    assert.deepEqual(await checkUploadAllowed(person(), MB, { files: 2, inLibrary: false }), refusal("You can upload 3 files every 5 hours on your Free plan, and 1 more right now. Send fewer files, or upgrade your plan for more."));
 });
 
 test("a deleted file still counts: the mark it left is in the count, and in the time the sentence gives", async () => {

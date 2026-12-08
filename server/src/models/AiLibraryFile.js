@@ -44,6 +44,12 @@ const aiLibraryFileSchema = new mongoose.Schema({
   // straight to storage, so size_bytes starts as the size the app stated; the first time a message carries the file
   // the real size is read and kept (controllers/ai-library.controller.js checkRealSizes). null = not read yet.
   size_checked_at: { type: Date, default: null },
+  // When storage was seen to hold the file (owner, 2026-12-08). A file attached in the chat gets its row when the app
+  // asks for the upload link, before a byte is sent: when the sending then broke, the row stayed and was counted as an
+  // upload. Storage is asked whether the file is there (controllers/ai-library.controller.js settleArrivals): a file
+  // that is there gets this date and is never asked about again, one that is not there loses its row uncounted.
+  // null = not asked yet.
+  arrived_at: { type: Date, default: null },
   source: { type: String, enum: ['uploaded', 'generated'], default: 'uploaded' },
   // The This PC folder it was added into with "Add a folder" (AiLibraryFolder); null = under Uploaded
   folder_id: { type: mongoose.Schema.Types.ObjectId, ref: 'AiLibraryFolder', default: null },

@@ -224,6 +224,30 @@ export async function r2ObjectSize(fileIdentifier, bucket = R2_BUCKET_NAME) {
 }
 
 /**
+ * Is this object in R2? (owner, 2026-12-08: a file whose upload broke on the way was still counted as an upload.)
+ * A HEAD request: nothing is downloaded.
+ *   true   storage has it
+ *   false  storage answered that there is no such object (only then: a file is never called missing on a guess)
+ *   null   storage did not answer, or answered something else: not known
+ * Never throws.
+ * @param {string} fileIdentifier - The public URL or the object Key
+ * @param {string} bucket - Another bucket of the same R2 account, when the file was not put in the usual one
+ */
+export async function r2ObjectExists(fileIdentifier, bucket = R2_BUCKET_NAME) {
+    try {
+        let key = String(fileIdentifier || '');
+        if (key.startsWith('http')) key = new URL(key).pathname.replace(/^\/+/, '');
+        if (!key) return null;
+        await r2Client.send(new HeadObjectCommand({ Bucket: bucket || R2_BUCKET_NAME, Key: key }), { abortSignal: AbortSignal.timeout(5000) });
+        return true;
+    } catch (err) {
+        const status = err?.$metadata?.httpStatusCode;
+        if (status === 404 || err?.name === 'NotFound' || err?.name === 'NoSuchKey') return false;
+        return null;
+    }
+}
+
+/**
  * Deletes every object whose key starts with `prefix` (a deleted account's own folder, "<userId>/"), 1000 at a time.
  * Resolves the number of objects deleted. The prefix must name a folder (end in "/"), so a short prefix can never
  * empty the bucket. `bucket`: another bucket of the same R2 account, when the files were not put in the usual one.

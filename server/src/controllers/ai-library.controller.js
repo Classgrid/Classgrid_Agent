@@ -297,6 +297,7 @@ export async function checkRealSizes(user, urls) {
     try { return /^https?:\/\//i.test(u) ? decodeURIComponent(new URL(u).pathname.replace(/^\/+/, '')) : ''; } catch { return ''; }
   }).filter((k) => CHAT_UPLOAD_KEY.test(k)))];
   if (!userId || !keys.length) return { ok: true };
+  await countLateArrivals(userId, keys);
   try {
     const rows = await AiLibraryFile.find({ user_id: userId, source: 'uploaded', file_key: { $in: keys }, size_checked_at: null })
       .select('file_key size_bytes source created_at').lean();
@@ -331,6 +332,126 @@ export async function checkRealSizes(user, urls) {
     return { ok: true };
   }
 }
+
+// ── An attached file that never reached storage is not an upload (owner, 2026-12-08) ──
+// A file attached in the chat gets its Library row when the app asks for the upload link (ai-chat.controller.js
+// uploadChatImage), before a byte is sent, and the plan's "files you can upload" counts those rows. When the sending
+// then broke (the connection dropped, the app was closed), the row stayed: a file that was never uploaded used one of
+// the plan's places and showed in the Library as a file that opens nothing. Storage is the one that knows, so it is
+// asked:
+//   - the app says an upload did not go through (POST /api/ai/upload/not-sent, uploadNotSent below);
+//   - an app that could not say so (closed in the middle, or an older version): the person's unsettled rows are asked
+//     about when the plan's window would refuse them (dropUploadsThatNeverArrived below), once the file can no longer
+//     be on its way.
+// How long after the link was given a file can still be on its way: the link lives an hour, and a big file begun in
+// its last minutes is given half an hour more to finish.
+const UPLOAD_ON_ITS_WAY_MS = 90 * 60 * 1000;
+// (storage is asked about this many files at a time, and about this many in one go)
+const ARRIVALS_AT_ONCE = 20;
+const ARRIVALS_IN_ONE_GO = 100;
+
+/**
+ * Asks storage whether these attached files are really there and settles each row:
+ *   there      the row gets arrived_at and is never asked about again
+ *   not there  the row is taken away without being counted (it is as if the upload had never been asked for), and an
+ *              "upload_gone" mark keeps its key: should a message carry that very file later and storage have it then
+ *              (the link was used after all), it is counted as the upload it was (countLateArrivals below)
+ *   not known  (storage did not answer) nothing changes: a file is never taken away on a guess
+ * rows: the person's own rows made by the chat's attach button. Resolves how many rows were taken away.
+ */
+async function settleArrivals(userId, rows) {
+  if (!userId || !rows?.length) return 0;
+  const [{ r2ObjectExists }, { recordUsageMarks, forgetUsageMarks }] = await Promise.all([import('../config/r2Client.js'), import('../models/UsageMark.js')]);
+  if (typeof r2ObjectExists !== 'function') return 0;
+  let removed = 0;
+  for (let i = 0; i < rows.length; i += ARRIVALS_AT_ONCE) {
+    const batch = rows.slice(i, i + ARRIVALS_AT_ONCE);
+    const there = await Promise.all(batch.map((row) => r2ObjectExists(row.file_key).catch(() => null)));
+    // (storage is not answering: the rest is left for another time)
+    if (there.every((t) => t === null)) break;
+    for (const [j, row] of batch.entries()) {
+      if (there[j] === true) {
+        await AiLibraryFile.updateOne({ _id: row._id }, { $set: { arrived_at: new Date() } }).catch(() => {});
+        continue;
+      }
+      if (there[j] !== false) continue;
+      await recordUsageMarks([{ kind: 'upload_gone', who: String(userId), at: row.created_at || new Date(), key: row.file_key }]);
+      try {
+        await deleteForGood(row, userId, { counted: false });
+        removed += 1;
+      } catch (err) {
+        // (the row is still there and still counted: nothing is remembered about it)
+        await forgetUsageMarks('upload_gone', [row.file_key]);
+        console.error('Error taking away an upload that never arrived:', err?.message || err);
+      }
+    }
+  }
+  if (removed) libraryChanged(userId);
+  return removed;
+}
+
+/**
+ * The person's attached files that never arrived are taken away uncounted: the rows since `since` (the start of the
+ * plan's upload window) that nobody settled yet and whose file can no longer be on its way. Asked by the plan's upload
+ * check when it would refuse (services/plan-limits.service.js checkUploadAllowed), so nobody is locked out by files
+ * that were never uploaded. Resolves how many rows were taken away. Never throws.
+ */
+export async function dropUploadsThatNeverArrived(userId, since) {
+  if (!userId) return 0;
+  try {
+    const rows = await AiLibraryFile.find({
+      user_id: userId, source: 'uploaded', arrived_at: null, size_checked_at: null, file_key: /^ai-chat-uploads\//,
+      created_at: { $gte: new Date(since || 0), $lte: new Date(Date.now() - UPLOAD_ON_ITS_WAY_MS) },
+    }).select('file_key size_bytes source created_at').limit(ARRIVALS_IN_ONE_GO).lean();
+    return await settleArrivals(userId, rows);
+  } catch (err) {
+    console.error('Error in dropUploadsThatNeverArrived:', err?.message || err);
+    return 0;
+  }
+}
+
+/**
+ * A file that was taken away as never arrived ("upload_gone") and that a message carries after all: when storage has
+ * it now, it is counted as the upload it was (an upload mark dated when it was asked for), so saying "it was not sent"
+ * and then using the link anyway is never a way around the plan's count. Never throws.
+ */
+async function countLateArrivals(userId, keys) {
+  try {
+    const { default: UsageMark, recordUsageMarks, forgetUsageMarks } = await import('../models/UsageMark.js');
+    const gone = await UsageMark.find({ kind: 'upload_gone', who: String(userId), key: { $in: keys } }).select('key at').lean();
+    if (!gone.length) return;
+    const { r2ObjectExists } = await import('../config/r2Client.js');
+    if (typeof r2ObjectExists !== 'function') return;
+    for (const mark of gone) {
+      if ((await r2ObjectExists(mark.key).catch(() => null)) !== true) continue;
+      await recordUsageMarks([{ kind: 'upload', who: String(userId), at: mark.at, key: `late:${mark.key}` }]);
+      await forgetUsageMarks('upload_gone', [mark.key]);
+    }
+  } catch (err) {
+    console.error('Error in countLateArrivals:', err?.message || err);
+  }
+}
+
+/**
+ * POST /api/ai/upload/not-sent { url } (or { fileKey }): the app says an attached file's upload did not go through
+ * (the connection dropped, it was stopped). Storage is asked: a file that is not there loses its row uncounted, one
+ * that is there after all stays and counts. Answers { ok: true, counted }: whether the file still counts as an upload.
+ */
+export const uploadNotSent = async (req, res) => {
+  try {
+    const userId = req.user?._id;
+    const given = String(req.body?.url || req.body?.publicUrl || req.body?.fileKey || '');
+    let key = '';
+    try { key = /^https?:\/\//i.test(given) ? decodeURIComponent(new URL(given).pathname.replace(/^\/+/, '')) : given; } catch { key = ''; }
+    if (!userId || !CHAT_UPLOAD_KEY.test(key)) return res.status(400).json({ error: 'No such upload' });
+    const row = await AiLibraryFile.findOne({ user_id: userId, source: 'uploaded', file_key: key }).select('file_key size_bytes source created_at').lean();
+    const removed = row ? await settleArrivals(userId, [row]) : 0;
+    return res.status(200).json({ ok: true, counted: !!row && !removed });
+  } catch (error) {
+    console.error('Error in uploadNotSent:', error);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+};
 
 export const deleteFromLibrary = async (req, res) => {
   try {

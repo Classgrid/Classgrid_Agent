@@ -9,7 +9,11 @@ import mongoose from "mongoose";
 
 // ("upload_window": one per person, dated when their running upload window began (plan-limits.service.js
 // uploadsInWindow); it is never counted as an upload)
-export const MARK_KINDS = ["chat", "upload", "upload_window"];
+// ("upload_gone": an attached file whose upload never reached storage, so its Library row was taken away without
+// being counted (controllers/ai-library.controller.js settleArrivals). Its key is the file's storage key and its date
+// is when the upload was asked for. It is never counted; it is only looked up when a message later carries that very
+// file: if storage has it then after all, it is counted as the upload it was.)
+export const MARK_KINDS = ["chat", "upload", "upload_window", "upload_gone"];
 /** How long a mark is kept after its date (longer than any window a plan counts in) */
 export const MARK_KEPT_DAYS = 35;
 const DAY_MS = 24 * 60 * 60 * 1000;

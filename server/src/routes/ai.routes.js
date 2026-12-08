@@ -314,6 +314,9 @@ router.get("/shared/:shareId", getPublicShare);
 
 // R2 Image Upload for Chat
 router.post("/upload", isAuthenticated, requireChatOnboarding, uploadChatImage);
+// The app says an attached file's upload did not go through: a file that never reached storage is not counted as an
+// upload and leaves the Library (controllers/ai-library.controller.js uploadNotSent)
+router.post("/upload/not-sent", isAuthenticated, requireChatOnboarding, async (req, res) => (await import("../controllers/ai-library.controller.js")).uploadNotSent(req, res));
 router.post("/sessions/:id/online", isAuthenticated, takeChatOnline);
 
 // Top-up Routes

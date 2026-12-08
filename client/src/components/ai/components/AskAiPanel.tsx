@@ -384,6 +384,42 @@ async function getPresignedUrlForAskAiFile(name: string, type: string, size: num
     return { error: "Network error getting upload URL" };
   }
 }
+// An attached file whose sending did not go through is not an upload (owner, 2026-12-08). The server counts a file in
+// the plan's "files you can upload" when it gives the upload link (getPresignedUrlForAskAiFile above), before a byte
+// is sent: when the sending then broke (the connection dropped), the file was still counted and stayed in the Library
+// as a file that opens nothing. The server is told (POST /api/ai/upload/not-sent): it looks in storage, and a file
+// that is not there is taken back, uncounted. The connection is often still down in the moment the upload breaks, so
+// the telling is tried again a few times; whatever never gets through, the server finds out by itself later.
+const NOT_SENT_RETRIES_MS = [5_000, 20_000, 60_000, 180_000];
+function tellUploadNotSent(publicUrl: string, attempt = 0): void {
+  if (!publicUrl || publicUrl === "mock") return;
+  const again = () => {
+    if (attempt < NOT_SENT_RETRIES_MS.length) setTimeout(() => tellUploadNotSent(publicUrl, attempt + 1), NOT_SENT_RETRIES_MS[attempt]);
+  };
+  try {
+    const base = typeof import.meta !== "undefined" && import.meta.env ? (import.meta.env.VITE_API_URL || "https://api.classgrid.in") : "";
+    fetchWithRescue(`${base}/api/ai/upload/not-sent`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ url: publicUrl })
+    }).then((res) => { if (!res.ok && res.status >= 500) again(); }).catch(again);
+  } catch { again(); }
+}
+/** PUTs a file to the upload link the server gave. When it does not go through, the server is told (above) and this throws. */
+async function putToUploadLink(result: { uploadUrl: string; publicUrl: string }, body: Blob, type: string, signal?: AbortSignal): Promise<void> {
+  let put: Response;
+  try {
+    put = await fetch(result.uploadUrl, { method: "PUT", body, headers: { "Content-Type": type }, ...(signal ? { signal } : {}) });
+  } catch (err) {
+    tellUploadNotSent(result.publicUrl);
+    throw err;
+  }
+  if (!put.ok) {
+    tellUploadNotSent(result.publicUrl);
+    throw new Error(`Upload failed (${put.status})`);
+  }
+}
 // How many attached files the chat box uploads at the same time (owner, 2026-12-07: "allow 10 at a time")
 const UPLOADS_AT_ONCE = 10;
 async function checkAiUploadRateLimit(_count: number): Promise<{ allowed: boolean; reason?: string }> {
@@ -1209,12 +1245,7 @@ function MessageActions({ content, messageId, onReply, time }: { content: string
             await new Promise(r => setTimeout(r, 1000));
             fileUrls.push(result.publicUrl);
           } else {
-            const uploadRes = await fetch(result.uploadUrl, {
-              method: "PUT",
-              body: file,
-              headers: { "Content-Type": file.type }
-            });
-            if (!uploadRes.ok) throw new Error("Upload to R2 failed");
+            await putToUploadLink(result, file, file.type);
             fileUrls.push(result.publicUrl);
           }
         }
@@ -3467,14 +3498,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           // Simulate a network upload delay for the mock
           await new Promise(resolve => setTimeout(resolve, 2000));
         } else {
-          // A stuck upload fails after 2 minutes instead of loading forever
-          const put = await fetch(result.uploadUrl, {
-            method: "PUT",
-            body: small || newFile.file,
-            headers: { "Content-Type": sent.type },
-            signal: AbortSignal.timeout(120_000),
-          });
-          if (!put.ok) throw new Error(`Upload failed (${put.status})`);
+          // A stuck upload fails after 2 minutes instead of loading forever. (An upload that does not go through is
+          // not counted in the plan's uploads: putToUploadLink tells the server.)
+          await putToUploadLink(result, small || newFile.file, sent.type, AbortSignal.timeout(120_000));
         }
 
         // Mark as done and save URL
@@ -4967,8 +4993,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           continue;
         }
         if (result.uploadUrl !== "mock") {
-          const uploadRes = await fetch(result.uploadUrl, { method: "PUT", body: file, headers: { "Content-Type": file.type } });
-          if (!uploadRes.ok) throw new Error("Upload to R2 failed");
+          await putToUploadLink(result, file, file.type);
         }
         fileUrls.push(result.publicUrl);
       }

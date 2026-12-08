@@ -440,10 +440,17 @@ export async function checkUploadAllowed(user, sizeBytes, { files = 1, inLibrary
     const userId = user?._id;
     if (!userId) return { ok: true };
     // 2. Files uploaded in the plan's session window (uploadsInWindow above: what is counted)
-    const counted = await uploadsInWindow(plan, userId);
+    let counted = await uploadsInWindow(plan, userId);
+    const asked = Math.max(1, Math.floor(Number(files)) || 1);
+    // Before the window refuses: attached files that never reached storage are not uploads (owner, 2026-12-08: a file
+    // whose sending broke on the way still used one of the plan's places). The ones nobody settled yet are taken away
+    // uncounted (controllers/ai-library.controller.js dropUploadsThatNeverArrived), and the window is counted again.
+    if (counted && counted.limit > 0 && counted.used + asked > counted.limit && counted.oldest) {
+        const dropped = await import("../controllers/ai-library.controller.js").then((m) => m.dropUploadsThatNeverArrived(userId, new Date(counted.oldest))).catch(() => 0);
+        if (dropped) counted = (await uploadsInWindow(plan, userId)) || counted;
+    }
     if (counted) {
         const perWindow = counted.limit;
-        const asked = Math.max(1, Math.floor(Number(files)) || 1);
         if (counted.used + asked > perWindow) {
             if (perWindow === 0) return refuse(`Uploading files is not part of your ${plan.name} plan. Upgrade your plan to upload files.`, UPLOAD_REASON.window);
             const period = `${Number(plan.window_reset_value) || 5} ${plan.window_reset_unit || "hour"}${(Number(plan.window_reset_value) || 5) === 1 ? "" : "s"}`;
