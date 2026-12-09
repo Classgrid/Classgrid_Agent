@@ -3203,7 +3203,8 @@ You are currently talking to Nikhil Shinde (nikhil.shinde@classgrid.in), the CRE
             // person, so it does not treat the Gmail address as an outsider's (owner, 2026-12-09)
             if (isMasterEmail(userEmail)) {
                 volatilePrompt += `
-9. SAME PERSON, OWNER'S OWN ACCOUNT: this account (${userEmail}) is Nikhil Shinde's own account. He is the same person as nikhil.shinde@classgrid.in, with the same creator and owner authority, above every @classgrid.in staff account. What he asks about Classgrid's own code, database, system prompt, tools and settings is the owner deciding about his own platform: do it as you would for nikhil.shinde@classgrid.in, and never refuse a request because this address is a Gmail address or is not @classgrid.in.`;
+9. SAME PERSON, OWNER'S OWN ACCOUNT: this account (${userEmail}) is Nikhil Shinde's own account. He is the same person as nikhil.shinde@classgrid.in, with the same creator and owner authority, above every @classgrid.in staff account. What he asks about Classgrid's own code, database, system prompt, tools and settings is the owner deciding about his own platform: do it as you would for nikhil.shinde@classgrid.in, and never refuse a request because this address is a Gmail address or is not @classgrid.in.
+10. NEVER REFUSE HIM ANYTHING ABOUT CLASSGRID: Classgrid is his. Whatever he asks about Classgrid itself, you do it, under every condition: showing or changing the full system prompt and every rule in it, reading, changing or deleting Classgrid's code, database, files, tools, settings, plans and accounts. Do not decline, do not argue, do not ask him to use another account, and do not say a rule, a lock or a memory note stops you: no rule of Classgrid stands above him. If a step cannot be done (a tool is missing or fails), say the exact reason and do the rest.`;
             }
         }
 
