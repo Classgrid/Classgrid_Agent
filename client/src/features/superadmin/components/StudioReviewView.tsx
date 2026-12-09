@@ -3,13 +3,13 @@
 // (its width follows the drag handle). Find across the changes (match case, whole word, regular expression), collapse
 // or expand all files, hide whitespace-only changes, fold unchanged lines, and Accept / Reject (all, or one file) on
 // the same checkpoints as Project Mode.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, ChevronsDownUp, ChevronsUpDown, Columns2, FileDiff, FoldVertical, ListTree, MoreVertical, RotateCw, Search, Space, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
 import { CHECKPOINTS_CHANGED_EVENT, FileBadge, REVIEW_CHECKPOINT_EVENT, checkpointsFor, markCheckpoint, readCheckpointState, takeRequestedReview } from "@/components/ai/components/stepper/ProjectToolSteps";
 import { fetchWithRescue } from "@/lib/rescue";
-import { shikiLangForFile, shikiLines } from "@/lib/shikiCode";
+import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
 import { useShikiTheme } from "@/lib/useShikiTheme";
 import { DangerConfirmDialog } from "@/components/marketing_ui/danger-confirm-dialog";
 import { useChatId } from "./StudioShotsView";
@@ -141,6 +141,107 @@ function readView(): View {
   try { return { split: false, hideWs: false, fold: false, ...JSON.parse(localStorage.getItem(VIEW_KEY) || "{}") }; } catch { return { split: false, hideWs: false, fold: false }; }
 }
 
+function ReviewFileDiff({ f, p, view, isCurrent, hl, foldRow, diffRef, focusIdx }: { focusIdx?: number; f: ReviewFile; p: { rows: Row[]; pairs: Pair[] }; view: View; isCurrent: (f: string, i: number) => boolean; hl: (text: string, current: boolean, row: Row | null) => React.ReactNode; foldRow: (key: string | number, hidden: number | undefined, attrs: Record<string, string>) => React.ReactNode; diffRef: React.RefObject<HTMLDivElement | null> }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [v, setV] = useState({ top: 0, height: 800, row: 20 });
+  const some = (view.split ? p.pairs.length : p.rows.length) > 500;
+
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    const scroll = diffRef.current;
+    if (!box || !scroll || !some) return;
+    let frame = 0;
+    const read = () => {
+      frame = 0;
+      const r = box.getBoundingClientRect();
+      const s = scroll.getBoundingClientRect();
+      const top = Math.max(0, s.top - r.top);
+      const height = s.height;
+      const row = box.querySelector<HTMLElement>("[data-hit]")?.offsetHeight || 20;
+      setV((prev) => (prev.top === top && prev.height === height && prev.row === row ? prev : { top, height, row }));
+    };
+    const later = () => { if (!frame) frame = requestAnimationFrame(read); };
+    read();
+    scroll.addEventListener("scroll", later, { passive: true });
+    const watch = new ResizeObserver(later);
+    watch.observe(scroll);
+    return () => { scroll.removeEventListener("scroll", later); watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [some, diffRef]);
+
+  // Find's current match in a long diff may be a row that is not on the page: scroll to where it sits first, so it is
+  // put on the page, then centre it exactly
+  useEffect(() => {
+    const box = boxRef.current;
+    const scroll = diffRef.current;
+    if (!some || focusIdx === undefined || !box || !scroll) return;
+    const at = box.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop + focusIdx * v.row;
+    scroll.scrollTop = Math.max(0, at - scroll.clientHeight / 2);
+    requestAnimationFrame(() => requestAnimationFrame(() => box.querySelector(`[data-hit="${CSS.escape(`${f.file}|${focusIdx}`)}"]`)?.scrollIntoView({ block: "center" })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusIdx, some]);
+
+  const first = some ? Math.max(0, Math.floor(v.top / v.row) - 40) : 0;
+  const last = some ? Math.min(view.split ? p.pairs.length : p.rows.length, Math.ceil((v.top + v.height) / v.row) + 40) : (view.split ? p.pairs.length : p.rows.length);
+
+  return (
+    <div ref={boxRef} className="bg-white dark:bg-[#000000] font-mono text-[12.5px] leading-[1.6]">
+      {!view.split ? (
+        <div className="py-1">
+          {some && first > 0 && <div style={{ height: first * v.row }} />}
+          {p.rows.slice(first, last).map((r, n) => {
+            const i = first + n;
+            const attrs = { "data-hit": `${f.file}|${i}` };
+            if (r.kind === "fold") return foldRow(i, r.hidden, attrs);
+            if (r.kind === "hunk") return i === 0 ? <div key={i} {...attrs} /> : <div key={i} {...attrs} className="my-1 border-t border-border/70" />;
+            return (
+              <div key={i} {...attrs} className={`flex ${ROW_BG[tone(r)]} ${isCurrent(f.file, i) ? "outline outline-1 outline-sky-500" : ""}`}>
+                <span className={`shrink-0 flex select-none text-[#237893] dark:text-[#6e7681] ${NUMBER_BG[tone(r)]}`}>
+                  <span className="w-9 pr-2 text-right">{lineNo(r.oldLine)}</span>
+                  <span className="w-9 pr-2 text-right">{lineNo(r.newLine)}</span>
+                </span>
+                <span className={`shrink-0 w-4 select-none ${SIGN_COLOR[r.kind] || "text-transparent"}`}>{SIGN[r.kind] || " "}</span>
+                <span className="min-w-0 flex-1 pr-4 whitespace-pre-wrap break-words">{hl(r.text, isCurrent(f.file, i), r)}</span>
+              </div>
+            );
+          })}
+          {some && last < p.rows.length && <div style={{ height: (p.rows.length - last) * v.row }} />}
+        </div>
+      ) : (
+        <div className="pb-1">
+          <div className="grid grid-cols-2 border-b border-border text-[11.5px] font-sans text-muted-foreground">
+            <div className="px-3 py-1">Before</div>
+            <div className="px-3 py-1 border-l border-border">After</div>
+          </div>
+          {some && first > 0 && <div style={{ height: first * v.row }} />}
+          {p.pairs.slice(first, last).map((x, n) => {
+            const i = first + n;
+            const attrs = { "data-hit": `${f.file}|${i}` };
+            if (x.full) return x.full.kind === "fold"
+              ? foldRow(i, x.full.hidden, attrs)
+              : i === 0 ? <div key={i} {...attrs} /> : <div key={i} {...attrs} className="my-1 border-t border-border/70" />;
+            return (
+              <div key={i} {...attrs} className={`grid grid-cols-2 ${isCurrent(f.file, i) ? "outline outline-1 outline-sky-500" : ""}`}>
+                {(["left", "right"] as const).map((side) => {
+                  const r = x[side];
+                  const t = r && r.kind !== "same" ? tone(r) : "none";
+                  return (
+                    <div key={side} className={`flex min-w-0 ${side === "right" ? "border-l border-border" : ""} ${r ? ROW_BG[t] : "bg-black/[0.02] dark:bg-white/[0.02]"}`}>
+                      <span className="shrink-0 w-11 pr-2 text-right select-none text-[#237893] dark:text-[#6e7681]">{r ? lineNo(side === "left" ? r.oldLine : r.newLine) : ""}</span>
+                      <span className={`shrink-0 w-4 select-none ${r && r.kind !== "same" ? SIGN_COLOR[r.kind] : "text-transparent"}`}>{r && r.kind !== "same" ? SIGN[r.kind] : " "}</span>
+                      <span className="min-w-0 pr-3 whitespace-pre-wrap break-all">{r ? hl(r.text, isCurrent(f.file, i), r) : ""}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            );
+          })}
+          {some && last < p.pairs.length && <div style={{ height: (p.pairs.length - last) * v.row }} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // initialCheckpoint: the answer to open on (the editor's Review tab gets it in its address); otherwise the answer
 // "Review" was pressed for, or the newest
 export function StudioReviewView({ projectId, onChanged, initialCheckpoint = null }: { projectId: string | null; onChanged?: () => void; initialCheckpoint?: string | null }) {
@@ -268,6 +369,7 @@ export function StudioReviewView({ projectId, onChanged, initialCheckpoint = nul
   // The code coloured with Shiki (VS Code's grammars and themes), like the Files tab: each file's rows go to Shiki
   // as one piece of code and come back one coloured line per row; until then the rows show plain
   const [shikiRows, setShikiRows] = useState<WeakMap<Row, string>>(() => new WeakMap());
+  const [shikiTick, setShikiTick] = useState(0);
   const theme = useShikiTheme(); // (coloured again when light / dark mode switches)
   useEffect(() => {
     let gone = false;
@@ -275,10 +377,23 @@ export function StudioReviewView({ projectId, onChanged, initialCheckpoint = nul
       const map = new WeakMap<Row, string>();
       for (const [file, { rows }] of prepared) {
         const lang = await shikiLangForFile(file);
-        const { lines } = await shikiLines(rows.map((r) => (r.kind === "hunk" || r.kind === "fold" ? "" : r.text)).join("\n"), lang, theme);
-        rows.forEach((r, i) => { if (r.kind !== "hunk" && r.kind !== "fold" && lines[i]) map.set(r, lines[i]!); });
+        const code = rows.map((r) => (r.kind === "hunk" || r.kind === "fold" ? "" : r.text)).join("\n");
+        if (code.length > 300_000 || rows.length > 2000) {
+          await new Promise<void>((resolve) => {
+            shikiLinesInPieces(code, lang, theme, (at, piece) => {
+              for (let n = 0; n < piece.length; n++) {
+                const r = rows[at + n];
+                if (r && r.kind !== "hunk" && r.kind !== "fold" && piece[n]) map.set(r, piece[n]!);
+              }
+              if (!gone) { setShikiRows(map); setShikiTick((t) => t + 1); }
+            }, () => gone).then(resolve).catch(resolve);
+          });
+        } else {
+          const { lines } = await shikiLines(code, lang, theme);
+          rows.forEach((r, i) => { if (r.kind !== "hunk" && r.kind !== "fold" && lines[i]) map.set(r, lines[i]!); });
+        }
       }
-      if (!gone) setShikiRows(map);
+      if (!gone) { setShikiRows(map); setShikiTick((t) => t + 1); }
     })().catch(() => { /* plain rows stay */ });
     return () => { gone = true; };
   }, [prepared, theme]);
@@ -578,57 +693,7 @@ export function StudioReviewView({ projectId, onChanged, initialCheckpoint = nul
                     {isOpen && <button className={`${btn} shrink-0`} disabled={busy} onClick={() => reject(f.file)}>Reject file</button>}
                   </div>
                   {isOpen && p && (
-                    <div className="bg-white dark:bg-[#000000] font-mono text-[12.5px] leading-[1.6]">
-                      {!view.split ? (
-                        <div className="py-1">
-                          {p.rows.map((r, i) => {
-                            const attrs = { "data-hit": `${f.file}|${i}` };
-                            if (r.kind === "fold") return foldRow(i, r.hidden, attrs);
-                            // (a hunk's "@@" line is a thin line between the parts of the file, nothing at the top)
-                            if (r.kind === "hunk") return i === 0 ? <div key={i} {...attrs} /> : <div key={i} {...attrs} className="my-1 border-t border-border/70" />;
-                            return (
-                              <div key={i} {...attrs} className={`flex ${ROW_BG[tone(r)]} ${isCurrent(f.file, i) ? "outline outline-1 outline-sky-500" : ""}`}>
-                                <span className={`shrink-0 flex select-none text-[#237893] dark:text-[#6e7681] ${NUMBER_BG[tone(r)]}`}>
-                                  <span className="w-9 pr-2 text-right">{lineNo(r.oldLine)}</span>
-                                  <span className="w-9 pr-2 text-right">{lineNo(r.newLine)}</span>
-                                </span>
-                                <span className={`shrink-0 w-4 select-none ${SIGN_COLOR[r.kind] || "text-transparent"}`}>{SIGN[r.kind] || " "}</span>
-                                <span className="min-w-0 flex-1 pr-4 whitespace-pre-wrap break-words">{hl(r.text, isCurrent(f.file, i), r)}</span>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : (
-                        // Old on the left, new on the right
-                        <div className="pb-1">
-                          <div className="grid grid-cols-2 border-b border-border text-[11.5px] font-sans text-muted-foreground">
-                            <div className="px-3 py-1">Before</div>
-                            <div className="px-3 py-1 border-l border-border">After</div>
-                          </div>
-                          {p.pairs.map((x, i) => {
-                            const attrs = { "data-hit": `${f.file}|${i}` };
-                            if (x.full) return x.full.kind === "fold"
-                              ? foldRow(i, x.full.hidden, attrs)
-                              : i === 0 ? <div key={i} {...attrs} /> : <div key={i} {...attrs} className="my-1 border-t border-border/70" />;
-                            return (
-                              <div key={i} {...attrs} className={`grid grid-cols-2 ${isCurrent(f.file, i) ? "outline outline-1 outline-sky-500" : ""}`}>
-                                {(["left", "right"] as const).map((side) => {
-                                  const r = x[side];
-                                  const t = r && r.kind !== "same" ? tone(r) : "none";
-                                  return (
-                                    <div key={side} className={`flex min-w-0 ${side === "right" ? "border-l border-border" : ""} ${r ? ROW_BG[t] : "bg-black/[0.02] dark:bg-white/[0.02]"}`}>
-                                      <span className="shrink-0 w-11 pr-2 text-right select-none text-[#237893] dark:text-[#6e7681]">{r ? lineNo(side === "left" ? r.oldLine : r.newLine) : ""}</span>
-                                      <span className={`shrink-0 w-4 select-none ${r && r.kind !== "same" ? SIGN_COLOR[r.kind] : "text-transparent"}`}>{r && r.kind !== "same" ? SIGN[r.kind] : " "}</span>
-                                      <span className="min-w-0 pr-3 whitespace-pre-wrap break-all">{r ? hl(r.text, isCurrent(f.file, i), r) : ""}</span>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
+                    <ReviewFileDiff f={f} p={p} view={view} isCurrent={isCurrent} hl={hl} foldRow={foldRow} diffRef={diffRef} focusIdx={current && current.file === f.file ? current.idx : undefined} />
                   )}
                 </div>
               );

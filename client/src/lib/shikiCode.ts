@@ -64,4 +64,37 @@ export async function shikiLines(code: string, lang: string, theme = shikiTheme(
   return { style: pre.getAttribute("style") || "", lines: [...pre.querySelectorAll("code > .line")].map((l) => l.outerHTML) };
 }
 
+/**
+ * A long file coloured a piece at a time, so the page is never held up: `onPiece(firstLine, lines)` gets each piece's
+ * lines (same `<span class="line">` HTML as shikiLines), and the next piece goes on from where the last one ended
+ * (Shiki's grammar state), so a comment or string spanning two pieces is still coloured right. `stop()` true ends it.
+ */
+export async function shikiLinesInPieces(
+  code: string,
+  lang: string,
+  theme: string,
+  onPiece: (firstLine: number, lines: string[]) => void,
+  stop: () => boolean,
+  piece = 300,
+): Promise<void> {
+  const { codeToTokens, getLastGrammarState } = await import("shiki");
+  const all = code.split("\n");
+  let state: any = undefined;
+  for (let at = 0; at < all.length; at += piece) {
+    if (stop()) return;
+    const part = all.slice(at, at + piece).join("\n");
+    // (a line longer than this, like minified code, is left uncoloured: colouring it costs far more than it shows)
+    const opts: any = { lang, theme, grammarState: state, tokenizeMaxLineLength: 5000 };
+    const res = await codeToTokens(part, opts);
+    state = res.grammarState ?? (await (getLastGrammarState as any)(part, opts));
+    if (stop()) return;
+    onPiece(at, res.tokens.map((line) => `<span class="line">${line.map((t) => {
+      const f = t.fontStyle && t.fontStyle > 0 ? t.fontStyle : 0; // (-1 = not set)
+      const style = `${t.color ? `color:${t.color};` : ""}${f & 1 ? "font-style:italic;" : ""}${f & 2 ? "font-weight:bold;" : ""}${f & 4 ? "text-decoration:underline;" : ""}`;
+      return style ? `<span style="${style}">${escapeHtml(t.content)}</span>` : escapeHtml(t.content);
+    }).join("")}</span>`));
+    await new Promise((r) => setTimeout(r, 0)); // (the page gets its turn between pieces: scrolling stays smooth)
+  }
+}
+
 export const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");

@@ -117,7 +117,9 @@ export function LocalTerminalView({ term }: { term: LocalTerm }) {
     const fit = new FitAddon();
     xterm.loadAddon(fit);
     xterm.open(box);
-    const sizeUp = () => { try { fit.fit(); d.termResize(term.id, xterm.cols, xterm.rows); } catch { /* hidden */ } };
+    // (a shell tab hidden behind another has no size: fitting it then would shrink the shell to 2 columns, so its
+    // output wraps at every letter; it is fitted again when it shows)
+    const sizeUp = () => { if (!box.clientWidth || !box.clientHeight) return; try { fit.fit(); d.termResize(term.id, xterm.cols, xterm.rows); } catch { /* hidden */ } };
     sizeUp();
     const before = kept.get(term.id);
     if (before) xterm.write(before);

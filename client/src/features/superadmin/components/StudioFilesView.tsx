@@ -1,6 +1,6 @@
 // Studio Mode's Files tab: the picked project's files (from GitHub, or the sandbox for a project without a repo),
 // a folder tree and a code view with line numbers, side by side on a wide pane with a drag line between them.
-import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DocsImageViewer } from "@/components/ai/components/DocsImageViewer";
 import { FILE_DRAG_TYPE } from "@/components/ai/components/stepper/ProjectToolSteps";
 
@@ -17,6 +17,7 @@ import { useShikiTheme } from "@/lib/useShikiTheme";
 import { Check, ChevronRight, Copy, Download, Folder, FolderOpen, FolderTree, Link2, ListTree, MessageSquare, MoreVertical, PanelLeft, PanelRight, Plus, Quote, RotateCw, Search, X } from "lucide-react";
 import { StudioSearchPalette } from "./StudioSearchPalette";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
+import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
 import { fetchWithRescue } from "@/lib/rescue";
 import { addCodeNote, CODE_COMMENTS_SAVED_EVENT, lineLabel, removeCodeNote, updateCodeNote, useCodeNotes, type CodeNote } from "./studioCodeNotes";
 import { listLocalFiles, localFolderOf, readLocalFile } from "../utils/localProject";
@@ -422,7 +423,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
                 <span className="absolute inline-flex size-full rounded-full bg-sky-400 opacity-75 animate-ping" />
                 <span className="relative inline-flex size-1.5 rounded-full bg-sky-400" />
               </span>
-              <span className="truncate">Writing {[...writing][0].split("/").pop()}{writing.size > 1 ? ` +${writing.size - 1}` : ""}</span>
+              <span className="truncate">Writing {[...writing][0]?.split("/").pop()}{writing.size > 1 ? ` +${writing.size - 1}` : ""}</span>
             </motion.span>
           )}
         </AnimatePresence>
@@ -781,32 +782,38 @@ const isOldVersion = (e: unknown) => /dynamically imported module|Importing a mo
 function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
   const reduce = useReducedMotion();
   // Shiki colours code with VS Code's own rules and its Dark+ / Light+ themes; it loads only when a file opens
-  const [html, setHtml] = useState<string | null>(null);
   const [oldVersion, setOldVersion] = useState(false);
   const theme = useShikiTheme(); // (coloured again when light / dark mode switches)
-  useEffect(() => {
-    setHtml(null);
-    if (file.content === undefined || file.content.length > 300_000) return;
-    let gone = false;
-    import("shiki")
-      .then(async ({ codeToHtml }) => {
-        const lang = await shikiLang(file.path);
-        try {
-          return await codeToHtml(file.content!, { lang, theme });
-        } catch (e) {
-          if (isOldVersion(e) && !gone) setOldVersion(true);
-          return codeToHtml(file.content!, { lang: "text", theme });
-        }
-      })
-      .then((out) => { if (!gone) setHtml(out); })
-      .catch((e) => { if (isOldVersion(e) && !gone) setOldVersion(true); });
-    return () => { gone = true; };
-  }, [file.content, file.path, theme]);
   const textRows = useMemo(() => (file.content === undefined ? [] : file.content.split("\n")), [file.content]);
   const lines = textRows.length;
+  const some = lines > 2000;
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800, row: 20 });
   const from = file.startLine || 0;
   const to = file.endLine || file.startLine || 0;
+
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !some) return;
+    let frame = 0;
+    let hidden = false;
+    let lastTop = 0;
+    const read = () => {
+      frame = 0;
+      if (!box.clientHeight) { hidden = true; return; }
+      if (hidden) { hidden = false; if (box.scrollTop !== lastTop) box.scrollTop = lastTop; }
+      lastTop = box.scrollTop;
+      const row = box.querySelector<HTMLElement>("[data-row]")?.offsetHeight || 20;
+      setView((v) => (v.top === box.scrollTop && v.height === box.clientHeight && v.row === row ? v : { top: box.scrollTop, height: box.clientHeight, row }));
+    };
+    const later = () => { if (!frame) frame = requestAnimationFrame(read); };
+    read();
+    box.addEventListener("scroll", later, { passive: true });
+    const watch = new ResizeObserver(later);
+    watch.observe(box);
+    return () => { box.removeEventListener("scroll", later); watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [some, file.content]);
+
   useEffect(() => {
     const box = scrollRef.current;
     if (!from || !box) return;
@@ -814,18 +821,32 @@ function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
     const chunk = [...box.querySelectorAll<HTMLElement>("[data-chunk]")].reverse().find((el) => Number(el.dataset.chunk) <= from);
     const top = chunk ? chunk.offsetTop + (from - Number(chunk.dataset.chunk)) * 20 : 8 + (from - 1) * 20;
     box.scrollTop = Math.max(0, top - 68);
-  }, [from, html, file.content]);
+  }, [from, file.content]);
 
-  // Shiki's code split into its lines, so comment boxes can sit between them
-  const shiki = useMemo(() => {
-    if (!html) return null;
-    try {
-      const pre = new DOMParser().parseFromString(html, "text/html").querySelector("pre");
-      if (!pre) return null;
-      const attr = (name: string) => (pre.getAttribute(name) || "").replace(/"/g, "&quot;");
-      return { open: `<pre class="${attr("class")}" style="${attr("style")}"><code>`, rows: [...pre.querySelectorAll("code > .line")].map((l) => l.outerHTML) };
-    } catch { return null; }
-  }, [html]);
+  const [coloured, setColoured] = useState<{ lines: string[]; for: string; open: string } | null>(null);
+  useEffect(() => {
+    if (file.content === undefined) return;
+    let off = false;
+    const key = `${theme}:${file.path}`;
+    const code = file.content.replace(/\r\n/g, "\n");
+    if (some || file.content.length > 300_000) {
+      const got: string[] = [];
+      shikiLangForFile(file.path)
+        .then((lang) => lang === "text" ? undefined : shikiLinesInPieces(code, lang, theme, (at, piece) => {
+          for (let n = 0; n < piece.length; n++) got[at + n] = piece[n]!;
+          setColoured({ lines: got.slice(), for: key, open: `<pre class="shiki ${theme}" style="background-color:transparent;color:inherit"><code>` });
+        }, () => off))
+        .catch((e) => { if (isOldVersion(e) && !off) setOldVersion(true); });
+      return () => { off = true; };
+    }
+    shikiLangForFile(file.path)
+      .then((lang) => (lang === "text" ? null : shikiLines(code, lang, theme)))
+      .then((block) => { if (!off && block) setColoured({ lines: block.lines, for: key, open: `<pre class="shiki ${theme}" style="background-color:transparent;color:inherit"><code>` }); })
+      .catch((e) => { if (isOldVersion(e) && !off) setOldVersion(true); });
+    return () => { off = true; };
+  }, [file.content, file.path, theme, some]);
+  
+  const shiki = coloured && coloured.for === `${theme}:${file.path}` && (some || coloured.lines.length === lines) ? { open: coloured.open, rows: coloured.lines } : null;
 
   // Comments and quotes: select lines, then Comment (a box under them) or Quote (a chip above the chat input, also Ctrl+L)
   const allNotes = useCodeNotes();
@@ -973,18 +994,30 @@ function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
           <div className="min-w-max py-2">
             {chunks.map(([s, e]) => {
               const zone = zones.get(e);
+              // A long file (over 2,000 lines) puts only the lines near the view on the page; the lines above and below
+              // are empty room of the same height (20px a line), so the scroll bar, the marks and the comment boxes stay
+              // where they were. Until 2026-12-09 every line was on the page and a big file lagged the whole app.
+              const winFirst = Math.max(1, Math.floor(view.top / 20) - 60);
+              const winLast = Math.ceil((view.top + view.height) / 20) + 60;
+              const vs = some ? Math.max(s, winFirst) : s;
+              const ve = some ? Math.min(e, winLast) : e;
+              const off = vs > ve; // (none of this block's lines are near the view)
+              // (a long file is coloured a piece at a time from the top: a block shows coloured once all its lines are)
+              const colourOk = !!shiki && (!some || shiki.rows.length >= ve);
               return (
                 <Fragment key={s}>
-                  <div data-chunk={s} className="relative flex">
+                  <div data-chunk={s} className="relative flex" style={some ? (off ? { height: (e - s + 1) * 20 } : { paddingTop: (vs - s) * 20, paddingBottom: (e - ve) * 20 }) : undefined}>
+                    {!off && <>
                     {marks.filter((m) => m.e >= s && m.s <= e).map((m, i) => (
                       <div key={i} aria-hidden className={`pointer-events-none absolute left-0 right-0 ${m.soft ? "bg-[#264f78]/[0.12] dark:bg-[#264f78]/25" : "bg-[#264f78]/25 dark:bg-[#264f78]/40"}`} style={{ top: (Math.max(m.s, s) - s) * 20, height: (Math.min(m.e, e) - Math.max(m.s, s) + 1) * 20 }} />
                     ))}
                     <div className="sticky left-0 shrink-0 pl-3 pr-4 text-right text-[#237893] dark:text-[#6e7681] select-none bg-white dark:bg-[#1e1e1e]" style={{ minWidth: gutterW }}>
-                      {Array.from({ length: Math.max(e - s + 1, 0) }, (_, i) => <div key={i} className={from && s + i >= from && s + i <= to ? "text-foreground" : undefined}>{s + i}</div>)}
+                      {Array.from({ length: Math.max(ve - vs + 1, 0) }, (_, i) => <div key={vs + i} className={from && vs + i >= from && vs + i <= to ? "text-foreground" : undefined}>{vs + i}</div>)}
                     </div>
-                    {shiki
-                      ? <div data-code-start={s} className="pr-6 [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_pre]:whitespace-pre [&_code]:font-mono" dangerouslySetInnerHTML={{ __html: `${shiki.open}${shiki.rows.slice(s - 1, e).join("\n")}</code></pre>` }} />
-                      : <pre data-code-start={s} className="pr-6 whitespace-pre text-foreground/90">{chunks.length === 1 ? file.content : textRows.slice(s - 1, e).join("\n")}</pre>}
+                    {colourOk
+                      ? <div data-code-start={vs} className="pr-6 [&_pre]:!bg-transparent [&_pre]:!m-0 [&_pre]:!p-0 [&_pre]:whitespace-pre [&_code]:font-mono" dangerouslySetInnerHTML={{ __html: `${shiki!.open}${shiki!.rows.slice(vs - 1, ve).join("\n")}</code></pre>` }} />
+                      : <pre data-code-start={vs} className="pr-6 whitespace-pre text-foreground/90">{chunks.length === 1 && !some ? file.content : textRows.slice(vs - 1, ve).join("\n")}</pre>}
+                    </>}
                   </div>
                   {zone && (
                     <div className="sticky left-0 flex flex-col gap-1.5 py-1.5 pr-3" style={{ width: viewW || undefined, paddingLeft: gutterW }}>

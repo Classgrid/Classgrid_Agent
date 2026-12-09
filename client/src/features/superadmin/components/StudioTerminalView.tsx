@@ -146,55 +146,60 @@ export function StudioTerminalView({ entries, onClear }: { entries: TerminalEntr
           </div>
         </div>
       )}
-      {shownTerm ? <LocalTerminalView key={shownTerm.id} term={shownTerm} /> : (<>
-      <div className="shrink-0 flex items-center gap-2 h-9 px-3 border-b border-border">
-        <span className="text-[12px] text-muted-foreground">Agent terminal</span>
-        {entries.some((x) => x.status === "running") && (
-          <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
-            <span className="relative flex size-1.5">
-              <span className="absolute inline-flex size-full rounded-full bg-sky-400 opacity-75 animate-ping" />
-              <span className="relative inline-flex size-1.5 rounded-full bg-sky-400" />
+      {visible.map((t) => (
+        <div key={t.id} className={shownTerm?.id === t.id ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+          <LocalTerminalView term={t} />
+        </div>
+      ))}
+      <div className={!shownTerm ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+        <div className="shrink-0 flex items-center gap-2 h-9 px-3 border-b border-border">
+          <span className="text-[12px] text-muted-foreground">Agent terminal</span>
+          {entries.some((x) => x.status === "running") && (
+            <span className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
+              <span className="relative flex size-1.5">
+                <span className="absolute inline-flex size-full rounded-full bg-sky-400 opacity-75 animate-ping" />
+                <span className="relative inline-flex size-1.5 rounded-full bg-sky-400" />
+              </span>
+              Running
             </span>
-            Running
-          </span>
-        )}
-        {entries.length > 0 && (
-          <button onClick={onClear} className="ml-auto h-6 px-2 rounded-md text-[12px] text-muted-foreground hover:text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors">
-            Clear
-          </button>
-        )}
+          )}
+          {entries.length > 0 && (
+            <button onClick={onClear} className="ml-auto h-6 px-2 rounded-md text-[12px] text-muted-foreground hover:text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors">
+              Clear
+            </button>
+          )}
+        </div>
+        <div
+          ref={boxRef}
+          onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
+          className="flex-1 min-h-0 overflow-auto p-3 font-mono text-[12.5px] leading-[1.6]"
+        >
+          {!entries.length ? (
+            <p className="text-muted-foreground">Commands run by the agent in this chat appear here.</p>
+          ) : (
+            <AnimatePresence initial={false}>
+              {entries.map((x) => (
+                <motion.div
+                  key={x.id}
+                  initial={reduce ? false : { opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: reduce ? 0 : 0.18, ease: EASE }}
+                  className="mb-3"
+                >
+                  <div className="flex items-start gap-2">
+                    <span className="text-[#16825d] dark:text-[#4ec9b0] select-none">$</span>
+                    <span className="flex-1 min-w-0 whitespace-pre-wrap break-words text-foreground">{x.command}</span>
+                    {x.status === "running" && <Spinner className="mt-1 size-3 shrink-0 text-muted-foreground" />}
+                  </div>
+                  {x.output && (
+                    <pre className={`mt-1 pl-4 whitespace-pre-wrap break-words ${x.status === "error" ? "text-[#cd3131] dark:text-[#f48771]" : "text-foreground/70"}`}>{x.output}</pre>
+                  )}
+                </motion.div>
+              ))}
+            </AnimatePresence>
+          )}
+        </div>
       </div>
-      <div
-        ref={boxRef}
-        onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}
-        className="flex-1 min-h-0 overflow-auto p-3 font-mono text-[12.5px] leading-[1.6]"
-      >
-        {!entries.length ? (
-          <p className="text-muted-foreground">Commands run by the agent in this chat appear here.</p>
-        ) : (
-          <AnimatePresence initial={false}>
-            {entries.map((x) => (
-              <motion.div
-                key={x.id}
-                initial={reduce ? false : { opacity: 0, y: 4 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: reduce ? 0 : 0.18, ease: EASE }}
-                className="mb-3"
-              >
-                <div className="flex items-start gap-2">
-                  <span className="text-[#16825d] dark:text-[#4ec9b0] select-none">$</span>
-                  <span className="flex-1 min-w-0 whitespace-pre-wrap break-words text-foreground">{x.command}</span>
-                  {x.status === "running" && <Spinner className="mt-1 size-3 shrink-0 text-muted-foreground" />}
-                </div>
-                {x.output && (
-                  <pre className={`mt-1 pl-4 whitespace-pre-wrap break-words ${x.status === "error" ? "text-[#cd3131] dark:text-[#f48771]" : "text-foreground/70"}`}>{x.output}</pre>
-                )}
-              </motion.div>
-            ))}
-          </AnimatePresence>
-        )}
-      </div>
-      </>)}
     </div>
   );
 }

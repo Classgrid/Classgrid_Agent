@@ -672,10 +672,15 @@ export function StudioModePage() {
     window.dispatchEvent(new CustomEvent("studio:bg-count", { detail: running.size }));
   }, [terminal.entries]);
 
+  // (a file tab left open in the background is kept, hidden: its video or sound stops playing when it is left)
+  useEffect(() => {
+    document.querySelectorAll<HTMLMediaElement>('[data-file-tab="off"] video, [data-file-tab="off"] audio').forEach((m) => { if (!m.paused) m.pause(); });
+  }, [active]);
+
   const closeTab = (id: string) => {
     setTabs((t) => {
       const next = t.filter((x) => x.id !== id);
-      if (active === id) setActive(next.length ? next[next.length - 1].id : null);
+      if (active === id) setActive(next.length ? next[next.length - 1]?.id ?? null : null);
       return next;
     });
   };
@@ -1067,47 +1072,54 @@ export function StudioModePage() {
                     {hasLocalBrowser() ? <LocalBrowserView paused={resizing || sidebarResizing} /> : <BrowserView />}
                   </div>
                 )}
-                {/* Content: each tab fades in */}
-                <AnimatePresence mode="wait" initial={false}>
-                  {activeTab?.kind !== "browser" && <motion.div
-                    key={activeTab?.id || "launcher"}
-                    className="flex-1 min-h-0 flex flex-col"
-                    initial={reduce ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    exit={reduce ? { opacity: 0 } : { opacity: 0, y: -4 }}
-                    transition={quick}
-                  >
-                    {activeTab?.kind === "files" && <FilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || shownPaneW >= 720} reloadKey={filesReload} reveal={reveal} />}
-                    {activeTab?.kind === "terminal" && <TerminalView entries={terminal.entries} onClear={terminal.clear} />}
-                    {activeTab?.kind === "project" && <ProjectView projectId={studioProject} reloadKey={filesReload} />}
-                    {activeTab?.kind === "shots" && <ShotsView />}
-                    {activeTab?.kind === "uploads" && <UploadsView />}
-                    {activeTab?.kind === "file" && activeTab.path && <LocalFileView path={activeTab.path} />}
-                    {activeTab?.kind === "view" && activeTab.view && <FileViewTab key={activeTab.id} view={activeTab.view} />}
-                    {activeTab?.kind === "agents" && <AgentsView />}
-                    {activeTab?.kind === "share" && <ShareGridView />}
-                    {activeTab?.kind === "doc" && activeTab.docId && (
-                      <LiveDocView
-                        key={activeTab.docId}
-                        id={activeTab.docId}
-                        inStudio
-                        onGone={() => closeTab(activeTab.id)}
-                        onTitle={(title) => setTabs((all) => all.map((x) => (x.id === activeTab.id && x.title !== title ? { ...x, title } : x)))}
-                      />
-                    )}
-                    {activeTab?.kind === "page" && activeTab.docId && (
-                      <SharePageView
-                        key={activeTab.docId}
-                        id={activeTab.docId}
-                        inStudio
-                        onGone={() => closeTab(activeTab.id)}
-                        onTitle={(title) => setTabs((all) => all.map((x) => (x.id === activeTab.id && x.title !== title ? { ...x, title } : x)))}
-                      />
-                    )}
-                    {activeTab?.kind === "review" && <ReviewView projectId={studioProject} onChanged={reloadFiles} />}
-                    {!activeTab && <Launcher onOpen={openTab} />}
-                  </motion.div>}
-                </AnimatePresence>
+                {/* File tabs (PDF, video, code, pictures...) also stay on the page while another tab or "+" is open, hidden.
+                    Until 2026-12-09 each was taken down when it was left and built again (the PDF read again, the
+                    video loaded again) when it came back, so "+" and every switch between files lagged (owner: "when
+                    many files are open, like PDF, video, the + icon lags"). Closing the tab takes it away for good. */}
+                {tabs.map((t) => ((t.kind === "file" && t.path) || (t.kind === "view" && t.view)) && (
+                  <div key={t.id} data-file-tab={t.id === activeTab?.id ? "on" : "off"} className={t.id === activeTab?.id ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                    {t.kind === "file" ? <LocalFileView path={t.path!} /> : <FileViewTab view={t.view!} />}
+                  </div>
+                ))}
+                {/* Content: other tabs stay mounted in the background too, so switching is instant */}
+                {tabs.map((t) => {
+                  if (t.kind === "browser" || t.kind === "file" || t.kind === "view") return null;
+                  const isActive = t.id === activeTab?.id;
+                  return (
+                    <div key={t.id} className={isActive ? "flex-1 min-h-0 flex flex-col" : "hidden"}>
+                      {t.kind === "files" && <FilesView projectId={studioProject} projectName={studioProjectName} wide={maximized || shownPaneW >= 720} reloadKey={filesReload} reveal={reveal} />}
+                      {t.kind === "terminal" && <TerminalView entries={terminal.entries} onClear={terminal.clear} />}
+                      {t.kind === "project" && <ProjectView projectId={studioProject} reloadKey={filesReload} />}
+                      {t.kind === "shots" && <ShotsView />}
+                      {t.kind === "uploads" && <UploadsView />}
+                      {t.kind === "agents" && <AgentsView />}
+                      {t.kind === "share" && <ShareGridView />}
+                      {t.kind === "doc" && t.docId && (
+                        <LiveDocView
+                          id={t.docId}
+                          inStudio
+                          onGone={() => closeTab(t.id)}
+                          onTitle={(title) => setTabs((all) => all.map((x) => (x.id === t.id && x.title !== title ? { ...x, title } : x)))}
+                        />
+                      )}
+                      {t.kind === "page" && t.docId && (
+                        <SharePageView
+                          id={t.docId}
+                          inStudio
+                          onGone={() => closeTab(t.id)}
+                          onTitle={(title) => setTabs((all) => all.map((x) => (x.id === t.id && x.title !== title ? { ...x, title } : x)))}
+                        />
+                      )}
+                      {t.kind === "review" && <ReviewView projectId={studioProject} onChanged={reloadFiles} />}
+                    </div>
+                  );
+                })}
+                {/* (the "+" page is small, so it is made again each time: its search box gets the cursor and starts empty) */}
+                {!activeTab && (
+                  <div className="flex-1 min-h-0 flex flex-col">
+                    <Launcher onOpen={openTab} />
+                  </div>
+                )}
               </div>
             </div>
           </motion.div>

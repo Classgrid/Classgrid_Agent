@@ -10,7 +10,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import "katex/dist/katex.min.css";
 import { Spinner } from "@/components/marketing_ui/spinner";
-import { shikiLangForFile, shikiLines } from "@/lib/shikiCode";
+import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
 import { useShikiTheme } from "@/lib/useShikiTheme";
 import { FileBadge, OPEN_LOCAL_FILE_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 import PptxPreview from "@/components/ai/components/pptx/PptxPreview";
@@ -378,7 +378,15 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     window.addEventListener("pointercancel", up, true);
     window.addEventListener("pointermove", move, true);
     window.addEventListener("blur", up);
+    // (the tab hidden behind another one has no size: nothing is scaled or drawn again for that, and the place read
+    // in the PDF is put back when it shows again)
+    let hidden = false;
+    let lastTop = 0;
+    const keepTop = () => { if (box.clientWidth) lastTop = box.scrollTop; };
+    box.addEventListener("scroll", keepTop, { passive: true });
     const ro = new ResizeObserver(() => {
+      if (!box.clientWidth) { hidden = true; return; }
+      if (hidden) { hidden = false; if (box.scrollTop !== lastTop) box.scrollTop = lastTop; }
       const now = Math.max(200, box.clientWidth - PAD);
       liveWidth.current = now;
       if (first) { first = false; setWidth(now); setLive(now); return; }
@@ -394,6 +402,7 @@ export function PdfView({ url, data, workerSrc }: { url?: string; data?: Uint8Ar
     grown.observe(doc);
     return () => {
       ro.disconnect(); grown.disconnect(); if (timer) clearTimeout(timer);
+      box.removeEventListener("scroll", keepTop);
       window.removeEventListener("pointerdown", down, true);
       window.removeEventListener("pointerup", up, true);
       window.removeEventListener("pointercancel", up, true);
@@ -541,9 +550,38 @@ function SheetView({ url }: { url: string }) {
   const rows = book.rows[name] || [];
   const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
   const letter = (i: number) => { let s = ""; for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
+  
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800, row: 29 });
+  const some = rows.length > 100;
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box || !some) return;
+    let frame = 0;
+    let hidden = false;
+    let lastTop = 0;
+    const read = () => {
+      frame = 0;
+      if (!box.clientHeight) { hidden = true; return; }
+      if (hidden) { hidden = false; if (box.scrollTop !== lastTop) box.scrollTop = lastTop; }
+      lastTop = box.scrollTop;
+      const row = box.querySelector<HTMLElement>("[data-row]")?.offsetHeight || 29;
+      setView((v) => (v.top === box.scrollTop && v.height === box.clientHeight && v.row === row ? v : { top: box.scrollTop, height: box.clientHeight, row }));
+    };
+    const later = () => { if (!frame) frame = requestAnimationFrame(read); };
+    read();
+    box.addEventListener("scroll", later, { passive: true });
+    const watch = new ResizeObserver(later);
+    watch.observe(box);
+    return () => { box.removeEventListener("scroll", later); watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [some, rows.length]);
+
+  const first = some ? Math.max(0, Math.floor(view.top / view.row) - 20) : 0;
+  const last = some ? Math.min(rows.length, Math.ceil((view.top + view.height) / view.row) + 20) : rows.length;
+
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
-      <div className="flex-1 min-h-0 overflow-auto">
+      <div ref={boxRef} className="flex-1 min-h-0 overflow-auto">
         <table className="border-collapse text-[12.5px]">
           <thead className="sticky top-0 z-10">
             <tr>
@@ -552,12 +590,14 @@ function SheetView({ url }: { url: string }) {
             </tr>
           </thead>
           <tbody>
-            {rows.map((r, i) => (
-              <tr key={i}>
+            {some && first > 0 && <tr><td colSpan={cols + 1} style={{ height: first * view.row, padding: 0, border: 0 }} /></tr>}
+            {rows.slice(first, last).map((r, n) => { const i = first + n; return (
+              <tr key={i} data-row>
                 <td className="sticky left-0 border border-border bg-secondary px-2 py-1 text-right text-muted-foreground">{i + 1}</td>
                 {Array.from({ length: cols }, (_, c) => <td key={c} className="max-w-[320px] truncate border border-border px-2 py-1" title={String(r[c] ?? "")}>{String(r[c] ?? "")}</td>)}
               </tr>
-            ))}
+            ); })}
+            {some && last < rows.length && <tr><td colSpan={cols + 1} style={{ height: (rows.length - last) * view.row, padding: 0, border: 0 }} /></tr>}
           </tbody>
         </table>
         {!rows.length && <p className="p-4 text-sm text-muted-foreground">This sheet is empty.</p>}
@@ -657,40 +697,93 @@ function MarkdownView({ url, path }: { url: string; path: string }) {
 // with a picture of a .css file: "why is it not showing colours as code"). The plain text shows first and while
 // Shiki loads; a file over 300,000 characters stays plain, as in the Files tab.
 const COLOUR_UP_TO = 300_000;
+// A long file (from this many lines) puts only the lines near the view on the page, plus empty room of the same height
+// above and below, so the scroll bar stays right. Until 2026-12-09 every line was put on the page: an 11,000-line file
+// was about 33,000 pieces, the app lagged while its tab was open, and froze when the tab was closed or left, as all of
+// them were taken down in one go (owner: "when I close that tab it lags"). Shorter files are shown whole, as before.
+const ALL_LINES_UP_TO = 2000;
+const EXTRA_LINES = 60; // (lines put on the page above and below the view, so a quick scroll shows no gap)
 function TextView({ url, name }: { url: string; name: string }) {
   const [text, setText] = useState<string | null>(null);
   const theme = useShikiTheme();
   const [coloured, setColoured] = useState<{ lines: string[]; for: string } | null>(null);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: 800, row: 20 });
+  const lines = useMemo(() => (text === null ? [] : text.split(/\r?\n/)), [text]);
+  const some = lines.length > ALL_LINES_UP_TO;
+  // (the widest line, in characters, a tab counting as 8: the page keeps that width, so it does not change as lines come and go)
+  const widest = useMemo(() => (!some ? 0 : lines.reduce((m, l) => Math.max(m, l.length + (l.split("\t").length - 1) * 7), 0)), [lines, some]);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box || !some) return;
+    let frame = 0;
+    // (hidden behind another tab the box has no size: the lines shown stay as they were, and the place read is put back
+    // when the tab shows again)
+    let hidden = false;
+    let lastTop = 0;
+    const read = () => {
+      frame = 0;
+      if (!box.clientHeight) { hidden = true; return; }
+      if (hidden) { hidden = false; if (box.scrollTop !== lastTop) box.scrollTop = lastTop; }
+      lastTop = box.scrollTop;
+      const row = box.querySelector<HTMLElement>("[data-row]")?.offsetHeight || 20;
+      setView((v) => (v.top === box.scrollTop && v.height === box.clientHeight && v.row === row ? v : { top: box.scrollTop, height: box.clientHeight, row }));
+    };
+    const later = () => { if (!frame) frame = requestAnimationFrame(read); };
+    read();
+    box.addEventListener("scroll", later, { passive: true });
+    const watch = new ResizeObserver(later);
+    watch.observe(box);
+    return () => { box.removeEventListener("scroll", later); watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
+  }, [text, some]);
   useEffect(() => {
     let off = false;
     fetch(url).then((r) => r.text()).then((t) => { if (!off) setText(t.replace(/^﻿/, "")); }).catch(() => { if (!off) setText(""); });
     return () => { off = true; };
   }, [url]);
   useEffect(() => {
-    if (text === null || text.length > COLOUR_UP_TO || text.slice(0, 8000).includes("\u0000")) return;
+    if (text === null || text.slice(0, 8000).includes("\u0000")) return;
     let off = false;
     const key = `${theme}:${name}`;
+    const code = text.replace(/\r\n/g, "\n");
+    if (some || text.length > COLOUR_UP_TO) {
+      // A long file is coloured a piece at a time (300 lines), from the top, without holding the page up; a line not
+      // coloured yet shows as plain text. Until 2026-12-09 a file over 300,000 characters was never coloured (owner,
+      // with ai-chat.controller.js, 951 KB: "why is code not coloured").
+      const got: string[] = [];
+      shikiLangForFile(name)
+        .then((lang) => lang === "text" ? undefined : shikiLinesInPieces(code, lang, theme, (at, piece) => {
+          for (let n = 0; n < piece.length; n++) got[at + n] = piece[n]!;
+          setColoured({ lines: got.slice(), for: key });
+        }, () => off))
+        .catch(() => { /* (Shiki could not load: the plain text stays) */ });
+      return () => { off = true; };
+    }
     shikiLangForFile(name)
-      .then((lang) => (lang === "text" ? null : shikiLines(text.replace(/\r\n/g, "\n"), lang, theme)))
+      .then((lang) => (lang === "text" ? null : shikiLines(code, lang, theme)))
       .then((block) => { if (!off && block) setColoured({ lines: block.lines, for: key }); })
       .catch(() => { /* (Shiki could not load: the plain text stays) */ });
     return () => { off = true; };
-  }, [text, theme, name]);
+  }, [text, theme, name, some]);
   if (text === null) return <Centered><Spinner className="size-5" /></Centered>;
   if (text.slice(0, 8000).includes("\u0000")) return <Centered><p className="text-sm text-muted-foreground">This file isn't text, so it opens in your computer's own app.</p></Centered>;
-  const lines = text.split(/\r?\n/);
-  const html = coloured && coloured.for === `${theme}:${name}` && coloured.lines.length === lines.length ? coloured.lines : null;
+  // (a long file's colours come in pieces, so its list may be shorter than the file for a while)
+  const html = coloured && coloured.for === `${theme}:${name}` && (some || coloured.lines.length === lines.length) ? coloured.lines : null;
+  const first = some ? Math.max(0, Math.floor(view.top / view.row) - EXTRA_LINES) : 0;
+  const last = some ? Math.min(lines.length, Math.ceil((view.top + view.height) / view.row) + EXTRA_LINES) : lines.length;
   return (
-    <div className="absolute inset-0 overflow-auto bg-background">
-      <pre className="min-w-max py-3 font-mono text-[12.5px] leading-5">
-        {lines.map((l, i) => (
-          <div key={i} className="flex">
+    <div ref={boxRef} className="absolute inset-0 overflow-auto bg-background">
+      <pre className={`${some ? "" : "min-w-max "}py-3 font-mono text-[12.5px] leading-5`} style={some ? { minWidth: `calc(4.5rem + ${widest}ch)` } : undefined}>
+        {some && first > 0 && <div style={{ height: first * view.row }} />}
+        {lines.slice(first, last).map((l, n) => { const i = first + n; return (
+          <div key={i} data-row className="flex">
             <span className="sticky left-0 w-12 shrink-0 select-none bg-background pr-4 text-right text-muted-foreground/60">{i + 1}</span>
-            {html
-              ? <span className="pr-6 whitespace-pre" dangerouslySetInnerHTML={{ __html: html[i] ?? "" }} />
+            {html && html[i] !== undefined
+              ? <span className="pr-6 whitespace-pre" dangerouslySetInnerHTML={{ __html: html[i] }} />
               : <span className="pr-6 whitespace-pre">{l}</span>}
           </div>
-        ))}
+        ); })}
+        {some && last < lines.length && <div style={{ height: (lines.length - last) * view.row }} />}
       </pre>
     </div>
   );
