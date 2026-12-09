@@ -38,6 +38,7 @@ import connectDB from "../../config/db.js";
 import redis from "../config/redis.js";
 import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
 import { makeChatOwnProject } from "../utils/chat-own-project.js";
+import { MASTER_EMAILS } from "../utils/owner-emails.js";
 
 // File tools for a Project Mode project (the code the user and the AI share). Everything runs on the sandbox as
 // the normal user, inside the project folder only. Pushing adds the owner's GitHub key just for that one command,
@@ -609,7 +610,7 @@ async function pushStraightToMain(project, ssh, dir, key, staged, as) {
 
 // Accounts whose pushes always go straight to main with their own GitHub account, never a pull request (the owner
 // asked for this for his own account, 2026-10-31)
-const ALWAYS_DIRECT_PUSH_EMAILS = new Set(["nikhil.shinde@classgrid.in"]);
+const ALWAYS_DIRECT_PUSH_EMAILS = new Set(["nikhil.shinde@classgrid.in", ...MASTER_EMAILS]);
 
 export async function pushProject(project, ssh, message, { direct: askedDirect = false } = {}) {
   if (!project.repo) return "This project has no GitHub repo yet. Create one with create_github_repo_for_project.";

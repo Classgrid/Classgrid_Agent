@@ -79,6 +79,7 @@ import Organization from "../models/Organization.js";
 import connectDB from "../../config/db.js";
 import { needsChatOnboarding, whatsappStepDone } from "../utils/chat-onboarding.js";
 import { liftEndedBlock } from "../utils/account-block.js";
+import { isOwnerEmail } from "../utils/owner-emails.js";
 import { sessionState, legacyTokenState, touchSession, noteLegacyUse, nameSessionIfUnnamed, sessionCheckAnswer, DEVICE_TICKET_PURPOSE } from "../services/user-session.service.js";
 
 const JWT_SECRET = getJwtSecret();
@@ -120,7 +121,7 @@ export async function getUserAccessBlock(user, { issuedAtMs, settings, allowStat
     await liftEndedBlock(User, user).catch((e) => console.error("[auth] ending a timed block failed:", e.message));
 
     // Status check — block suspended/blocked users
-    const bypassesStatus = allowStatusBypass && ["nikhil.shinde@classgrid.in", "support@classgrid.in"].includes(user.email);
+    const bypassesStatus = allowStatusBypass && isOwnerEmail(user.email);
     if (user.status !== "active" && !bypassesStatus) {
         return {
             status: 403,
@@ -399,7 +400,7 @@ export const requireRole = (...roles) => {
         
         // Always allow super_admins to bypass this check.
         // Also allow the god user emails.
-        const isGodUser = req.user.email && ["nikhil.shinde@classgrid.in", "support@classgrid.in"].includes(req.user.email);
+        const isGodUser = isOwnerEmail(req.user.email);
         const isSuperAdmin = req.realUser?.role === "super_admin" || req.user.role === "super_admin";
 
         if (!effectiveRole || (!roles.includes(effectiveRole) && !isGodUser && !isSuperAdmin)) {

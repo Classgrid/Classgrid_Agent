@@ -87,6 +87,7 @@ import connectDB from "../../config/db.js";
 import { generateUniqueDualCodes } from "../services/code-generator.service.js";
 import { studentNotesClient } from "../config/supabaseClient.js"; // For interacting with student_notes
 import { logAdminAction } from "../services/auditLog.service.js";
+import { OWNER_EMAILS, isOwnerEmail } from "../utils/owner-emails.js";
 
 // GET /api/admin/pending-organizations
 export const getPendingOrganizations = async (req, res) => {
@@ -280,7 +281,7 @@ export const rejectOrganization = async (req, res) => {
 // POST /api/admin/suspend-organization/:id
 export const suspendOrganization = async (req, res) => {
     try {
-        if (req.user && (req.user.email !== "nikhil.shinde@classgrid.in" && req.user.email !== "support@classgrid.in")) {
+        if (req.user && !isOwnerEmail(req.user.email)) {
             return res.status(403).json({ message: "Only the system owner can suspend organizations" });
         }
         const { id } = req.params;
@@ -290,7 +291,7 @@ export const suspendOrganization = async (req, res) => {
         // Suspend all users in this org, protecting super admins & the owner
         const { default: User } = await import("../models/User.js");
         await User.updateMany(
-            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: ["nikhil.shinde@classgrid.in", "support@classgrid.in"] } },
+            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: OWNER_EMAILS } },
             { status: "suspended" }
         );
 
@@ -303,7 +304,7 @@ export const suspendOrganization = async (req, res) => {
 // POST /api/admin/block-organization/:id
 export const blockOrganization = async (req, res) => {
     try {
-        if (req.user && (req.user.email !== "nikhil.shinde@classgrid.in" && req.user.email !== "support@classgrid.in")) {
+        if (req.user && !isOwnerEmail(req.user.email)) {
             return res.status(403).json({ message: "Only the system owner can block organizations" });
         }
         const { id } = req.params;
@@ -313,7 +314,7 @@ export const blockOrganization = async (req, res) => {
         // Block/Suspend all users, protecting super admins & the owner
         const { default: User } = await import("../models/User.js");
         await User.updateMany(
-            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: ["nikhil.shinde@classgrid.in", "support@classgrid.in"] } },
+            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: OWNER_EMAILS } },
             { status: "suspended" }
         );
 
@@ -326,7 +327,7 @@ export const blockOrganization = async (req, res) => {
 // POST /api/admin/reactivate-organization/:id
 export const reactivateOrganization = async (req, res) => {
     try {
-        if (req.user && (req.user.email !== "nikhil.shinde@classgrid.in" && req.user.email !== "support@classgrid.in")) {
+        if (req.user && !isOwnerEmail(req.user.email)) {
             return res.status(403).json({ message: "Only the system owner can reactivate organizations" });
         }
         const { id } = req.params;
@@ -336,7 +337,7 @@ export const reactivateOrganization = async (req, res) => {
         // Reactivate all users, protecting super admins & the owner
         const { default: User } = await import("../models/User.js");
         await User.updateMany(
-            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: ["nikhil.shinde@classgrid.in", "support@classgrid.in"] } },
+            { organization_id: id, role: { $ne: "super_admin" }, email: { $nin: OWNER_EMAILS } },
             { status: "active" }
         );
 
@@ -483,7 +484,7 @@ export const suspendUser = async (req, res) => {
             return res.status(403).json({ message: "Unauthorized" });
         }
 
-        if (targetUser.role === "super_admin" || (targetUser.email === "nikhil.shinde@classgrid.in" || targetUser.email === "support@classgrid.in")) {
+        if (targetUser.role === "super_admin" || isOwnerEmail(targetUser.email)) {
             return res.status(403).json({ message: "God owner cannot be suspended" });
         }
 
@@ -537,11 +538,11 @@ export const deleteUser = async (req, res) => {
         if (!targetUser) return res.status(404).json({ message: "User not found" });
 
         // God owner (nikhil.shinde@classgrid.in) can delete anyone EXCEPT themselves
-        if ((targetUser.email === "nikhil.shinde@classgrid.in" || targetUser.email === "support@classgrid.in")) {
+        if (isOwnerEmail(targetUser.email)) {
             return res.status(403).json({ message: "God owner account cannot be deleted" });
         }
         // Only God owner can delete other super admins
-        if (targetUser.role === "super_admin" && (req.user.email !== "nikhil.shinde@classgrid.in" && req.user.email !== "support@classgrid.in")) {
+        if (targetUser.role === "super_admin" && !isOwnerEmail(req.user.email)) {
             return res.status(403).json({ message: "Only the God owner can delete Super Admins" });
         }
 
@@ -685,7 +686,7 @@ export const createSuperAdmin = async (req, res) => {
         // Wait, authentication middleware puts `req.userId` not `req.user.email` but we can rely on `req.user.email` if it's there. 
         // Let's explicitly look up req.userId just to be safe.
         const currentUser = await User.findById(req.userId || (req.user && req.user._id));
-        if (!currentUser || (currentUser.email !== "nikhil.shinde@classgrid.in" && currentUser.email !== "support@classgrid.in")) {
+        if (!currentUser || !isOwnerEmail(currentUser.email)) {
             return res.status(403).json({ message: "Only the system owner can create Super Admins" });
         }
 

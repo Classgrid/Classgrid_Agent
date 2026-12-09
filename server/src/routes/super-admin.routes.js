@@ -72,6 +72,7 @@
  */
 
 import express from "express";
+import { OWNER_EMAILS } from "../utils/owner-emails.js";
 import { isAuthenticated, requireRole } from "../middleware/auth.middleware.js";
 import { getBlogSubscribersSb } from "../config/blogSubscribersSupabaseClient.js";
 import UserProfile from "../models/UserProfile.js";
@@ -1529,7 +1530,7 @@ router.patch("/team/:id/role", async (req, res) => {
         }
         const PROTECTED_EMAILS = [
             (process.env.SUPER_ADMIN_EMAIL || "support@classgrid.in").toLowerCase(),
-            "nikhil.shinde@classgrid.in"
+            ...OWNER_EMAILS
         ];
         if (PROTECTED_EMAILS.includes(String(member.email || "").toLowerCase())) {
             return res.status(403).json({ success: false, message: "This is a protected founder account and its role can't be changed." });
@@ -1566,7 +1567,7 @@ router.delete("/team/:id", async (req, res) => {
         // Safety: never delete the god-owner or founder
         const PROTECTED_EMAILS = [
             (process.env.SUPER_ADMIN_EMAIL || "support@classgrid.in").toLowerCase(),
-            "nikhil.shinde@classgrid.in"
+            ...OWNER_EMAILS
         ];
         if (PROTECTED_EMAILS.includes(member.email.toLowerCase())) {
             // Log this unauthorized attempt
@@ -3127,7 +3128,7 @@ const gdprPlanId = (plan) => (plan?.id && plan.status !== "expired" && plan.stat
 const gdprValidId = (id) => /^[0-9a-f]{24}$/i.test(String(id || ""));
 // Accounts that can never be erased from here: super admins and co super admins (by role or extra role), the two
 // owner emails the server treats as super admins (middleware/auth.middleware.js requireRole), and the admin doing it
-const GDPR_OWNER_EMAILS = ["nikhil.shinde@classgrid.in", "support@classgrid.in"];
+const GDPR_OWNER_EMAILS = OWNER_EMAILS;
 const gdprProtected = (u, me) => {
     const roles = [u.role, ...(u.additional_roles || [])];
     return roles.includes("super_admin") || roles.includes("co_super_admin")

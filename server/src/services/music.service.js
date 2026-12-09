@@ -15,9 +15,10 @@ import path from "path";
 import crypto from "crypto";
 import { execFile } from "child_process";
 import SavedSong from "../models/SavedSong.js";
+import { OWNER_EMAILS } from "../utils/owner-emails.js";
 import { uploadPrivateBufferToR2, getPrivateDownloadUrl, deleteFromR2 } from "../config/r2Client.js";
 
-export const DOWNLOAD_EMAILS = ["support@classgrid.in", "nikhil.shinde@classgrid.in"];
+export const DOWNLOAD_EMAILS = OWNER_EMAILS;
 export const canDownloadSongs = (email) => DOWNLOAD_EMAILS.includes(String(email || "").trim().toLowerCase());
 
 const MAX_SECONDS = 20 * 60; // longer than this is a mix or a film, not a song

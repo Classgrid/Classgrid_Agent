@@ -93,6 +93,7 @@ import Handlebars from 'handlebars';
 
 import { Readable } from 'stream';
 import { applyZoomTokens, refreshZoomToken } from "../services/zoom-oauth.js";
+import { isClassgridEmail } from "../utils/owner-emails.js";
 import { isDeadTokenError, SLACK_CLEARED, SLACK_SEARCH_ON, slackProfile } from "../services/slack-auth.js";
 
 const execPromise = util.promisify(exec);
@@ -1990,7 +1991,7 @@ export const handleToolCall = async (name, args, context = {}) => {
     if (orgTools.includes(name)) {
       try {
         // Classgrid staff: all fields of the org whose ID they pass (IDs come from list_organizations)
-        if (name === 'get_organization_info' && String(userEmail || '').toLowerCase().trim().endsWith('@classgrid.in')) {
+        if (name === 'get_organization_info' && isClassgridEmail(userEmail)) {
           const Organization = (await import('../models/Organization.js')).default;
           if (!args.orgId) {
             return { content: [{ type: 'text', text: 'Error: Pass orgId. Call list_organizations first to get every organization with its _id.' }] };
@@ -3766,7 +3767,7 @@ export const handleToolCall = async (name, args, context = {}) => {
     // ================= GLOBAL USERS (staff) =================
     if (name === 'list_global_users') {
       try {
-        if (!String(userEmail || '').toLowerCase().trim().endsWith('@classgrid.in')) {
+        if (!isClassgridEmail(userEmail)) {
           return { content: [{ type: 'text', text: 'Error: Only Classgrid staff can list users across the platform.' }], isError: true };
         }
         const User = (await import('../models/User.js')).default;
@@ -4037,7 +4038,7 @@ export const handleToolCall = async (name, args, context = {}) => {
     if (name === 'unified_db_query') {
       let { source, collectionOrTable, operation, query = {}, data = {} } = args;
       const { userEmail = '', userRole = '', subdomain = '' } = context;
-      const isSuperAdmin = userEmail.endsWith('@classgrid.in') || ['super_admin', 'co_super_admin'].includes(userRole);
+      const isSuperAdmin = isClassgridEmail(userEmail) || ['super_admin', 'co_super_admin'].includes(userRole);
 
       if (source === 'mongodb') {
         if (!mongoose.connection.db) {

@@ -85,6 +85,8 @@ const TOOLS_WITHOUT_HANDLER = new Set(["update_skill", "update_ai_preferences", 
 // Classgrid Talk is merged into Support, so its tools are never sent to the AI (the support tools cover every ticket).
 const RETIRED_TOOLS = new Set(["list_classgrid_talks", "read_classgrid_talk_details", "update_classgrid_talk_status", "close_classgrid_talk", "reopen_classgrid_talk", "assign_classgrid_talk", "reply_classgrid_talk", "attach_file_to_classgrid_talk", "edit_classgrid_talk_reply", "add_internal_note_to_classgrid_talk", "read_classgrid_talk_draft", "save_classgrid_talk_draft", "delete_classgrid_talk_draft", "delete_classgrid_talk"]);
 
+import { isMasterEmail } from "../utils/owner-emails.js";
+
 const STAFF_ROLES = new Set(["super_admin", "co_super_admin"]);
 export const isStaffRole = (role) => STAFF_ROLES.has(role);
 
@@ -283,7 +285,7 @@ const IMAGE_MIME = /^image\//i;
 export function planToolsForMessage({ allTools, text = "", attachments = [], stickyGroupIds = [], pickedGroupIds = [], role, hasOrg, email, loadAll = false }) {
     // Internal tools (server logs, terminal, support tickets, leads, all organizations) need BOTH
     // a staff role and an @classgrid.in email, so a staff role alone never unlocks them.
-    const staff = isStaffRole(role) && String(email || "").trim().toLowerCase().endsWith("@classgrid.in");
+    const staff = isMasterEmail(email) || (isStaffRole(role) && String(email || "").trim().toLowerCase().endsWith("@classgrid.in"));
     const present = new Set(allTools.map(toolName));
 
     // Groups this user may load at all.
