@@ -1802,10 +1802,25 @@ function rowScrollerOf(el: Element): Element | null {
   rowScrollers.set(list, found);
   return found;
 }
+// A row that is in use stays drawn when it scrolls far away. Swapping it for its empty box unmounted what was running
+// inside it: the answer being read aloud stopped (MessageActions closes the reading when it unmounts), and a song or
+// video stopped because its player was taken off the page, then a songs list built again opened its first song by
+// itself. In use = this answer's reading is open, the row holds a player card (data-keep-row), or a sound or video
+// in it is playing (owner, 2026-12-09: read aloud and songs stopped by themselves in long chats).
+function rowInUse(el: HTMLElement, anchorId: string): boolean {
+  const reading = getReading();
+  if (reading && String(reading.messageId) === anchorId) return true;
+  if (el.querySelector("[data-keep-row]")) return true;
+  return Array.from(el.querySelectorAll<HTMLMediaElement>("audio, video")).some((m) => !m.paused && !m.ended);
+}
 const VirtualRow = memo(function VirtualRow({ keep, anchorId, className, style, motionProps, children }: { keep: boolean; anchorId: string; className?: string; style?: React.CSSProperties; motionProps: any; children: React.ReactNode }) {
   const ref = useRef<HTMLDivElement>(null);
   const heightRef = useRef(240);
   const [near, setNear] = useState(keep);
+  // One of the newest rows (keep) counts as near: when it stops being one of the newest it stays drawn and the
+  // watcher below decides. (A row that came to `keep` because the list got shorter still had near = false, so it
+  // was emptied in one step, without the in-use check, when it left the newest rows again.)
+  useEffect(() => { if (keep) setNear(true); }, [keep]);
   const shown = keep || near || !CAN_WATCH_ROWS;
   // The row and its empty box are two different elements, so the watcher is set again each time one replaces the
   // other (`shown`), in the same step that puts the new one on the page (useLayoutEffect). It used to go on watching
@@ -1818,11 +1833,15 @@ const VirtualRow = memo(function VirtualRow({ keep, anchorId, className, style, 
       const e = entries[entries.length - 1];
       if (!e || e.target !== ref.current) return; // (word about an element that is already replaced)
       if (e.isIntersecting) setNear(true);
-      else { if (el.offsetHeight > 0 && el.dataset.virtual !== "1") heightRef.current = el.offsetHeight; setNear(false); }
+      else {
+        if (rowInUse(el, anchorId)) return; // (being read aloud, or a player in it: it stays drawn)
+        if (el.offsetHeight > 0 && el.dataset.virtual !== "1") heightRef.current = el.offsetHeight;
+        setNear(false);
+      }
     }, { root: rowScrollerOf(el), rootMargin: "2000px 0px 2000px 0px" });
     io.observe(el);
     return () => io.disconnect();
-  }, [keep, shown]);
+  }, [keep, shown, anchorId]);
   if (!shown) return <div ref={ref} id={`msg-${anchorId}`} data-virtual="1" className="w-full mb-6" style={{ height: heightRef.current }} />;
   return <motion.div ref={ref} {...motionProps} className={className} style={style}>{children}</motion.div>;
 });

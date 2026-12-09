@@ -1,6 +1,6 @@
 // Songs in the AI's answer (play_song / download_song). Same look as the Spotify display (its card, rows, covers),
 // but songs play with YouTube's own embedded player, and downloaded songs with a private signed link.
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download } from 'lucide-react';
 import { fetchWithRescue } from '@/lib/rescue';
 import { SdBoundary } from '../spotify/SdBoundary';
@@ -107,13 +107,19 @@ export function SongsDisplay({ steps }: { steps: any[] }) {
   const { songs, saved, errors } = collectSongs(steps);
   // The newest list's first song plays; a song the user tapped (or closed) wins until a newer list arrives
   const listKey = songs[0]?.videoId ?? null;
+  // The list this card had when it was first drawn. A card drawn with its list already there comes from the chat's
+  // history (a chat opened again, or a far row of a long chat built again): it starts closed, so no song starts by
+  // itself. A list that arrives while the card is on the page (the AI playing a song now) opens its first song.
+  const firstList = useRef(listKey);
   const [pick, setPick] = useState<{ list: string | null; id: string | null } | null>(null);
-  const open = pick && pick.list === listKey ? pick.id : listKey;
+  const open = pick && pick.list === listKey ? pick.id : listKey !== firstList.current ? listKey : null;
   if (!songs.length && !saved.length && !errors.length) return null;
   return (
     <SdBoundary>
       <SdSurface>
-        <div className="p-3.5">
+        {/* data-keep-row while a player is open: in a long chat this answer's row is then not taken off the page
+            when it scrolls far away (AskAiPanel VirtualRow), so the song goes on playing */}
+        <div className="p-3.5" {...(open ? { "data-keep-row": "" } : {})}>
           <SdStack>
             {errors.map((e, i) => <SdErrorBox key={i} text={e} />)}
             {saved.length > 0 && (
