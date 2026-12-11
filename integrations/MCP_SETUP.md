@@ -80,7 +80,7 @@ The plugin package lives in `integrations/chatgpt-plugin/classgrid/`:
 Scopes in `mcp.json`:
 
 - `baseScopes` (always asked): `profile:read`, `offline_access`
-- `defaultScopes`: `profile:read`, `schedules:read`, `grid:read`, `offline_access`
+- `defaultScopes`: see `integrations/chatgpt-plugin/classgrid/mcp.json` for the full list. It requests `images:write` for image generation; this is not a required base scope. A connection without this grant cannot list or call `generate_image`. Reauthorize the connection to grant the new scope.
 
 PKCE is not set in `mcp.json`. ChatGPT reads it from our discovery document
 (`code_challenge_methods_supported: ["S256"]`), and our server refuses any sign-in that skips it.
