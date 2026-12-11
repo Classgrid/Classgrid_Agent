@@ -1222,9 +1222,10 @@ const CF_PRO_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 const CF_FLASH_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 // The model "Auto" uses for short simple messages
 const CF_AUTO_FLASH_MODEL = CF_FLASH_MODEL;
-// Which messages are difficult, and Auto's own model for them (Ergo 1.0 since 2026-12-05, owner: "easy - DeepSeek -
-// Haiku; difficult goes to Ergo"): utils/auto-model.js. pickChatModel is the Cloudflare model of a message: the one
-// that answers an easy message, and the one that answers a difficult one when Ergo can't (both are DeepSeek V4.1
+// Which messages are difficult, and Auto's own model for them (GPT-6.2 Sol since 2026-12-11, owner: "remove Ergo,
+// add one GPT model for hard"; Ergo 1.0 from 2026-12-05): utils/auto-model.js. pickChatModel is the Cloudflare model
+// of a message: the one that answers an easy message, and the one that answers a difficult one when Auto's own
+// model can't (both are DeepSeek V4.1
 // Flash since GLM 5.3 was taken out, so "is it difficult" is asked with isHardMessage, never by comparing the two).
 const pickChatModel = (body) => (isHardMessage(body) ? CF_PRO_MODEL : CF_AUTO_FLASH_MODEL);
 
@@ -2405,9 +2406,9 @@ export const streamAskAi = async (req, res) => {
     const resumesCloudflareRounds = typeof body.resumeTurn === "string" && body.resumeTurn
         ? keepsCloudflareRounds(await import("../services/turn-state.service.js").then((m) => m.loadTurnState(body.resumeTurn)).catch(() => null), userId)
         : false;
-    // Auto's difficult message is Ergo 1.0's (owner, 2026-12-05: "difficult goes to Ergo"; utils/auto-model.js): not a
-    // message with a picture (Ergo reads none, DeepSeek V4.1 Flash sees it), and not while Ergo can't be used (no
-    // Bedrock key, its feature flag off, turned off in the Model manager). null: DeepSeek V4.1 Flash answers.
+    // Auto's difficult message is GPT-6.2 Sol's (owner, 2026-12-11: "remove Ergo, add one GPT model for hard";
+    // utils/auto-model.js), but not while that model can't be used (no Bedrock key, its feature flag off, turned off
+    // in the Model manager). null: DeepSeek V4.1 Flash answers.
     let autoHardModel = null;
     {
         const picked = typeof body.selectedModel === "string" ? body.selectedModel : "auto";
@@ -2418,7 +2419,7 @@ export const streamAskAi = async (req, res) => {
         }
     }
     // (a model on Amazon Bedrock is not a Cloudflare model: Cloudflare's cap does not move it. The same for Auto's
-    // difficult message, which Ergo answers)
+    // difficult message, which its own Bedrock model answers)
     if (!CLAUDE_CHAT_MODELS.has(typeof body.selectedModel === "string" ? body.selectedModel : "") && !isBedrockModel(body.selectedModel) && !autoHardModel && !resumesCloudflareRounds) {
         try {
             const { claudeWhenCapped, claudeFor } = await import("../services/cap-fallback.service.js");
@@ -7637,7 +7638,7 @@ You work on the user's own Windows computer through their Classgrid desktop app,
         // is told about analyze_image, the tool only it gets. Set again when the answering model is known or
         // changes: setPromptSight below. Auto's model sees.)
         const pickedByName = typeof body.selectedModel === "string" && CF_PICKER_MODELS.has(body.selectedModel) ? body.selectedModel : "";
-        // (Auto's difficult message is answered by Ergo, which can't see: autoHardModel)
+        // (Auto's difficult message is answered by its own model: autoHardModel)
         const answersFirst = pickedByName || autoHardModel || "";
         const promptCtx = { activeGroups: new Set(toolPlan.activeGroupIds), isClaude: isClaudeRequest, sees: isClaudeRequest || !answersFirst || CF_VISION_MODELS.has(answersFirst), isStaff: toolPlan.staff };
         const fullPromptText = dynamicSystemPrompt + volatilePrompt;
@@ -8607,8 +8608,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     // 2026-11-21: Anthropic's monthly limit was used up and his Opus messages were answered by GLM 5.3:
                     // "use DeepSeek for it".
                     const claudeGaveNothing = !streamed && CLAUDE_CHAT_MODELS.has(requestedModel);
-                    // (Auto: Ergo 1.0 for a difficult message, DeepSeek V4.1 Flash for an easy one; DeepSeek is tried next
-                    // when Ergo fails before it wrote anything, modelsToTry)
+                    // (Auto: its own model, GPT-6.2 Sol, for a difficult message, DeepSeek V4.1 Flash for an easy one; DeepSeek is tried next
+                    // when that model fails before it wrote anything, modelsToTry)
                     const routedModel = pickedCloudflareModel || (claudeGaveNothing ? CF_PRO_MODEL : autoHardModel || pickChatModel(body));
                     const modelsToTry = streamed ? [] : routedModel === CF_PRO_MODEL ? [CF_PRO_MODEL] : [routedModel, CF_PRO_MODEL];
                     if (!streamed) rebuildPromptForCloudflare();

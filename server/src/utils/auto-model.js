@@ -1,17 +1,21 @@
-// Which model "Auto" answers a message with (owner, 2026-12-05: "easy - DeepSeek - Haiku; difficult goes to Ergo").
+// Which model "Auto" answers a message with (owner, 2026-12-05: "easy - DeepSeek - Haiku; difficult goes to Ergo";
+// 2026-12-11, the day GPT came to Classgrid: "remove Ergo, add one GPT model for hard").
 //
 // - An easy message (short, simple, no file) is DeepSeek V4.1 Flash's. When DeepSeek can't answer, the chat loop goes
 //   on with its stand-ins and ends at Claude Haiku (services/cap-fallback.service.js).
-// - A difficult message is Ergo 1.0's (Amazon Bedrock, services/bedrock.service.js). When Ergo can't be used (no
-//   Bedrock key, the super admin turned it off) or fails, DeepSeek V4.1 Flash answers, as before that day.
-// - A message that carries a picture stays DeepSeek V4.1 Flash's even when it is difficult: Ergo reads no pictures
-//   (it is the one model that gets analyze_image), and DeepSeek sees them itself.
+// - A difficult message is GPT-6.2 Sol's (Amazon Bedrock, services/bedrock.service.js; Ergo 1.0's from 2026-12-05
+//   to 2026-12-11). When it can't be used (no Bedrock key, the super admin turned it off, the month's Bedrock limit)
+//   or fails, DeepSeek V4.1 Flash answers, as before.
+// - A difficult message that carries a picture is GPT-6.2 Sol's too: it sees pictures. While Ergo was the model such
+//   a message stayed DeepSeek V4.1 Flash's, because Ergo reads none; a model that can't see (AUTO_HARD_SEES false)
+//   would get that rule back.
 //
 // "Difficult" is the rule Auto has always had for its bigger model: no words (only files), a system or scheduled
 // message, a file, more than 160 characters, code or more than three lines, or a word that names a task.
 
-/** Auto's model for a difficult message */
-export const AUTO_HARD_MODEL = "ergo-1.0";
+/** Auto's model for a difficult message, and whether it reads pictures */
+export const AUTO_HARD_MODEL = "gpt-6.2-sol";
+export const AUTO_HARD_SEES = true;
 
 export const HARD_TASK_PATTERN = /\b(code|coding|debug|error|bug|function|script|sql|query|database|analy[sz]e|analysis|compare|explain|why|how (do|does|can|to)|step[- ]by[- ]step|plan|strategy|essay|report|pdf|document|file|diagram|flowchart|mermaid|chart|graph|calculate|solve|math|prove|design|architecture|write|draft|create|generate|build|deploy|schedule|email|summari[sz]e|translate|review|research|detail)/i;
 // "how do/does/can/to ..." asks for an explanation; "how are you" / "how is my day" is an easy message.
@@ -47,11 +51,12 @@ export function carriesPicture(body, inlineImages = []) {
 }
 
 /**
- * Auto's model for this message when it is not DeepSeek V4.1 Flash: Ergo 1.0 for a difficult message without a
- * picture, while Ergo can be used (`usable`). null: DeepSeek V4.1 Flash answers.
+ * Auto's model for this message when it is not DeepSeek V4.1 Flash: AUTO_HARD_MODEL for a difficult message, while
+ * that model can be used (`usable`). A model that reads no pictures (`sees` false) is not given a message that
+ * carries one. null: DeepSeek V4.1 Flash answers.
  */
-export function autoHardModelFor(body, { inlineImages = [], usable = true, routing } = {}) {
+export function autoHardModelFor(body, { inlineImages = [], usable = true, routing, sees = AUTO_HARD_SEES } = {}) {
     if (!usable) return null;
     if (!isHardMessage(body, routing === undefined ? undefined : { routing })) return null;
-    return carriesPicture(body, inlineImages) ? null : AUTO_HARD_MODEL;
+    return !sees && carriesPicture(body, inlineImages) ? null : AUTO_HARD_MODEL;
 }
