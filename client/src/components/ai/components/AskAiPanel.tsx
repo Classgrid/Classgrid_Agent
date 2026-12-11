@@ -7232,7 +7232,12 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // 28px round box, the text on top, one row of round 36px buttons under it ("+" on the left; the shield, the model,
   // the mic and send on the right) and, on a new chat, a strip tucked under the box. Not Classgrid Code's panel and
   // not the other chats' boxes: they keep theirs. Its colours: global.css (.cg-composer)
-  const studioBox = studioLook || !NO_AGENT_MODE; // (Studio, and Classgrid Code's Agent panel since 2026-12-03)
+  // The chat panel on the right of a project's editor (ProjectModePage, the "overlay" panel) has the same box since
+  // 2026-12-11 (owner, with a picture of that panel still drawing the older box: "all our inputs are the same, just
+  // that screen uses the old one", "fix that"). It has no strip under a new chat (the strip's project, Files and
+  // Plugins are Studio's), so its AI Hub button stays in the row beside "+".
+  const projectPanel = variant === "overlay" && NO_AGENT_MODE;
+  const studioBox = studioLook || !NO_AGENT_MODE || projectPanel; // (Studio, Classgrid Code's Agent panel since 2026-12-03, a project's panel)
   const composerBtn = "flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--cgc-btn)] transition-colors cursor-pointer hover:bg-[var(--cgc-btn-hover)] hover:text-[var(--cgc-btn-on)]";
   // (a flat box in both themes: its colour and one fine edge. No soft ring around it, no shadow and no stronger
   // outline while typing: the owner had them taken out of light and dark alike, 2026-12-03)
@@ -8615,7 +8620,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               {studioBox && showsPermissionMode && <PermissionModePicker value={permissionMode} onChange={setPermissionMode} studio />}
                               {/* (Classgrid Code: the AI Hub is in its Settings tab, the gear in the title bar) */}
                               {/* (Studio's box: the AI Hub is the strip's "Plugins" under the box, so the row keeps only "+") */}
-                              {import.meta.env.VITE_EDITOR !== "1" && !studioBox && (
+                              {import.meta.env.VITE_EDITOR !== "1" && (!studioBox || projectPanel) && (
                                 <button
                                   type="button"
                                   onClick={() => setIsAiHubOpen(true)}
@@ -8656,7 +8661,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                           </div>
                           {/* Studio, a new chat: the strip tucked under the box (the project, Files, Plugins and, on the
                               website, the desktop app). Not in Incognito: an Incognito chat belongs to no project */}
-                          {studioBox && !isIncognito && (
+                          {studioBox && !projectPanel && !isIncognito && (
                             <div className="cg-composer-strip relative z-0 !-mt-3 mx-[13px] flex min-h-[64px] flex-wrap items-end justify-between gap-x-4 gap-y-2 rounded-b-2xl px-4 pb-3 pt-6 text-sm">
                               <div className="flex min-w-0 flex-wrap items-center gap-x-6 gap-y-2 @max-[34rem]:gap-x-4">
                                 {inputHeader}
