@@ -31,7 +31,7 @@ before(async () => {
 });
 
 const ALL_SCOPES = ["profile:read", "schedules:read", "schedules:write", "grid:read", "grid:write", "apps:use", "projects:read", "chats:read", "skills:read", "docs:read", "docs:write", "pages:write", "images:write", "offline_access"];
-const DENIED = ["execute_terminal_command", "ubuntu", "unified_db_query", "read_server_logs", "read_local_file", "read_sandbox_file", "run_code", "manage_rag_document", "supabase_connector", "vercel_connector", "sanity_connector", "aws_ses_connector", "whatsapp_business_connector", "facebook_connector", "instagram_connector", "send_whatsapp_message", "edit_image", "transcribe_audio", "update_ai_preferences", "create_skill", "update_skill", "delete_skill", "list_organizations", "list_global_users", "list_support_tickets", "list_blog_subscribers", "get_student_count"];
+const DENIED = ["execute_terminal_command", "ubuntu", "unified_db_query", "read_server_logs", "read_local_file", "read_sandbox_file", "run_code", "manage_rag_document", "supabase_connector", "vercel_connector", "sanity_connector", "aws_ses_connector", "whatsapp_business_connector", "facebook_connector", "instagram_connector", "send_whatsapp_message", "transcribe_audio", "update_ai_preferences", "create_skill", "update_skill", "delete_skill", "list_organizations", "list_global_users", "list_support_tickets", "list_blog_subscribers", "get_student_count"];
 const USER = { _id: "64b000000000000000000001", email: "t@school.edu", role: "super_admin", organization_id: "64b0000000000000000000aa", notion_access_token: "x" };
 // Every app connected, so apps:use would list every connector
 const ALL_APPS_USER = { ...USER, google_refresh_token: 1, microsoft_access_token: 1, zoom_refresh_token: 1, slack_access_token: 1, github_access_token: 1, supabase_access_token: 1, vercel_access_token: 1, metadata: { connected_google_services: ["youtube"] } };
@@ -77,7 +77,9 @@ describe("allowlist", () => {
         assert.equal(allow.scopeForMcpTool("generate_image"), "images:write");
         assert.equal((await listNames(USER, ALL_SCOPES.filter((s) => s !== "images:write"))).includes("generate_image"), false);
         assert.equal((await listNames(USER, ["profile:read", "images:write"])).includes("generate_image"), true);
-        assert.equal(allow.scopeForMcpTool("edit_image"), null);
+        assert.equal(allow.scopeForMcpTool("edit_image"), "images:write");
+        assert.equal((await listNames(USER, ["profile:read"])).includes("edit_image"), false);
+        assert.equal((await listNames(USER, ["images:write", "profile:read"])).includes("edit_image"), true);
     });
     test("denied and unknown tools map to no scope", () => {
         for (const t of [...DENIED, "brand_new_tool"]) assert.equal(allow.scopeForMcpTool(t), null, t);

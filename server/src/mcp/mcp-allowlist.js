@@ -45,7 +45,7 @@ export const MCP_HARD_DENYLIST = Object.freeze(new Set([
     "execute_terminal_command", "ubuntu", "unified_db_query", "read_server_logs", "get_server_status", "read_local_file",
     "read_sandbox_file", "run_code", "manage_rag_document", "supabase_connector", "vercel_connector",
     "sanity_connector", "aws_ses_connector", "whatsapp_business_connector", "facebook_connector",
-    "instagram_connector", "send_whatsapp_message", "edit_image", "transcribe_audio", // (generate_image opened by the owner, 2026-12-11: images:write)
+    "instagram_connector", "send_whatsapp_message", "transcribe_audio",
     "update_ai_preferences", "create_skill", "update_skill", "delete_skill",
 ]));
 

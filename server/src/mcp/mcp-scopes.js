@@ -137,9 +137,9 @@ export const MCP_SCOPES = Object.freeze([
         // Owner's order, 2026-12-11: pictures from Claude and ChatGPT, counted on the same weekly image allowance as
         // the Classgrid app (plan limit, then top-up credits) and saved in the user's Classgrid Library
         scope: "images:write",
-        label: "Create images with your Classgrid image allowance",
+        label: "Create and edit images with your Classgrid image allowance",
         sensitive: true,
-        tools: ["generate_image"],
+        tools: ["generate_image", "edit_image"],
     },
     {
         scope: OFFLINE_ACCESS_SCOPE,
@@ -168,7 +168,7 @@ export const MCP_NEVER_EXPOSE = Object.freeze(new Set([
     "read_sandbox_file", "run_code", "manage_rag_document", "search_knowledge_base", "search_syllabus_vectors",
     "supabase_connector", "vercel_connector", "sanity_connector", "aws_ses_connector",
     "whatsapp_business_connector", "facebook_connector", "instagram_connector", "send_whatsapp_message",
-    "edit_image", "transcribe_audio", // (generate_image: images:write since 2026-12-11; edit_image fetches links, so it stays off)
+    "transcribe_audio",
     "update_ai_preferences", "create_skill", "update_skill", "delete_skill",
     // staff / platform data
     "list_organizations", "read_organization_details", "get_organization_info", "list_global_users",

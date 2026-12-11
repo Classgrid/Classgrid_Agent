@@ -193,6 +193,10 @@ export const MCP_EXTRA_TOOLS = [
     ...LIVE_DOC_TOOLS.map(fromFunction),
     ...SHARE_PAGE_TOOLS.map(fromFunction),
 
+    tool("edit_image", "Edit an existing Classgrid-generated picture belonging to the signed-in user. Use the exact image link returned by Classgrid. Each edit uses the same image allowance as creation.", {
+        prompt: { type: "string", description: "Describe the changes and what to preserve." },
+        imageUrl: { type: "string", description: "Original Classgrid picture link." },
+    }, ["prompt", "imageUrl"]),
     tool("generate_image",
         "Create an image from a text description with Classgrid's image maker, on the user's own Classgrid image allowance (their plan's images per week, then their top-up credits). "
         + "The image comes back as a picture (when it is small enough) and as a link, and is saved in the user's Classgrid Library (the answer says whether saving worked). Write the whole design in the prompt, with any text on it in quotes.",
@@ -995,10 +999,11 @@ function capturedResponse() {
  * Order: the prompt, the account, the shared eligibility check, the plan's new-chat rule (only when the gallery chat
  * does not exist yet), then the picture (quota and credits inside the controller), then the gallery chat and the save.
  */
-export async function generateImageForMcp(ctx, args, deps) {
+export async function generateImageForMcp(ctx, args, deps, editing = false) {
     const prompt = String(args?.prompt || "").trim();
     if (!prompt) return { error: "prompt is required." };
     if (prompt.length > MAX_PROMPT_CHARS) return { error: `The prompt is too long (at most ${MAX_PROMPT_CHARS} characters).` };
+    if (editing && (typeof args?.imageUrl !== "string" || !args.imageUrl)) return { error: "An original Classgrid image link is required." };
     const d = deps || await defaultImageDeps();
 
     const user = await d.loadUser(ctx.userId);
@@ -1007,6 +1012,14 @@ export async function generateImageForMcp(ctx, args, deps) {
     const refusal = await d.refusal(user);
     if (refusal) return { error: refusal.body?.error || refusal.body?.message || "Image making is not available for this account right now." };
 
+    if (editing) {
+        const { r2KeyOfUrl } = await import("../config/r2Client.js");
+        const url = args.imageUrl;
+        const key = r2KeyOfUrl(url);
+        if (!key || !/^ai-generated\/image-\d+\.(png|webp|jpg)$/.test(key) || !url.endsWith('/' + key) || /[?#%\\]/.test(url)) return { error: "Use the original Classgrid-generated picture link." };
+        const { default: StoredFile } = await import("../models/StoredFile.js");
+        if (!await StoredFile.exists({ userId: user._id, key, store: 'r2', kind: 'picture' })) return { error: "This picture is not available to edit on your account." };
+    }
     const galleryId = imageGalleryChatId(user._id || ctx.userId);
     const ownGallery = (row) => (row && row.user_email === user.email ? row : null);
     // (a gallery that cannot be read now is treated as missing: the new-chat rule is asked, as for a new chat)
@@ -1019,6 +1032,7 @@ export async function generateImageForMcp(ctx, args, deps) {
 
     const out = await d.generate(user, {
         prompt,
+        ...(editing ? { imageUrl: args.imageUrl } : {}),
         aspectRatio: typeof args.aspect_ratio === "string" ? args.aspect_ratio : undefined,
         resolution: typeof args.resolution === "string" ? args.resolution : undefined,
         // (the controller saves nothing itself; the weekly limit and credits are still counted: see generateImage)
@@ -1097,8 +1111,8 @@ export async function handleRemoteToolCall(name, args, ctx) {
     if (!EXTRA_NAMES.has(name)) return cleanGridResult(name, await handleToolCall(name, args, ctx));
     if (!ctx?.userId) return asResult({ error: "No signed-in Classgrid user." });
     const input = args && typeof args === "object" ? args : {};
-    if (name === "generate_image") {
-        const out = await generateImageForMcp(ctx, input);
+    if (name === "generate_image" || name === "edit_image") {
+        const out = await generateImageForMcp(ctx, input, undefined, name === "edit_image");
         return out && Array.isArray(out.content) ? { content: out.content } : asResult(out);
     }
     if (HANDLERS[name]) return asResult(await HANDLERS[name](ctx, input));
