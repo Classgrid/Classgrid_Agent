@@ -35,6 +35,12 @@ import ReactMarkdown from 'react-markdown';
 // compacted, and what that freed: AskAiPanel.tsx)
 type CombinedReasoningBlockProps = { sentences: string[]; isStreaming?: boolean; autoFinishMs?: number; seconds?: number; label?: string };
 
+// The seconds counting up beside the live "Thinking" line ("Thinking 0s", "1s", "2s"...). Switched off, not taken out
+// (owner, 2026-12-11, with a picture of "Thinking 0s" on a GPT answer: "don't show this... the phone already does not
+// show it... don't remove, just off it"). The time is still counted and shown when the thinking ends ("Thought for
+// 4s"). true brings the live counter back.
+const SHOW_LIVE_SECONDS = false;
+
 // Module-level so ReactMarkdown sees stable component types and doesn't remount every sentence on each render.
 const sentenceMarkdownComponents = {
   p({ children, ...props }: any) {
@@ -176,7 +182,7 @@ function CombinedReasoningBlockInner({ sentences, isStreaming = true, autoFinish
             {/* "Thought for 4s", like "Worked for": the live timer, else the time saved with the answer */}
             {isFinished ? (timer > 0 || seconds ? `Thought for ${timer > 0 ? timer : seconds}s` : "Thought") : (!hasSentences && label) || "Thinking"}
           </p>
-          {!isFinished && (
+          {SHOW_LIVE_SECONDS && !isFinished && (
             <span className="text-sm text-muted-foreground relative z-20">
               {timer}s
             </span>
