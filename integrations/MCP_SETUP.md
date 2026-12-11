@@ -216,7 +216,7 @@ Whatever scopes a token has, these tools are never listed or run (`MCP_NEVER_EXP
 - **Knowledge base:** `manage_rag_document`, `search_knowledge_base`, `search_syllabus_vectors`.
 - **Platform accounts:** Supabase, Vercel, Sanity, AWS SES, WhatsApp Business, Facebook, Instagram,
   `send_whatsapp_message`.
-- **Paid generation:** `generate_image`, `edit_image`, `transcribe_audio`.
+- **Paid generation:** `edit_image`, `transcribe_audio`. (`generate_image` is open under `images:write` since 2026-12-11: same weekly image limit and credits as the app, saved in the Library.)
 - **AI settings and skills:** `update_ai_preferences`, `create_skill`, `update_skill`, `delete_skill`.
 - **Staff and platform data:**
   - organizations, global users, recent users, department admins

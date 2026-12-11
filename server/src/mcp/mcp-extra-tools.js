@@ -191,6 +191,16 @@ export const MCP_EXTRA_TOOLS = [
         }),
     ...LIVE_DOC_TOOLS.map(fromFunction),
     ...SHARE_PAGE_TOOLS.map(fromFunction),
+
+    tool("generate_image",
+        "Create an image from a text description with Classgrid's image maker, on the user's own Classgrid image allowance (their plan's images per week, then their top-up credits). "
+        + "The image comes back as a picture and as a link, and is saved in the user's Classgrid Library. Write the whole design in the prompt, with any text on it in quotes.",
+        {
+            prompt: { type: "string", description: "What to draw, in detail: subject, style, lighting, and any words on the image in quotes." },
+            aspect_ratio: { type: "string", enum: ["1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "1:2", "2:1", "9:16", "16:9", "21:9", "1:3", "3:1"], description: "Shape, width:height (default 1:1)." },
+            resolution: { type: "string", enum: ["1K", "2K", "4K"], description: "Size (default 1K). 2K and 4K take longer." },
+        },
+        ["prompt"]),
 ];
 
 const EXTRA_NAMES = new Set(MCP_EXTRA_TOOLS.map((t) => t.name));
@@ -852,6 +862,91 @@ async function runDocOrPageTool(name, ctx, args) {
 }
 
 // ---------------------------------------------------------------------------------------------------------
+// generate_image (owner's order, 2026-12-11): the Classgrid app's own image endpoint (controllers/ai-chat.controller.js
+// generateImage), called in-process as the token's user, so the plan's weekly image limit, the top-up credits and
+// the usage log are exactly the app's. The picture is saved in one chat of the user's, "Images from connected apps",
+// so it shows in the Library like any other picture (services/ai-chat.service.js getUserGeneratedImages reads chats),
+// without a new chat per picture. It goes back as an MCP image block (Claude, and ChatGPT where it shows them)
+// plus its R2 link for clients that only show text.
+
+const MCP_IMAGE_CHAT_TITLE = "Images from connected apps";
+const MAX_PROMPT_CHARS = 4000;
+const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024; // bigger pictures (4K) go back as the link only
+
+async function imageChatFor(user) {
+    const { getSessions, createSession } = await import("../services/ai-chat.service.js");
+    const sessions = await getSessions(user.email).catch(() => []);
+    const found = (sessions || []).find((s) => s.title === MCP_IMAGE_CHAT_TITLE);
+    if (found) return found.id;
+    const made = await createSession(user.email, MCP_IMAGE_CHAT_TITLE).catch(() => null);
+    return made?.id || null;
+}
+
+// A stand-in for Express's res: the controller answers with res.status(...).json(...)
+function capturedResponse() {
+    const out = { status: 200, body: null };
+    const res = {
+        writableEnded: false,
+        on() { return res; },
+        write() { return true; },
+        status(code) { out.status = code; return res; },
+        json(body) { out.body = body; res.writableEnded = true; return res; },
+    };
+    return { res, out };
+}
+
+async function generateImageForMcp(ctx, args) {
+    const prompt = String(args.prompt || "").trim();
+    if (!prompt) return { error: "prompt is required." };
+    if (prompt.length > MAX_PROMPT_CHARS) return { error: `The prompt is too long (at most ${MAX_PROMPT_CHARS} characters).` };
+
+    await connectDB();
+    const User = (await import("../models/User.js")).default;
+    const user = await User.findById(ctx.userId).lean();
+    if (!user?.email) return { error: "Your Classgrid account was not found." };
+
+    const sessionId = await imageChatFor(user);
+    const { generateImage } = await import("../controllers/ai-chat.controller.js");
+    const { res, out } = capturedResponse();
+    await generateImage({
+        user,
+        headers: {},
+        cookies: {},
+        body: {
+            prompt,
+            aspectRatio: typeof args.aspect_ratio === "string" ? args.aspect_ratio : undefined,
+            resolution: typeof args.resolution === "string" ? args.resolution : undefined,
+            sessionId: sessionId || undefined,
+            isIncognito: false,
+        },
+    }, res);
+
+    const body = out.body || {};
+    if (body.code === "IMAGE_LIMIT_REACHED") return { error: body.error || `Image limit reached (${body.limit} images).` };
+    if (body.error === "ai_quota_exceeded") return { error: `Your Classgrid usage is used up until ${body.resetDate ? new Date(body.resetDate).toUTCString() : "it resets"}.` };
+    if (!body.imageUrl) return { error: body.message || body.error || "Could not create the image. Please try again." };
+
+    const content = [];
+    try {
+        const pic = await fetch(body.imageUrl);
+        const mimeType = (pic.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
+        const buf = pic.ok ? Buffer.from(await pic.arrayBuffer()) : null;
+        if (buf && buf.length <= MAX_INLINE_IMAGE_BYTES && mimeType.startsWith("image/")) {
+            content.push({ type: "image", data: buf.toString("base64"), mimeType });
+        }
+    } catch { /* the link below still works */ }
+    const notes = [
+        `Image ready: ${body.imageUrl}`,
+        "It is saved in the user's Classgrid Library.",
+        ...(body.aspectRatio ? [`Shape: ${body.aspectRatio}, size: ${body.resolution || "1K"}.`] : []),
+        ...(body.paidFromCredits ? ["This image was past the plan's weekly number and was paid from the user's Classgrid credits."] : []),
+        ...(content.length ? [] : ["Show the user the link above (as a Markdown image if the app shows images)."]),
+    ];
+    content.push({ type: "text", text: notes.join("\n") });
+    return { content };
+}
+
+// ---------------------------------------------------------------------------------------------------------
 // Dispatch
 
 const HANDLERS = {
@@ -880,6 +975,10 @@ export async function handleRemoteToolCall(name, args, ctx) {
     if (!EXTRA_NAMES.has(name)) return cleanGridResult(name, await handleToolCall(name, args, ctx));
     if (!ctx?.userId) return asResult({ error: "No signed-in Classgrid user." });
     const input = args && typeof args === "object" ? args : {};
+    if (name === "generate_image") {
+        const out = await generateImageForMcp(ctx, input);
+        return out && Array.isArray(out.content) ? out : asResult(out);
+    }
     if (HANDLERS[name]) return asResult(await HANDLERS[name](ctx, input));
     if (DOC_PAGE_TOOLS.has(name)) return asResult(await runDocOrPageTool(name, ctx, input));
     return asResult({ error: `Tool not available: ${name}` });

@@ -27,6 +27,7 @@
               "docs:read",
               "docs:write",
               "pages:write",
+              "images:write",
               "offline_access"
             ]
           }
