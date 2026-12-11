@@ -148,6 +148,7 @@ import { phoneBlockedTool, PHONE_BLOCKED_TEXT } from "../utils/phone-tools.js";
 import { takesChatProject } from "../utils/chat-own-project.js";
 import { confirmedEmails, cleanEmail as cleanAccountEmail } from "../utils/account-email.js";
 import { offFeatures, sendFeatureOff, toolOffBy, isFlaggedTool, getFeatureFlagDefinition } from "../services/feature-flag.service.js";
+import { imageGenerationRefusal } from "../services/image-eligibility.js";
 import { takeInlineImages, findInlineImage, withInlineImages, inlineImageBytes, tooBigPicturesNote, isDataUrl, INLINE_IMAGE_PREFIX, INLINE_IMAGE_NOTE } from "../utils/inline-images.js";
 import { pickedApps, pickedGroupIds, pickedAppsNote } from "../utils/picked-apps.js";
 import { isHiddenPlugin, isHiddenConnectorTool, isHiddenCustomServer } from "../utils/hidden-plugins.js";
@@ -10358,6 +10359,10 @@ export const generateImage = async (req, res) => {
         if (!userEmail) {
             return res.status(401).json({ error: "Unauthorized" });
         }
+        // Image making switched off, or a sign-up not finished: the same check for every way in (this route and the
+        // MCP server's generate_image, which calls this function in-process), before any slot, credit or chat is taken
+        const imageRefusal = await imageGenerationRefusal(req.user, { editorClient: req.editorClient === true, isImpersonating: req.isImpersonating === true });
+        if (imageRefusal) return res.status(imageRefusal.status).json(imageRefusal.body);
         // A picture asked for with no chat open ("@Create image" on a new chat) makes a chat for it further down.
         // That chat was made with no check of the plan's number of new chats (owner, 2026-12-04), so a person at
         // their limit got a new chat with every picture. The same rule as a typed message that starts a chat

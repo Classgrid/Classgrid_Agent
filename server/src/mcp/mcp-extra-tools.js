@@ -22,6 +22,7 @@ import { withCleanTitles } from "../utils/chat-title.js";
  */
 
 import path from "path";
+import { createHash } from "crypto";
 import JSZip from "jszip";
 import { getMcpTools, handleToolCall } from "./tools.js";
 import { githubUser } from "../services/github-token.service.js";
@@ -194,7 +195,7 @@ export const MCP_EXTRA_TOOLS = [
 
     tool("generate_image",
         "Create an image from a text description with Classgrid's image maker, on the user's own Classgrid image allowance (their plan's images per week, then their top-up credits). "
-        + "The image comes back as a picture and as a link, and is saved in the user's Classgrid Library. Write the whole design in the prompt, with any text on it in quotes.",
+        + "The image comes back as a picture (when it is small enough) and as a link, and is saved in the user's Classgrid Library (the answer says whether saving worked). Write the whole design in the prompt, with any text on it in quotes.",
         {
             prompt: { type: "string", description: "What to draw, in detail: subject, style, lighting, and any words on the image in quotes." },
             aspect_ratio: { type: "string", enum: ["1:1", "4:5", "5:4", "3:4", "4:3", "2:3", "3:2", "1:2", "2:1", "9:16", "16:9", "21:9", "1:3", "3:1"], description: "Shape, width:height (default 1:1)." },
@@ -868,18 +869,112 @@ async function runDocOrPageTool(name, ctx, args) {
 // so it shows in the Library like any other picture (services/ai-chat.service.js getUserGeneratedImages reads chats),
 // without a new chat per picture. It goes back as an MCP image block (Claude, and ChatGPT where it shows them)
 // plus its R2 link for clients that only show text.
+//
+// Fixed after the review of 4c9fbdbff (2026-12-11):
+// - The route's checks (image making switched off, sign-up not finished) are asked first, through the same function
+//   the controller asks (services/image-eligibility.js), before any slot, credit or chat is taken.
+// - The gallery chat has a fixed id per account (imageGalleryChatId), not a title lookup: two first pictures at once
+//   make one chat (an insert that ignores a duplicate id). The plan's new-chat rule is asked BEFORE the picture when
+//   the gallery does not exist yet, and the chat is only made AFTER a picture was made, so a refused picture leaves
+//   no empty chat. The controller is called with isInternalCall (it saves nothing itself; the quota is still counted).
+// - The picture is read back with a byte and a time limit (readImageBounded); past either, only the link goes back.
+// - "Saved in the Library" is only said when the gallery chat got the picture.
 
 const MCP_IMAGE_CHAT_TITLE = "Images from connected apps";
 const MAX_PROMPT_CHARS = 4000;
-const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024; // bigger pictures (4K) go back as the link only
+export const MAX_INLINE_IMAGE_BYTES = 3 * 1024 * 1024; // bigger pictures (4K) go back as the link only
+export const INLINE_IMAGE_TIMEOUT_MS = 15000; // a slow read-back goes back as the link only
 
-async function imageChatFor(user) {
-    const { getSessions, createSession } = await import("../services/ai-chat.service.js");
-    const sessions = await getSessions(user.email).catch(() => []);
-    const found = (sessions || []).find((s) => s.title === MCP_IMAGE_CHAT_TITLE);
-    if (found) return found.id;
-    const made = await createSession(user.email, MCP_IMAGE_CHAT_TITLE).catch(() => null);
-    return made?.id || null;
+// The account's gallery chat id: a UUID made from the user id (same account, same id; ai_chat_sessions.id is a UUID)
+export function imageGalleryChatId(userId) {
+    const b = Buffer.from(createHash("sha256").update(`classgrid:mcp-image-gallery:${String(userId)}`).digest().subarray(0, 16));
+    b[6] = (b[6] & 0x0f) | 0x50; // (version 5 style: name-based)
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const x = b.toString("hex");
+    return `${x.slice(0, 8)}-${x.slice(8, 12)}-${x.slice(12, 16)}-${x.slice(16, 20)}-${x.slice(20)}`;
+}
+
+// The Library reads "[IMAGE_GENERATION_COMPLETE: prompt : url]" up to the first ":" or "|" (ai-chat.service.js
+// getUserGeneratedImages), so those and brackets are taken out of the prompt part
+export const galleryMarker = (prompt, url) => `[IMAGE_GENERATION_COMPLETE: ${String(prompt).replace(/[[\]:|]/g, " ").replace(/\s+/g, " ").trim()} : ${url}]`;
+
+/**
+ * The picture at url, read with a byte and a time limit: { data (base64), mimeType, bytes } or { skipped: reason }
+ * ("status", "type", "size", "timeout", "error"). A declared Content-Length over the limit is not read at all; a body
+ * that grows past it is stopped there.
+ */
+export async function readImageBounded(url, { fetchImpl = fetch, maxBytes = MAX_INLINE_IMAGE_BYTES, timeoutMs = INLINE_IMAGE_TIMEOUT_MS } = {}) {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+    let reader = null;
+    try {
+        const pic = await fetchImpl(url, { signal: controller.signal });
+        if (!pic.ok) return { skipped: "status" };
+        const mimeType = String(pic.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+        if (!mimeType.startsWith("image/")) return { skipped: "type" };
+        const declared = Number(pic.headers.get("content-length") || 0);
+        if (declared > maxBytes) return { skipped: "size" };
+        if (!pic.body?.getReader) return { skipped: "error" };
+        reader = pic.body.getReader();
+        const chunks = [];
+        let total = 0;
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            total += value.byteLength;
+            if (total > maxBytes) return { skipped: "size" };
+            chunks.push(Buffer.from(value));
+        }
+        if (!total) return { skipped: "error" };
+        return { data: Buffer.concat(chunks).toString("base64"), mimeType, bytes: total };
+    } catch {
+        return { skipped: timedOut ? "timeout" : "error" };
+    } finally {
+        clearTimeout(timer);
+        if (!controller.signal.aborted) controller.abort(); // (stops a body that was not read to the end)
+        reader?.cancel().catch(() => {});
+    }
+}
+
+// The real database, controller and network behind generateImageForMcp (tests give their own)
+async function defaultImageDeps() {
+    const [{ default: User }, { imageGenerationRefusal }, { newChatAllowed }, chatController, { saveMessage }] = await Promise.all([
+        import("../models/User.js"),
+        import("../services/image-eligibility.js"),
+        import("../services/plan-limits.service.js"),
+        import("../controllers/ai-chat.controller.js"),
+        import("../services/ai-chat.service.js"),
+    ]);
+    const findGallery = async (id) => {
+        const { data, error } = await primarySupabaseClient.from("ai_chat_sessions").select("id, user_email").eq("id", id).maybeSingle();
+        if (error) throw error;
+        return data || null;
+    };
+    return {
+        loadUser: async (userId) => { await connectDB(); return User.findById(userId).lean(); },
+        refusal: (user) => imageGenerationRefusal(user),
+        newChatAllowed: (user, email) => newChatAllowed(user, email),
+        findGallery,
+        // (two at once: the second insert finds the id taken and changes nothing; both then read the same row)
+        createGallery: async (id, email) => {
+            const { error } = await primarySupabaseClient.from("ai_chat_sessions")
+                .upsert([{ id, user_email: email, title: MCP_IMAGE_CHAT_TITLE, is_incognito: false }], { onConflict: "id", ignoreDuplicates: true });
+            if (error) throw error;
+            return findGallery(id);
+        },
+        generate: async (user, body) => {
+            const { res, out } = capturedResponse();
+            await chatController.generateImage({ user, headers: {}, cookies: {}, body }, res);
+            return out;
+        },
+        saveImage: async (chatId, prompt, url) => {
+            await saveMessage(chatId, "user", `@Create image ${prompt}`);
+            await saveMessage(chatId, "assistant", galleryMarker(prompt, url));
+        },
+        touch: (email, chatId) => chatController.touchChat(email, chatId),
+        fetchImage: (url) => readImageBounded(url),
+    };
 }
 
 // A stand-in for Express's res: the controller answers with res.status(...).json(...)
@@ -895,55 +990,82 @@ function capturedResponse() {
     return { res, out };
 }
 
-async function generateImageForMcp(ctx, args) {
-    const prompt = String(args.prompt || "").trim();
+/**
+ * generate_image over MCP. Returns { error } or { content, saved } (MCP content blocks). deps: see defaultImageDeps.
+ * Order: the prompt, the account, the shared eligibility check, the plan's new-chat rule (only when the gallery chat
+ * does not exist yet), then the picture (quota and credits inside the controller), then the gallery chat and the save.
+ */
+export async function generateImageForMcp(ctx, args, deps) {
+    const prompt = String(args?.prompt || "").trim();
     if (!prompt) return { error: "prompt is required." };
     if (prompt.length > MAX_PROMPT_CHARS) return { error: `The prompt is too long (at most ${MAX_PROMPT_CHARS} characters).` };
+    const d = deps || await defaultImageDeps();
 
-    await connectDB();
-    const User = (await import("../models/User.js")).default;
-    const user = await User.findById(ctx.userId).lean();
+    const user = await d.loadUser(ctx.userId);
     if (!user?.email) return { error: "Your Classgrid account was not found." };
 
-    const sessionId = await imageChatFor(user);
-    const { generateImage } = await import("../controllers/ai-chat.controller.js");
-    const { res, out } = capturedResponse();
-    await generateImage({
-        user,
-        headers: {},
-        cookies: {},
-        body: {
-            prompt,
-            aspectRatio: typeof args.aspect_ratio === "string" ? args.aspect_ratio : undefined,
-            resolution: typeof args.resolution === "string" ? args.resolution : undefined,
-            sessionId: sessionId || undefined,
-            isIncognito: false,
-        },
-    }, res);
+    const refusal = await d.refusal(user);
+    if (refusal) return { error: refusal.body?.error || refusal.body?.message || "Image making is not available for this account right now." };
 
-    const body = out.body || {};
+    const galleryId = imageGalleryChatId(user._id || ctx.userId);
+    const ownGallery = (row) => (row && row.user_email === user.email ? row : null);
+    // (a gallery that cannot be read now is treated as missing: the new-chat rule is asked, as for a new chat)
+    let gallery = await d.findGallery(galleryId).catch(() => null);
+    let chatAllowed = null; // the new-chat rule's answer, once asked
+    if (!gallery) {
+        chatAllowed = await d.newChatAllowed(user, user.email).catch(() => ({ ok: true })); // (a check that fails never blocks a chat)
+        if (!chatAllowed.ok) return { error: chatAllowed.refusal?.error || "Your plan's number of new chats is used up for now." };
+    }
+
+    const out = await d.generate(user, {
+        prompt,
+        aspectRatio: typeof args.aspect_ratio === "string" ? args.aspect_ratio : undefined,
+        resolution: typeof args.resolution === "string" ? args.resolution : undefined,
+        // (the controller saves nothing itself; the weekly limit and credits are still counted: see generateImage)
+        isInternalCall: true,
+        isIncognito: false,
+    });
+    const body = out?.body || {};
     if (body.code === "IMAGE_LIMIT_REACHED") return { error: body.error || `Image limit reached (${body.limit} images).` };
     if (body.error === "ai_quota_exceeded") return { error: `Your Classgrid usage is used up until ${body.resetDate ? new Date(body.resetDate).toUTCString() : "it resets"}.` };
-    if (!body.imageUrl) return { error: body.message || body.error || "Could not create the image. Please try again." };
+    if (!body.imageUrl) return { error: (body.code === "feature_off" && body.error) || body.message || body.error || "Could not create the image. Please try again." };
+
+    // The gallery chat and the save: only said to have worked when it did
+    let saved = false;
+    let notSavedWhy = "";
+    try {
+        // (read again: it may have been deleted while the picture was made; a read that fails keeps the first answer)
+        gallery = ownGallery(await d.findGallery(galleryId).catch(() => gallery));
+        if (!gallery) {
+            // (it went away while the picture was made, and the rule was not asked yet: asked now, as the controller does)
+            if (!chatAllowed) chatAllowed = await d.newChatAllowed(user, user.email).catch(() => ({ ok: true }));
+            if (!chatAllowed.ok) notSavedWhy = "the plan's number of new chats is used up, so the gallery chat could not be made";
+            else gallery = ownGallery(await d.createGallery(galleryId, user.email));
+        }
+        if (gallery) {
+            await d.saveImage(gallery.id, prompt, body.imageUrl);
+            saved = true;
+            try { d.touch?.(user.email, gallery.id); } catch { /* only the chat list's order */ }
+        } else if (!notSavedWhy) notSavedWhy = "the gallery chat could not be made";
+    } catch (e) {
+        console.error("[MCP generate_image] saving to the gallery failed:", e?.message || e);
+        notSavedWhy = "saving it failed";
+    }
 
     const content = [];
-    try {
-        const pic = await fetch(body.imageUrl);
-        const mimeType = (pic.headers.get("content-type") || "image/jpeg").split(";")[0].trim();
-        const buf = pic.ok ? Buffer.from(await pic.arrayBuffer()) : null;
-        if (buf && buf.length <= MAX_INLINE_IMAGE_BYTES && mimeType.startsWith("image/")) {
-            content.push({ type: "image", data: buf.toString("base64"), mimeType });
-        }
-    } catch { /* the link below still works */ }
+    const pic = await Promise.resolve().then(() => d.fetchImage(body.imageUrl)).catch(() => ({ skipped: "error" }));
+    if (pic?.data) content.push({ type: "image", data: pic.data, mimeType: pic.mimeType });
     const notes = [
         `Image ready: ${body.imageUrl}`,
-        "It is saved in the user's Classgrid Library.",
+        saved
+            ? `It is saved in the user's Classgrid Library (chat "${MCP_IMAGE_CHAT_TITLE}").`
+            : `It was NOT saved in the user's Classgrid Library (${notSavedWhy}). The link above still works; tell the user to keep it.`,
         ...(body.aspectRatio ? [`Shape: ${body.aspectRatio}, size: ${body.resolution || "1K"}.`] : []),
         ...(body.paidFromCredits ? ["This image was past the plan's weekly number and was paid from the user's Classgrid credits."] : []),
         ...(content.length ? [] : ["Show the user the link above (as a Markdown image if the app shows images)."]),
     ];
     content.push({ type: "text", text: notes.join("\n") });
-    return { content };
+    return { content, saved };
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -977,7 +1099,7 @@ export async function handleRemoteToolCall(name, args, ctx) {
     const input = args && typeof args === "object" ? args : {};
     if (name === "generate_image") {
         const out = await generateImageForMcp(ctx, input);
-        return out && Array.isArray(out.content) ? out : asResult(out);
+        return out && Array.isArray(out.content) ? { content: out.content } : asResult(out);
     }
     if (HANDLERS[name]) return asResult(await HANDLERS[name](ctx, input));
     if (DOC_PAGE_TOOLS.has(name)) return asResult(await runDocOrPageTool(name, ctx, input));
