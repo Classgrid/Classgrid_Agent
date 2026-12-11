@@ -56,6 +56,7 @@ import { getJwtSecret } from "../utils/jwt-secret.js";
  */
 
 import { findByAnyEmail, cleanEmail as cleanAccountEmail, codeEmailFor } from "../utils/account-email.js";
+import { noResetMail } from "../utils/reset-mail.js";
 import { isRealPasswordHash } from "../utils/password-hash.js";
 import { accountHasPassword, confirmAccountDeletion, sendDeleteAccountCode as sendDeleteCodeTo } from "../services/account-delete-confirm.service.js";
 import User from "../models/User.js";
@@ -2209,6 +2210,10 @@ export const forgotPassword = async (req, res) => {
 
         // Only gate on email verification for standard signup users (not admin-invited faculty)
         if (!user.isEmailVerified) return safeResponse();
+
+        // A test account (the ones given to app reviewers) and an address that can be no real mailbox: nothing is
+        // sent and no reset link is made (utils/reset-mail.js)
+        if (noResetMail(user, email)) return safeResponse();
 
         // 🔒 Forgot-password rate limiting — max 5 requests per 1 hour
         const now = Date.now();
