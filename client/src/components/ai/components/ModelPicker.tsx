@@ -54,6 +54,8 @@ const LOGOS = {
   gemini: { src: "https://cdn.classgrid.in/google-gemini-icon.svg" },
   // (the owner's upload, 2026-12-05: Amazon's own models, Nova and Ergo)
   amazon: { src: "https://cdn.classgrid.in/amazon-tile.svg" },
+  // (the owner's upload, 2026-12-11: one plain shape, so it is drawn black in light mode and white in dark mode)
+  grok: { src: "https://cdn.classgrid.in/grok-ai-icon.svg", monochrome: true },
 } satisfies Record<string, ModelLogo>;
 
 export type ChatModelOption = {
@@ -94,6 +96,34 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
       { id: "gemini-3.8-flash", name: "Gemini 3.8 Flash", description: "Fast and low cost, sees images", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
       { id: "gemini-3.5-flash-lite", name: "Gemini 3.5 Flash-Lite", description: "Lower cost, for quick answers", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
       { id: "gemini-3.1-flash-lite", name: "Gemini 3.1 Flash-Lite", description: "Lowest cost Gemini", provider: "google", logo: LOGOS.gemini, addedAt: "2026-12-03" },
+    ],
+  },
+  {
+    // GPT and Grok on Amazon Bedrock (owner, 2026-12-11, the day AWS opened them to Classgrid's account: "add now all
+    // Grok and GPT models", "not GPT-OSS"; server services/bedrock.service.js BEDROCK_CHAT_MODELS, the same ids).
+    // Every one sees images. `efforts`: each was asked at every level that day; GPT has them all, but GPT-5.5 and
+    // 5.4 have no Max, and Grok has Low, Medium and High.
+    label: "GPT",
+    models: [
+      { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", description: "OpenAI's most capable model, for the hardest work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", description: "Newest GPT, for reasoning, code and agents", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "The earlier Sol, for reasoning and code", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", description: "Fast and lower cost, for everyday work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6-astra", name: "GPT-6 Astra", description: "The earlier Astra, for the hardest reasoning", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6-sol", name: "GPT-6 Sol", description: "The first GPT-6 Sol, for reasoning and code", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6-luna", name: "GPT-6 Luna", description: "Lowest cost GPT, for quick answers", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-5.6-sol", name: "GPT-5.6 Sol", description: "The strongest GPT-5.6, for complex work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-5.6-terra", name: "GPT-5.6 Terra", description: "GPT-5.6 for everyday work and code", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-5.6-luna", name: "GPT-5.6 Luna", description: "Low cost GPT-5.6, for quick answers", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-5.5", name: "GPT-5.5", description: "An earlier GPT, for complex work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11", efforts: ["fast", "normal", "deep", "xhigh"] },
+      { id: "gpt-5.4", name: "GPT-5.4", description: "An earlier GPT, for reasoning and code", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11", efforts: ["fast", "normal", "deep", "xhigh"] },
+    ],
+  },
+  {
+    label: "Grok",
+    models: [
+      { id: "grok-4.7", name: "Grok 4.7", description: "xAI's newest model, sees images", provider: "bedrock", logo: LOGOS.grok, addedAt: "2026-12-11", efforts: ["fast", "normal", "deep"] },
+      { id: "grok-4.6", name: "Grok 4.6", description: "The earlier Grok, sees images", provider: "bedrock", logo: LOGOS.grok, addedAt: "2026-12-11", efforts: ["fast", "normal", "deep"] },
     ],
   },
   {

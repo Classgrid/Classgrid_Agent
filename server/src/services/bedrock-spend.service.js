@@ -43,12 +43,24 @@ const keyOf = (month) => `bedrock:usd:${month}`;
 /** What one answer cost at AWS's prices, in dollars. `usage`: the loop's shape (prompt_tokens includes cached tokens). */
 export function bedrockUsd(model, usage) {
     if (!usage) return 0;
-    const p = pricesFor(model);
-    const cacheRead = Number(usage.cache_read_input_tokens) || 0;
-    const cacheWrite = Number(usage.cache_creation_input_tokens) || 0;
-    const input = Math.max(0, (Number(usage.prompt_tokens) || 0) - cacheRead - cacheWrite);
-    const output = Number(usage.completion_tokens) || 0;
-    return (input * p.input + output * p.output + cacheRead * (p.cacheRead ?? p.input) + cacheWrite * (p.cacheWrite ?? p.input)) / 1e6;
+    const listed = pricesFor(model);
+    const cost = (u, p) => {
+        const cacheRead = Number(u.cache_read_input_tokens) || 0;
+        const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
+        const input = Math.max(0, (Number(u.prompt_tokens) || 0) - cacheRead - cacheWrite);
+        const output = Number(u.completion_tokens) || 0;
+        return (input * p.input + output * p.output + cacheRead * (p.cacheRead ?? p.input) + cacheWrite * (p.cacheWrite ?? p.input)) / 1e6;
+    };
+    // A model priced dearer for a request with a long input (GPT above 272,000 tokens, ai-token-pricing.js): an
+    // answer's total says which part of it was such requests (usage.long, llm-stream.js roundUsage); one request's
+    // own usage, as the count gets it round by round, is long as a whole or not at all.
+    if (!listed.long || !(listed.longAbove > 0)) return cost(usage, listed);
+    const dear = { ...listed, ...listed.long };
+    if (usage.long) {
+        const rest = Object.fromEntries(["prompt_tokens", "completion_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"].map((k) => [k, Math.max(0, (Number(usage[k]) || 0) - (Number(usage.long[k]) || 0))]));
+        return cost(rest, listed) + cost(usage.long, dear);
+    }
+    return cost(usage, listed.longByRound && (Number(usage.prompt_tokens) || 0) > listed.longAbove ? dear : listed);
 }
 
 // (per month: the highest total this process has seen, the database's copy, and the write that is waiting)

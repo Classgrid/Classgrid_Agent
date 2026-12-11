@@ -96,7 +96,34 @@ const PRICES = {
     "kimi-k2.5": { input: 0.6, output: 3 },
     "nova-2-lite": { input: 0.3, output: 2.5, cacheRead: 0.075 },
     "ergo-1.0": { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 },
+    // Grok and GPT on Amazon Bedrock (owner, 2026-12-11), from AWS's own price files read that day:
+    // pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonBedrock (published 2026-12-04, Grok) and
+    // .../aws/AmazonBedrockFoundationModels (published 2026-12-08, GPT), standard on-demand. Every model is priced at
+    // the id it is called by (bedrock.service.js): the "global" price, or for GPT 5.5 and 5.4, which have no global
+    // price in the file, the regional one (a tenth dearer than OpenAI's own). The thinking is billed as output.
+    // Grok has no price for writing to the cache. GPT's cache write is AWS's "30m" one; 5.5 and 5.4 have none listed.
+    // GPT above 272,000 input tokens (AWS's model cards: "long-context rates apply to the full request when input
+    // exceeds 272,000 tokens"): twice the input and one and a half times the output, for that request (longByRound,
+    // as for Claude Haiku above: the chat loop keeps such a request apart, llm-stream.js roundUsage).
+    "grok-4.7": { input: 2, output: 6, cacheRead: 0.5 },
+    "grok-4.6": { input: 2, output: 6, cacheRead: 0.5 },
+    "gpt-6.2-astra": gptOnBedrock({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }, { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }),
+    "gpt-6.2-sol": gptOnBedrock({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }),
+    "gpt-6.1-sol": gptOnBedrock({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }),
+    "gpt-6.1-terra": gptOnBedrock({ input: 1, output: 5, cacheRead: 0.05, cacheWrite: 1.25 }, { input: 2, output: 7.5, cacheRead: 0.1, cacheWrite: 2.5 }),
+    "gpt-6-astra": gptOnBedrock({ input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5 }, { input: 20, output: 75, cacheRead: 2, cacheWrite: 25 }),
+    "gpt-6-sol": gptOnBedrock({ input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 }, { input: 4, output: 15, cacheRead: 0.4, cacheWrite: 5 }),
+    "gpt-6-luna": gptOnBedrock({ input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 }, { input: 0.2, output: 0.75, cacheRead: 0.02, cacheWrite: 0.25 }),
+    "gpt-5.6-sol": gptOnBedrock({ input: 5, output: 30, cacheRead: 0.5, cacheWrite: 6.25 }, { input: 10, output: 45, cacheRead: 1, cacheWrite: 12.5 }),
+    "gpt-5.6-terra": gptOnBedrock({ input: 2, output: 12, cacheRead: 0.2, cacheWrite: 2.5 }, { input: 4, output: 18, cacheRead: 0.4, cacheWrite: 5 }),
+    "gpt-5.6-luna": gptOnBedrock({ input: 0.2, output: 1.2, cacheRead: 0.02, cacheWrite: 0.25 }, { input: 0.4, output: 1.8, cacheRead: 0.04, cacheWrite: 0.5 }),
+    "gpt-5.5": gptOnBedrock({ input: 5.5, output: 33, cacheRead: 0.55 }, { input: 11, output: 49.5, cacheRead: 1.1 }),
+    "gpt-5.4": gptOnBedrock({ input: 2.75, output: 16.5, cacheRead: 0.275 }, { input: 5.5, output: 24.75, cacheRead: 0.55 }),
 };
+// A GPT model on Bedrock: its usual prices, and the ones of a request above 272,000 input tokens
+function gptOnBedrock(usual, long) {
+    return { ...usual, longAbove: 272000, longByRound: true, long };
+}
 // Gemini 3.8 Flash's price changes on 2027-01-01 (Google's price page): read at the moment of each request
 function geminiFlash38() {
     const later = () => Date.now() >= Date.UTC(2027, 0, 1);

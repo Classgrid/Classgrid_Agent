@@ -38,6 +38,7 @@ import { cfSwapProvider } from "./cf-retired-models.js";
 import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
 import { isBedrockModel } from "./bedrock.service.js";
 import { isBedrockCapError } from "./bedrock-spend.service.js";
+import { pricesFor } from "./ai-token-pricing.js";
 import { stopAnswerText } from "../utils/stop-answer.js";
 import { cutOffAdvice } from "./write-limits.js";
 
@@ -217,6 +218,22 @@ export const TERMINAL_RULE = "--- USE THE TERMINAL (every message) ---\nYou don'
 // A tool result that says the tool is missing or failed
 export const toolFailed = (text) => /^\s*(error\b|tool error|failed\b|not run\b|not created\b|this folder project only works)/i.test(String(text ?? ""))
     || /\b(is not loaded|unknown tool|can't run on this computer|isn't open on the user's computer|is an older version that can't)\b/i.test(String(text ?? "").slice(0, 400));
+
+// A model priced dearer for a request whose own input is long (ai-token-pricing.js longByRound: GPT on Amazon Bedrock
+// above 272,000 tokens): such a round's usage carries itself as `long`, and the answer's total adds its long rounds up
+// apart (addLongUsage), so only they are charged at the dearer rates, never an answer of many short rounds.
+const LONG_KEYS = ["prompt_tokens", "completion_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"];
+export function roundUsage(u, model) {
+    if (!u || u.long) return u;
+    const p = pricesFor(model);
+    if (!p.longByRound || !(p.longAbove > 0) || !((u.prompt_tokens || 0) > p.longAbove)) return u;
+    return { ...u, long: Object.fromEntries(LONG_KEYS.map((k) => [k, Number(u[k]) || 0])) };
+}
+export function addLongUsage(total, u) {
+    if (!u?.long) return;
+    const l = (total.long ||= Object.fromEntries(LONG_KEYS.map((k) => [k, 0])));
+    for (const k of LONG_KEYS) l[k] += Number(u.long[k]) || 0;
+}
 
 // The request option that switches a model's thinking off (tested on Cloudflare, 2026-11-04: DeepSeek V4 Pro 15.7 s ->
 // 2.1 s, V4.1 Flash 2.7 -> 1.1 s, Kimi K2.6 6.1 -> 3.1 s, GLM 5.3 3.3 -> 1.1 s). Other models: nothing is changed.
@@ -583,6 +600,7 @@ async function streamChatLoop({
     // cached_tokens: the input tokens the provider read from its prompt cache (billed lower), over all rounds
     const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0, cached_tokens: 0 };
     if (resumed && resumeUsage) for (const k of Object.keys(usage)) usage[k] += Number(resumeUsage[k]) || 0; // the rounds before the restart
+    if (resumed && resumeUsage) addLongUsage(usage, resumeUsage);
     let depth = 0;
     let toolsRun = 0;
     let lastToolFailed = false; // a tool in the last round was missing or failed: the next round doesn't think
@@ -777,6 +795,7 @@ async function streamChatLoop({
             // up to 6 times, and after 2 failures on the same model it moves to the next fallback model. Text this round
             // already showed is kept and the model is asked to continue from there, so nothing is shown twice.
             let round;
+            let roundModel = provider.model; // (the model that answered this round: a fallback's, when one took over)
             const roundProviders = [provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model)];
             let shrunk = false;
             for (let tryNo = 0, at = 0; ; tryNo++) {
@@ -794,6 +813,7 @@ async function streamChatLoop({
                         // (after a failed tool, never: the rule says to go straight to the terminal)
                         quick: thinking === "none" || lastToolFailed || (thinking === "first" && conversation[conversation.length - 1]?.role === "tool")
                     });
+                    roundModel = roundProviders[at]?.model || provider.model;
                     break;
                 } catch (e) {
                     // The Cloudflare daily Neuron cap is reached (Global AI Config): no retry on that model; the next
@@ -874,6 +894,8 @@ async function streamChatLoop({
             if (round.reasoning) hadReasoning = true;
 
             if (round.usage) {
+                round.usage = roundUsage(round.usage, roundModel);
+                addLongUsage(usage, round.usage);
                 usage.prompt_tokens += round.usage.prompt_tokens || 0;
                 usage.completion_tokens += round.usage.completion_tokens || 0;
                 usage.total_tokens += round.usage.total_tokens || 0;
@@ -935,10 +957,13 @@ async function streamChatLoop({
                     // (this one round is not asked again when it fails, so it keeps the whole timeout: no silence watch)
                     const last = await streamOneRound({ provider: { ...provider, silenceMs: 0 }, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
                     if (last.usage) {
+                        last.usage = roundUsage(last.usage, provider.model);
+                        addLongUsage(usage, last.usage);
                         usage.prompt_tokens += last.usage.prompt_tokens || 0;
                         usage.completion_tokens += last.usage.completion_tokens || 0;
                         usage.total_tokens += last.usage.total_tokens || 0;
                         if (last.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + last.usage.cache_read_input_tokens;
+                        if (last.usage.cache_creation_input_tokens) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens || 0) + last.usage.cache_creation_input_tokens;
                         onRoundUsage?.(last.usage, { cut: !!last.budgetCut });
                     }
                     if (last.budgetCut) return budgetStop("this round's input alone used up the tokens left");
@@ -1121,10 +1146,13 @@ async function streamChatLoop({
                 // (this one round is not asked again when it fails, so it keeps the whole timeout: no silence watch)
                 const last = await streamOneRound({ provider: { ...provider, silenceMs: 0 }, messages: conversation, tools: [], temperature, maxTokens: lastMax, timeoutMs, signal, onToken: undefined, onThought: undefined, inputTooBig });
                 if (last.usage) {
+                    last.usage = roundUsage(last.usage, provider.model);
+                    addLongUsage(usage, last.usage);
                     usage.prompt_tokens += last.usage.prompt_tokens || 0;
                     usage.completion_tokens += last.usage.completion_tokens || 0;
                     usage.total_tokens += last.usage.total_tokens || 0;
                     if (last.usage.cache_read_input_tokens) usage.cache_read_input_tokens = (usage.cache_read_input_tokens || 0) + last.usage.cache_read_input_tokens;
+                    if (last.usage.cache_creation_input_tokens) usage.cache_creation_input_tokens = (usage.cache_creation_input_tokens || 0) + last.usage.cache_creation_input_tokens;
                     onRoundUsage?.(last.usage, { cut: !!last.budgetCut });
                 }
                 if (last.budgetCut) return budgetStop("this round's input alone used up the tokens left");

@@ -110,6 +110,22 @@ const MODEL_PRICING_USD_PER_M = {
     "kimi-k2.5":     { prompt: 0.6,  completion: 3 },
     "nova-2-lite":   { prompt: 0.3,  completion: 2.5,  cacheRead: 0.075 },
     "ergo-1.0":      { prompt: 1,    completion: 3,    cacheRead: 0.03, cacheWrite: 1.25 },
+    // Grok and GPT on Amazon Bedrock (AWS's price files for us-east-1, read 2026-12-11; the "global" price, GPT 5.5
+    // and 5.4 the regional one; a GPT request up to 272,000 input tokens)
+    "grok-4.7":      { prompt: 2,    completion: 6,    cacheRead: 0.5 },
+    "grok-4.6":      { prompt: 2,    completion: 6,    cacheRead: 0.5 },
+    "gpt-6.2-astra": { prompt: 8,    completion: 40,   cacheRead: 0.4,  cacheWrite: 10 },
+    "gpt-6.2-sol":   { prompt: 2,    completion: 10,   cacheRead: 0.1,  cacheWrite: 2.5 },
+    "gpt-6.1-sol":   { prompt: 2,    completion: 10,   cacheRead: 0.1,  cacheWrite: 2.5 },
+    "gpt-6.1-terra": { prompt: 1,    completion: 5,    cacheRead: 0.05, cacheWrite: 1.25 },
+    "gpt-6-astra":   { prompt: 10,   completion: 50,   cacheRead: 1,    cacheWrite: 12.5 },
+    "gpt-6-sol":     { prompt: 2,    completion: 10,   cacheRead: 0.2,  cacheWrite: 2.5 },
+    "gpt-6-luna":    { prompt: 0.1,  completion: 0.5,  cacheRead: 0.01, cacheWrite: 0.125 },
+    "gpt-5.6-sol":   { prompt: 5,    completion: 30,   cacheRead: 0.5,  cacheWrite: 6.25 },
+    "gpt-5.6-terra": { prompt: 2,    completion: 12,   cacheRead: 0.2,  cacheWrite: 2.5 },
+    "gpt-5.6-luna":  { prompt: 0.2,  completion: 1.2,  cacheRead: 0.02, cacheWrite: 0.25 },
+    "gpt-5.5":       { prompt: 5.5,  completion: 33,   cacheRead: 0.55 },
+    "gpt-5.4":       { prompt: 2.75, completion: 16.5, cacheRead: 0.275 },
     // Fallback: use the cheapest text model rates if model is unrecognised
     "default": { prompt: 0.027, completion: 0.201 }
 };

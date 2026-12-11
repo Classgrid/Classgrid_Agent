@@ -121,10 +121,13 @@ const planConfigSchema = new mongoose.Schema(
 const FREE_MODELS = ["auto", "@cf/deepseek-ai/deepseek-v4.1-flash-1017", "claude-haiku-5-5",
     "gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
     // (Amazon Bedrock, 2026-12-05: the lower-cost three)
-    "kimi-k2.5", "nova-2-lite", "ergo-1.0"];
+    "kimi-k2.5", "nova-2-lite", "ergo-1.0",
+    // (Grok and GPT on Amazon Bedrock, owner 2026-12-11: every one but the two Astra models, "not on Free for now")
+    "grok-4.7", "grok-4.6", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna",
+    "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"];
 // (Gemini 3.1 Pro: Pro and Max only, owner 2026-12-03: one of its messages could use a Free user's whole 5-hour limit)
 // (Kimi K3: Pro and Max in this first fill, for the same reason: it costs more than Claude Sonnet)
-const PRO_MODELS = [...FREE_MODELS, "gemini-3.1-pro-preview", "kimi-k3", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"];
+const PRO_MODELS = [...FREE_MODELS, "gemini-3.1-pro-preview", "kimi-k3", "gpt-6.2-astra", "gpt-6-astra", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2"];
 
 // The first fill of the table (the proposal of 2026-11-14); the super admin changes any of it at any time
 export const DEFAULT_PLANS = [

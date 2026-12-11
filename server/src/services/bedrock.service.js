@@ -1,5 +1,6 @@
 // Models on Amazon Bedrock (owner, 2026-12-05, with the AWS Activate credits): the picture-reading models he picked
-// from the ones Bedrock opens to Classgrid's account, in the model picker beside the others.
+// from the ones Bedrock opens to Classgrid's account, in the model picker beside the others. Since 2026-12-11 also
+// every Grok and GPT model AWS opened to the account that day (BEDROCK_CHAT_MODELS, below).
 //
 // - Bedrock's own chat address (".../model/<id>/converse-stream") is not OpenAI-shaped: the request has its own
 //   shape and the answer is a binary event stream. The chat loop (services/llm-stream.js) speaks the OpenAI shape, so
@@ -69,6 +70,49 @@ export const BEDROCK_CHAT_MODELS = new Map([
     // only (blind: a picture in the conversation is left out with a note), tool calls work, AWS refuses a temperature
     // for it (noTemperature), and none of the thinking settings changed what it did, so it has no thinking level
     ["ergo-1.0", { name: "Ergo 1.0", callId: "global.amazon.ergo-1.0", maxOutput: 100000, noTemperature: true, blind: true, cache: "markers" }],
+
+    // ── Grok and GPT (owner, 2026-12-11, the day AWS opened them to the account: "add now all Grok and GPT models",
+    // "not GPT-OSS", "and keep the backend always ready so we can add any needed GPT, Grok and Claude model anytime").
+    // Every OpenAI and xAI chat model the account lists (aws bedrock list-inference-profiles), each asked that day with
+    // Classgrid's own key. Read live, the same for all fourteen:
+    //  - the plain model id is refused: a model is called by its inference profile, "global.<id>" (AWS's cross-region
+    //    price) or "us.<id>". GPT 5.5 and 5.4 have no global price in AWS's list, so they go by "us.", the listed one
+    //  - AWS refuses a temperature for every one of them
+    //  - they read pictures and call tools (GPT-6 Luna alone misread the live check's tiny 128-pixel picture, "both
+    //    halves are blue", four times of four; the same picture at 512 and 1,024 pixels it read right every time)
+    //  - they cache by themselves, a request that goes on exactly from the one before (the rounds of one answer read
+    //    everything before them, with no marker). GPT writes its whole request to the cache each time, at AWS's price
+    //    for a cache write (a quarter over the input's), and a chat's next message read nothing of it: the same
+    //    system prompt with another message after it read 0 and wrote it all again. With a marker after the system
+    //    prompt the next message read it (7,504 of 7,515 tokens), so the ten GPT 6.x and 5.6 models get the markers
+    //    Ergo gets (cache: "markers"). GPT 5.5, GPT 5.4 and Grok refuse a marker ("your request did not allow prompt
+    //    caching"); Grok read the system prompt by itself on the next message and has no price for a cache write.
+    //    A marker after a tool's result is refused by GPT too, and is not needed
+    //  - GPT writes 128,000 tokens at most in a round (131,072 for some: the lower one is used for all)
+    // Thinking (thinkingFields, "gpt" and "grok"): both take `reasoning: { effort }`; reasoning_effort alone is
+    // refused by GPT 5.6 and 6.x. noNone / noMax: the levels a model refuses.
+    // To add a model later: one line here (call id, thinking style), its price row in ai-token-pricing.js, and its row
+    // in the model menu (client ModelPicker.tsx, the phone's src/api/models.ts).
+    ["grok-4.7", { name: "Grok 4.7", callId: "global.xai.grok-4.7", maxOutput: 128000, thinking: "grok", noTemperature: true }],
+    ["grok-4.6", { name: "Grok 4.6", callId: "global.xai.grok-4.6", maxOutput: 128000, thinking: "grok", noTemperature: true }],
+    ["gpt-6.2-astra", { name: "GPT-6.2 Astra", callId: "global.openai.gpt-6.2-astra", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
+    ["gpt-6.2-sol", { name: "GPT-6.2 Sol", callId: "global.openai.gpt-6.2-sol", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
+    ["gpt-6.1-sol", { name: "GPT-6.1 Sol", callId: "global.openai.gpt-6.1-sol", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
+    ["gpt-6.1-terra", { name: "GPT-6.1 Terra", callId: "global.openai.gpt-6.1-terra", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-6-astra", { name: "GPT-6 Astra", callId: "global.openai.gpt-6-astra", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
+    ["gpt-6-sol", { name: "GPT-6 Sol", callId: "global.openai.gpt-6-sol", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-6-luna", { name: "GPT-6 Luna", callId: "global.openai.gpt-6-luna", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-5.6-sol", { name: "GPT-5.6 Sol", callId: "global.openai.gpt-5.6-sol", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-5.6-terra", { name: "GPT-5.6 Terra", callId: "global.openai.gpt-5.6-terra", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-5.6-luna", { name: "GPT-5.6 Luna", callId: "global.openai.gpt-5.6-luna", maxOutput: 128000, thinking: "gpt", noTemperature: true, cache: "markers" }],
+    ["gpt-5.5", { name: "GPT-5.5", callId: "us.openai.gpt-5.5", maxOutput: 128000, thinking: "gpt", noMax: true, noTemperature: true }],
+    ["gpt-5.4", { name: "GPT-5.4", callId: "us.openai.gpt-5.4", maxOutput: 128000, thinking: "gpt", noMax: true, noTemperature: true }],
+    // Claude on Bedrock is ready the same way and has no row (owner, same day: Claude in the picker is still answered
+    // by Anthropic's own address, services/llm-stream-anthropic.js). Asked that day with Classgrid's key as
+    // global.anthropic.claude-haiku-5-5 and -sonnet-5-5: they answer, refuse a temperature, think with the "claude"
+    // style below, and take cache markers. A row for one would be, under an id of its own (never an id of
+    // CLAUDE_CHAT_MODELS, which the chat sends to Anthropic):
+    //   ["bedrock-claude-haiku-5-5", { name: "...", callId: "global.anthropic.claude-haiku-5-5", thinking: "claude", noTemperature: true, cache: "markers" }]
 ]);
 
 export const isBedrockModel = (model) => typeof model === "string" && BEDROCK_CHAT_MODELS.has(model);
@@ -115,12 +159,31 @@ export function bedrockStreamProvider(model, { effort, systemBoundary } = {}) {
  *  - Nova 2 Lite takes reasoningConfig low / medium / high, the menu's Low, Medium and High. Its high is slow and long
  *    (a three-word answer took 50 s and 11,000 thinking tokens), and AWS refuses maxTokens and temperature beside it
  *    (bare: true)
+ * Read live on 2026-12-11:
+ *  - GPT (every one of the twelve) takes `reasoning: { effort, summary }`: low, medium, high and xhigh always; "max"
+ *    but for GPT 5.5 and 5.4 (noMax); "none" but for GPT-6.2 Astra, 6.2 Sol, 6.1 Sol and 6 Astra (noNone: their least
+ *    is "low"); "minimal" never. `summary: "auto"` is what makes AWS send the thinking's text. With no field GPT-6.2
+ *    answers without thinking, so the usual level is sent as "medium"
+ *  - Grok 4.7 and 4.6 take `reasoning: { effort }` low, medium and high (AWS: "Supported values are: 'low',
+ *    'medium', 'high'"); they think at every level and cannot stop
+ *  - Claude on Bedrock (no row yet, BEDROCK_CHAT_MODELS): `thinking: { type: "adaptive" }`, with
+ *    `output_config: { effort }` low or high beside it; a quick round sends neither
  * The model menu offers each model only the levels it has (client ModelPicker.tsx, `efforts`; owner, same day: "which
  * levels are not there you can block"); a level a model lacks that still arrives (an older app) goes as its nearest.
+ * `entry`: the model's row (noNone, noMax).
  * Returns { fields, tail, bare }: `fields` goes into the request as additionalModelRequestFields.
  */
-export function thinkingFields(style, level) {
+export function thinkingFields(style, level, entry = null) {
     const top = level === "high" || level === "xhigh" || level === "max";
+    if (style === "gpt") {
+        const effort = level === "none" ? (entry?.noNone ? "low" : "none") : level === "low" ? "low" : level === "high" ? "high" : level === "xhigh" ? "xhigh" : level === "max" ? (entry?.noMax ? "xhigh" : "max") : "medium";
+        return { fields: { reasoning: { effort, summary: "auto" } } };
+    }
+    if (style === "grok") return { fields: { reasoning: { effort: level === "none" || level === "low" ? "low" : top ? "high" : "medium" } } };
+    if (style === "claude") {
+        if (level === "none") return { fields: null };
+        return { fields: { thinking: { type: "adaptive" }, ...(level === "low" ? { output_config: { effort: "low" } } : top ? { output_config: { effort: "high" } } : {}) } };
+    }
     if (style === "kimi-k3") return { fields: level === "none" ? { reasoning_effort: "none" } : level === "low" ? { reasoning_effort: "low" } : top ? { reasoning_effort: "high" } : null };
     if (style === "on-off") return { fields: top ? { reasoning_effort: "high" } : null };
     if (style === "qwen") return { fields: top ? { reasoning_effort: "high" } : null, tail: top };
@@ -497,7 +560,7 @@ export async function bedrockFetch(_url, init = {}) {
 
     // (a quick round asks for no thinking: reasoning_effort "none", or the older chat_template_kwargs switch)
     const level = req.reasoning_effort === "none" || req.chat_template_kwargs?.thinking === false ? "none" : String(req.reasoning_effort || "");
-    const thinking = thinkingFields(entry.thinking, level);
+    const thinking = thinkingFields(entry.thinking, level, entry);
     const body = await toConverseBody(req, { signal: init.signal, shortIds: !!entry.shortIds, maxOutput: entry.maxOutput || 0, thinking, blind: !!entry.blind, noTemperature: !!entry.noTemperature, cacheMarkers: entry.cache === "markers", newestMarker: !!entry.newestMarker });
     const send = (what) => fetch(converseUrl(model), {
         method: "POST",

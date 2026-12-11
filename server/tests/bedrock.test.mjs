@@ -203,10 +203,38 @@ test("the thinking level each model has", () => {
     assert.equal(thinkingFields("qwen", "").tail, false);
     assert.equal(thinkingFields("nova", "").bare, false);
     assert.deepEqual(thinkingFields(undefined, "max"), { fields: null }, "a model with no thinking level (Ergo 1.0) is sent none");
-    // (the list itself: four models, each with a price of its own, three of them reading pictures; Qwen3 VL 235B
-    // was taken out on 2026-12-05, owner: "remove all Qwen models")
-    assert.deepEqual([...BEDROCK_CHAT_MODELS.keys()], ["kimi-k3", "kimi-k2.5", "nova-2-lite", "ergo-1.0"]);
-    assert.deepEqual(BEDROCK_VISION_MODELS, ["kimi-k3", "kimi-k2.5", "nova-2-lite"]);
+    // GPT: reasoning.effort, with the summary that makes AWS send the thinking's text; "none" and "max" only where
+    // the model takes them
+    const gpt = (id, level) => thinkingFields("gpt", level, BEDROCK_CHAT_MODELS.get(id)).fields;
+    assert.deepEqual(gpt("gpt-6-luna", ""), { reasoning: { effort: "medium", summary: "auto" } });
+    assert.deepEqual(["none", "low", "", "high", "xhigh", "max"].map((l) => gpt("gpt-6-luna", l).reasoning.effort), ["none", "low", "medium", "high", "xhigh", "max"]);
+    assert.deepEqual(["none", "low", "max"].map((l) => gpt("gpt-6.2-sol", l).reasoning.effort), ["low", "low", "max"], "GPT-6.2 Sol refuses none");
+    assert.deepEqual(["none", "xhigh", "max"].map((l) => gpt("gpt-5.4", l).reasoning.effort), ["none", "xhigh", "xhigh"], "GPT-5.4 refuses max");
+    for (const id of ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"]) assert.equal(gpt(id, "none").reasoning.effort, "low");
+    // Grok: low, medium and high; it cannot stop thinking
+    assert.deepEqual(["none", "low", "", "high", "xhigh", "max"].map((l) => thinkingFields("grok", l).fields.reasoning.effort), ["low", "low", "medium", "high", "high", "high"]);
+    // Claude on Bedrock (ready, no row): adaptive thinking, an effort beside it, nothing for a quick round
+    assert.deepEqual(thinkingFields("claude", "none"), { fields: null });
+    assert.deepEqual(thinkingFields("claude", "").fields, { thinking: { type: "adaptive" } });
+    assert.deepEqual(thinkingFields("claude", "max").fields, { thinking: { type: "adaptive" }, output_config: { effort: "high" } });
+    assert.deepEqual(thinkingFields("claude", "low").fields, { thinking: { type: "adaptive" }, output_config: { effort: "low" } });
+    // (the list itself: each model with a price of its own, every one but Ergo 1.0 reading pictures; Qwen3 VL 235B
+    // was taken out on 2026-12-05, owner: "remove all Qwen models"; Grok and GPT came on 2026-12-11, owner: "add now
+    // all Grok and GPT models", "not GPT-OSS")
+    const GROK_AND_GPT = ["grok-4.7", "grok-4.6", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"];
+    assert.deepEqual([...BEDROCK_CHAT_MODELS.keys()], ["kimi-k3", "kimi-k2.5", "nova-2-lite", "ergo-1.0", ...GROK_AND_GPT]);
+    assert.deepEqual(BEDROCK_VISION_MODELS, ["kimi-k3", "kimi-k2.5", "nova-2-lite", ...GROK_AND_GPT]);
+    assert.ok(![...BEDROCK_CHAT_MODELS.keys()].some((id) => /oss/i.test(id)), "no GPT-OSS");
+    // (a model is called by its inference profile, never by the plain id, and AWS refuses a temperature for each)
+    for (const id of GROK_AND_GPT) {
+        const m = BEDROCK_CHAT_MODELS.get(id);
+        assert.match(m.callId, /^(global|us)\.(openai|xai)\./, `${id} is called by an inference profile`);
+        assert.equal(m.noTemperature, true);
+        // (the ten GPT 6.x and 5.6 models take cache markers; GPT 5.5, GPT 5.4 and Grok refuse one)
+        assert.equal(m.cache, /^gpt-(6|5\.6)/.test(id) ? "markers" : undefined, `${id}: its cache markers`);
+        assert.equal(m.newestMarker, undefined, `${id}: a round reads the ones before it by itself`);
+    }
+    assert.equal(BEDROCK_CHAT_MODELS.get("gpt-5.5").callId, "us.openai.gpt-5.5", "the id AWS lists a price for");
     assert.notEqual(pricesFor("qwen3-vl-235b"), pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813"), "its price row stays for the usage history");
     const main = pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813");
     for (const id of BEDROCK_CHAT_MODELS.keys()) assert.notEqual(pricesFor(id), main, `${id} has its own price row`);
@@ -398,6 +426,69 @@ test("the month's count: a round's cost, and the highest of Redis, memory and th
     store.set(`bedrock:usd:${month}`, "1");
     await spend.countBedrockUsage("kimi-k2.5", { prompt_tokens: 1000000, completion_tokens: 0 }, month);
     assert.ok(Math.abs(Number(store.get(`bedrock:usd:${month}`)) - 43.7) < 1e-6);
+});
+
+test("Grok and GPT: AWS's prices, and a GPT request above 272,000 input tokens at the long rates, that request only", async (t) => {
+    t.after(() => { globalThis.fetch = realFetch; });
+    reset();
+    const M = 1000000;
+    assert.ok(Math.abs(spend.bedrockUsd("grok-4.7", { prompt_tokens: 100000, completion_tokens: 100000 }) - 0.8) < 1e-9);
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6-luna", { prompt_tokens: 200000, completion_tokens: 200000 }) - 0.12) < 1e-9);
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6.2-sol", { prompt_tokens: 100000, completion_tokens: 0, cache_read_input_tokens: 100000 }) - 0.01) < 1e-9, "a cache read at its own price");
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6.2-sol", { prompt_tokens: 100000, completion_tokens: 0, cache_creation_input_tokens: 100000 }) - 0.25) < 1e-9, "and a cache write");
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-5.4", { prompt_tokens: 100000, completion_tokens: 0, cache_creation_input_tokens: 100000 }) - 0.275) < 1e-9, "no cache write price listed: the input's");
+    // (one request of 300,000 tokens: the long rates for all of it, 4 in and 15 out for GPT-6.2 Sol)
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6.2-sol", { prompt_tokens: 300000, completion_tokens: 100000 }) - (0.3 * 4 + 0.1 * 15)) < 1e-9);
+    assert.ok(Math.abs(spend.bedrockUsd("grok-4.7", { prompt_tokens: 300000, completion_tokens: 0 }) - 0.6) < 1e-9, "Grok has no long rate");
+    // (an answer's total: only its long part at the long rates)
+    const total = { prompt_tokens: 400000, completion_tokens: 20000, long: { prompt_tokens: 300000, completion_tokens: 10000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } };
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6.2-sol", total) - ((100000 * 2 + 10000 * 10 + 300000 * 4 + 10000 * 15) / M)) < 1e-9);
+    const { chargeableTokens } = await import("../src/services/ai-token-pricing.js");
+    const flat = chargeableTokens({ prompt_tokens: 400000, completion_tokens: 20000 }, "gpt-6.2-sol");
+    assert.ok(chargeableTokens(total, "gpt-6.2-sol") > flat, "the person's credits too");
+    assert.equal(flat, Math.round(400000 * (2 / 1.32) + 20000 * (10 / 3.96)), "short rounds that add up past the mark are not long");
+
+    // The chat loop: three rounds of one answer, the middle one long. Only it is kept apart.
+    const { roundUsage, addLongUsage } = await import("../src/services/llm-stream.js");
+    assert.equal(roundUsage({ prompt_tokens: 272000, completion_tokens: 5 }, "gpt-6.2-sol").long, undefined, "at the mark is not above it");
+    assert.deepEqual(roundUsage({ prompt_tokens: 272001, completion_tokens: 5, cache_read_input_tokens: 9 }, "gpt-6.2-sol").long, { prompt_tokens: 272001, completion_tokens: 5, cache_read_input_tokens: 9, cache_creation_input_tokens: 0 });
+    assert.equal(roundUsage({ prompt_tokens: 900000, completion_tokens: 5 }, "grok-4.7").long, undefined);
+    assert.equal(roundUsage({ prompt_tokens: 900000, completion_tokens: 5 }, "kimi-k3").long, undefined);
+    const sum = {};
+    addLongUsage(sum, roundUsage({ prompt_tokens: 10, completion_tokens: 1 }, "gpt-6.2-sol"));
+    assert.equal(sum.long, undefined);
+    addLongUsage(sum, roundUsage({ prompt_tokens: 300000, completion_tokens: 7 }, "gpt-6.2-sol"));
+    addLongUsage(sum, roundUsage({ prompt_tokens: 300001, completion_tokens: 3 }, "gpt-6.2-sol"));
+    assert.deepEqual(sum.long, { prompt_tokens: 600001, completion_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 });
+
+    // Through the loop itself: a GPT answer of three rounds, the middle one long
+    const toolRound = (id, usage) => Buffer.concat([
+        event("messageStart", { role: "assistant" }),
+        event("contentBlockStart", { contentBlockIndex: 0, start: { toolUse: { toolUseId: id, name: "lookup" } } }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: "{}" } } }),
+        event("messageStop", { stopReason: "tool_use" }),
+        event("metadata", { usage }),
+    ]);
+    upstream = [
+        toolRound("tooluse_1", { inputTokens: 1000, outputTokens: 10, totalTokens: 1010 }),
+        toolRound("tooluse_2", { inputTokens: 100, cacheReadInputTokens: 299900, cacheWriteInputTokens: 500, outputTokens: 20, totalTokens: 300520 }),
+        textAnswer("done", { inputTokens: 2000, outputTokens: 30, totalTokens: 2030 }),
+    ];
+    const rounds = [];
+    const r = await streamChat({ provider: bedrockStreamProvider("gpt-6.2-sol"), messages: [{ role: "user", content: "go" }], tools: [{ type: "function", function: { name: "lookup", description: "Looks up", parameters: { type: "object", properties: {} } } }], toolHandlers: { lookup: async () => "ok" }, maxTokens: 500, temperature: 0.7, maxToolDepth: 5, timeoutMs: 5000, onRoundUsage: (u) => rounds.push(u) });
+    assert.equal(r.answer, "done");
+    assert.equal(sentToBedrock[0].url, "https://bedrock-runtime.us-east-1.amazonaws.com/model/global.openai.gpt-6.2-sol/converse-stream");
+    assert.deepEqual(sentToBedrock[0].body.additionalModelRequestFields, { reasoning: { effort: "medium", summary: "auto" } });
+    assert.equal(sentToBedrock[0].body.inferenceConfig.temperature, undefined, "AWS refuses a temperature for GPT");
+    assert.deepEqual(rounds.map((u) => !!u.long), [false, true, false], "the round's own usage says it was long, for the live meter");
+    assert.deepEqual(r.usage.long, { prompt_tokens: 300500, completion_tokens: 20, cache_read_input_tokens: 299900, cache_creation_input_tokens: 500 });
+    assert.equal(r.usage.prompt_tokens, 303500);
+    assert.equal(r.usage.cache_creation_input_tokens, 500);
+    // (the month's count, round by round: 1,000 in and 10 out, then the long round at the long rates, then 2,000 and 30)
+    await new Promise((res) => setTimeout(res, 20));
+    const counted = (1000 * 2 + 10 * 10 + (100 * 4 + 299900 * 0.2 + 500 * 5 + 20 * 15) + 2000 * 2 + 30 * 10) / M;
+    assert.ok(Math.abs((await spend.bedrockSpentUsd(month, { fresh: true })) - counted) < 1e-6, "the month's count prices the long round as AWS does");
+    assert.ok(Math.abs(spend.bedrockUsd("gpt-6.2-sol", r.usage) - counted) < 1e-9, "and the answer's total says the same");
 });
 
 test("the limit: 150 dollars unless set, off means none, and at the limit nothing is sent", async (t) => {
