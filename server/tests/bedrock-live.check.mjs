@@ -46,7 +46,7 @@ const PUZZLE = "A farmer has 17 sheep. All but 9 run away, then he buys twice as
 const LEVELS = { "kimi-k3": ["low", undefined, "high"], "qwen3-vl-235b": [undefined, "high"], "kimi-k2.5": [undefined, "high"], "nova-2-lite": ["low", undefined, "high"], "ergo-1.0": [undefined],
     // (Grok and GPT, 2026-12-11: GPT has every level, but GPT 5.5 and 5.4 have no Max; Grok has Low, Medium and High)
     "grok-4.7": ["low", undefined, "high"], "grok-4.6": ["low", undefined, "high"],
-    ...Object.fromEntries(["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((id) => [id, ["low", undefined, "high", "xhigh", "max"]])),
+    ...Object.fromEntries(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"].map((id) => [id, ["low", undefined, "high", "xhigh", "max"]])),
     "gpt-5.5": ["low", undefined, "high", "xhigh"], "gpt-5.4": ["low", undefined, "high", "xhigh"] };
 
 const asked = process.argv.slice(2);

@@ -95,6 +95,7 @@ export const BEDROCK_CHAT_MODELS = new Map([
     // in the model menu (client ModelPicker.tsx, the phone's src/api/models.ts).
     ["grok-4.7", { name: "Grok 4.7", callId: "global.xai.grok-4.7", maxOutput: 128000, thinking: "grok", noTemperature: true }],
     ["grok-4.6", { name: "Grok 4.6", callId: "global.xai.grok-4.6", maxOutput: 128000, thinking: "grok", noTemperature: true }],
+    ["gpt-6.3-astra", { name: "GPT-6.3 Astra", callId: "global.openai.gpt-6.3-astra", maxOutput: 130000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
     ["gpt-6.2-astra", { name: "GPT-6.2 Astra", callId: "global.openai.gpt-6.2-astra", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
     ["gpt-6.2-sol", { name: "GPT-6.2 Sol", callId: "global.openai.gpt-6.2-sol", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],
     ["gpt-6.1-sol", { name: "GPT-6.1 Sol", callId: "global.openai.gpt-6.1-sol", maxOutput: 128000, thinking: "gpt", noNone: true, noTemperature: true, cache: "markers" }],

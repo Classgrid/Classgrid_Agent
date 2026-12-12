@@ -210,7 +210,7 @@ test("the thinking level each model has", () => {
     assert.deepEqual(["none", "low", "", "high", "xhigh", "max"].map((l) => gpt("gpt-6-luna", l).reasoning.effort), ["none", "low", "medium", "high", "xhigh", "max"]);
     assert.deepEqual(["none", "low", "max"].map((l) => gpt("gpt-6.2-sol", l).reasoning.effort), ["low", "low", "max"], "GPT-6.2 Sol refuses none");
     assert.deepEqual(["none", "xhigh", "max"].map((l) => gpt("gpt-5.4", l).reasoning.effort), ["none", "xhigh", "xhigh"], "GPT-5.4 refuses max");
-    for (const id of ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"]) assert.equal(gpt(id, "none").reasoning.effort, "low");
+    for (const id of ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra"]) assert.equal(gpt(id, "none").reasoning.effort, "low");
     // Grok: low, medium and high; it cannot stop thinking
     assert.deepEqual(["none", "low", "", "high", "xhigh", "max"].map((l) => thinkingFields("grok", l).fields.reasoning.effort), ["low", "low", "medium", "high", "high", "high"]);
     // Claude on Bedrock (ready, no row): adaptive thinking, an effort beside it, nothing for a quick round
@@ -221,7 +221,7 @@ test("the thinking level each model has", () => {
     // (the list itself: each model with a price of its own, every one but Ergo 1.0 reading pictures; Qwen3 VL 235B
     // was taken out on 2026-12-05, owner: "remove all Qwen models"; Grok and GPT came on 2026-12-11, owner: "add now
     // all Grok and GPT models", "not GPT-OSS")
-    const GROK_AND_GPT = ["grok-4.7", "grok-4.6", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"];
+    const GROK_AND_GPT = ["grok-4.7", "grok-4.6", "gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.4"];
     assert.deepEqual([...BEDROCK_CHAT_MODELS.keys()], ["kimi-k3", "kimi-k2.5", "nova-2-lite", "ergo-1.0", ...GROK_AND_GPT]);
     assert.deepEqual(BEDROCK_VISION_MODELS, ["kimi-k3", "kimi-k2.5", "nova-2-lite", ...GROK_AND_GPT]);
     assert.ok(![...BEDROCK_CHAT_MODELS.keys()].some((id) => /oss/i.test(id)), "no GPT-OSS");
@@ -234,6 +234,9 @@ test("the thinking level each model has", () => {
         assert.equal(m.cache, /^gpt-(6|5\.6)/.test(id) ? "markers" : undefined, `${id}: its cache markers`);
         assert.equal(m.newestMarker, undefined, `${id}: a round reads the ones before it by itself`);
     }
+    assert.equal(BEDROCK_CHAT_MODELS.get("gpt-6.3-astra").callId, "global.openai.gpt-6.3-astra");
+    assert.equal(BEDROCK_CHAT_MODELS.get("gpt-6.3-astra").maxOutput, 130000);
+    assert.deepEqual(["input", "output", "cacheRead", "cacheWrite"].map((key) => pricesFor("gpt-6.3-astra")[key]), [8, 40, 0.4, 10]);
     assert.equal(BEDROCK_CHAT_MODELS.get("gpt-5.5").callId, "us.openai.gpt-5.5", "the id AWS lists a price for");
     assert.notEqual(pricesFor("qwen3-vl-235b"), pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813"), "its price row stays for the usage history");
     const main = pricesFor("@cf/deepseek-ai/deepseek-v4-pro-0813");

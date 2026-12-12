@@ -107,6 +107,7 @@ const PRICES = {
     // as for Claude Haiku above: the chat loop keeps such a request apart, llm-stream.js roundUsage).
     "grok-4.7": { input: 2, output: 6, cacheRead: 0.5 },
     "grok-4.6": { input: 2, output: 6, cacheRead: 0.5 },
+    "gpt-6.3-astra": gptOnBedrock({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }, { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }),
     "gpt-6.2-astra": gptOnBedrock({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 }, { input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }),
     "gpt-6.2-sol": gptOnBedrock({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }),
     "gpt-6.1-sol": gptOnBedrock({ input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 }, { input: 4, output: 15, cacheRead: 0.2, cacheWrite: 5 }),

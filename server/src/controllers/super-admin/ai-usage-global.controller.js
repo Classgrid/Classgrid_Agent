@@ -114,6 +114,7 @@ const MODEL_PRICING_USD_PER_M = {
     // and 5.4 the regional one; a GPT request up to 272,000 input tokens)
     "grok-4.7":      { prompt: 2,    completion: 6,    cacheRead: 0.5 },
     "grok-4.6":      { prompt: 2,    completion: 6,    cacheRead: 0.5 },
+    "gpt-6.3-astra": { prompt: 8,    completion: 40,   cacheRead: 0.4,  cacheWrite: 10 },
     "gpt-6.2-astra": { prompt: 8,    completion: 40,   cacheRead: 0.4,  cacheWrite: 10 },
     "gpt-6.2-sol":   { prompt: 2,    completion: 10,   cacheRead: 0.1,  cacheWrite: 2.5 },
     "gpt-6.1-sol":   { prompt: 2,    completion: 10,   cacheRead: 0.1,  cacheWrite: 2.5 },
