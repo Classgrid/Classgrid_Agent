@@ -106,7 +106,7 @@ export const MODEL_GROUPS: { label: string; models: ChatModelOption[] }[] = [
     label: "GPT",
     models: [
       { id: "gpt-6.3-astra", name: "GPT-6.3 Astra", description: "OpenAI's newest Astra, for the hardest work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-12" },
-      { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", description: "OpenAI's most capable model, for the hardest work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
+      { id: "gpt-6.2-astra", name: "GPT-6.2 Astra", description: "The earlier Astra, for the hardest work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
       { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", description: "Newest GPT, for reasoning, code and agents", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
       { id: "gpt-6.1-sol", name: "GPT-6.1 Sol", description: "The earlier Sol, for reasoning and code", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
       { id: "gpt-6.1-terra", name: "GPT-6.1 Terra", description: "Fast and lower cost, for everyday work", provider: "bedrock", logo: LOGOS.openai, addedAt: "2026-12-11" },
