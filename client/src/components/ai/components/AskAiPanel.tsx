@@ -1851,13 +1851,41 @@ const USER_BUBBLE_MD_COMPONENTS: any = {
   p: ({ children }: any) => <p className="m-0 [&+p]:mt-2"><WithMentions>{children}</WithMentions></p>,
   li: ({ children }: any) => <li className="my-0.5"><WithMentions>{children}</WithMentions></li>,
 };
+// A tag the person typed or pasted (<en-IN>, <div>, a piece of XML) is their own words, never HTML to run or to
+// hide. Markdown reads a line that is only a tag as an "HTML block" that runs to the next empty line, and skipHtml
+// then dropped the whole block: a message that began with a tag showed as an empty bubble, though it was sent whole
+// (owner, 2026-12-12, a pasted "<en-IN> ... </en-IN>"). Here every such piece becomes plain text before it is
+// drawn, with its line breaks kept. Code blocks and `code` are not HTML pieces, so they are untouched.
+const FLOW_PARENTS = new Set(["root", "blockquote", "listItem", "footnoteDefinition"]);
+function remarkTypedTagsAsText() {
+  const asText = (value: unknown): any[] => {
+    const parts: any[] = [];
+    String(value ?? "").split(/\r?\n/).forEach((line, i) => {
+      if (i) parts.push({ type: "break" });
+      const words = line.replace(/\s+$/, "");
+      if (words) parts.push({ type: "text", value: words });
+    });
+    return parts;
+  };
+  const walk = (node: any) => {
+    if (!node || !Array.isArray(node.children)) return;
+    node.children = node.children.flatMap((child: any) => {
+      if (child?.type !== "html") { walk(child); return [child]; }
+      const parts = asText(child.value);
+      // (a block of its own stands where a paragraph would; a tag inside a sentence stays in that sentence)
+      return FLOW_PARENTS.has(node.type) ? [{ type: "paragraph", children: parts }] : parts;
+    });
+  };
+  return (tree: any) => { walk(tree); };
+}
+const USER_BUBBLE_REMARK_PLUGINS: any[] = [remarkGfm, remarkTypedTagsAsText];
 // memo: in a long chat the list is drawn again ~30 times a second while an answer streams; an old
 // message's text is the same string, so its markdown is not parsed again (desktop lag fix, 2026-12-08)
 const UserMessageText = memo(function UserMessageText({ text }: { text: string }) {
   return (
     <div className="text-[16px] leading-[24px] break-words text-[#37352f] dark:text-[#F0EFED] cursor-text">
-      {/* every line break the user typed stays a line break */}
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={USER_BUBBLE_MD_COMPONENTS} skipHtml>{String(text || "").replace(/\n/g, "  \n")}</ReactMarkdown>
+      {/* every line break the user typed stays a line break; skipHtml stays as the guard (no typed tag reaches it) */}
+      <ReactMarkdown remarkPlugins={USER_BUBBLE_REMARK_PLUGINS} components={USER_BUBBLE_MD_COMPONENTS} skipHtml>{String(text || "").replace(/\n/g, "  \n")}</ReactMarkdown>
     </div>
   );
 });
