@@ -15,22 +15,50 @@
 export function hiddenStepText() {
     let sinceStep = "";
     let kept = "";
+    // Everything written this turn, with a paragraph break at each step (for a turn that ends without a last round)
+    let all = "";
+    let anyHidden = false;
     const join = (a, b) => (!a.trim() ? b : !b.trim() ? a : /\n\s*$/.test(a) ? a + b : `${a}\n\n${b}`);
     return {
         wrote(token) { sinceStep += typeof token === "string" ? token : ""; },
         stepStarts({ hidden = false } = {}) {
             kept = hidden ? join(kept, sinceStep) : "";
+            all = join(all, sinceStep);
+            if (hidden) anyHidden = true;
             sinceStep = "";
         },
-        answer(last) {
+        // The answer of the whole turn. last = the last round's text, shown = everything streamed to the screen.
+        finish(last, shown) {
+            if (last === '[RATE_LIMITED]') return last;
+            const onScreen = typeof shown === "string" ? shown.trim() : "";
+            // The model ended without a last round: everything on the user's screen is the answer (also the text
+            // before a step the user saw: nothing came after it to replace it). It already holds the kept text, so
+            // the kept text is never put in front of it (that doubled the answer after two memory saves).
+            if (!last && onScreen) return anyHidden ? join(all, sinceStep).trim() : onScreen;
+            return answerOf(last);
+        },
+        answer(last) { return answerOf(last); },
+    };
+    function answerOf(last) {
             const before = kept.trim();
             if (!before) return last;
             const text = typeof last === "string" ? last : "";
             // (already in it: a loop that itself returned everything it wrote)
             if (text.includes(before)) return last;
             return join(kept, text).trim();
-        },
-    };
+    }
+}
+
+export function wrapDesktopMemory(handlers, keeper) {
+    for (const name of ['save_memory', 'read_memory', 'search_memory', 'delete_memory']) {
+        handlers[name] = asHiddenStep(keeper, handlers[name]);
+    }
+}
+
+export function recordChatStep(keeper, name, args, silent, context) {
+    if (context?.fromHelper === true) return;
+    const quiet = name === 'create_skill' && (args?.quiet === true || args?.quiet === 'true');
+    keeper.stepStarts({ hidden: silent || quiet });
 }
 
 // A tool handler that runs as a hidden step of the main AI: it tells the keeper a hidden step started, then runs.

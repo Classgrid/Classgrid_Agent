@@ -79,7 +79,7 @@ import {
     triggerMemoryAgent
 } from "../services/ai-chat.service.js";
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
-import { hiddenStepText, asHiddenStep } from "../utils/hidden-step-text.js";
+import { hiddenStepText, wrapDesktopMemory, recordChatStep } from "../utils/hidden-step-text.js";
 import { cleanChatTitle } from "../utils/chat-title.js";
 import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
@@ -4277,8 +4277,7 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 // (the main AI's own steps only: a helper's steps are not part of the main AI's answer)
                 // (a quiet create_skill is a side call like a memory note: the text before it stays in the answer, but its
                 // step still shows, for the "Memory updated" label)
-                const quietSkill = toolName === 'create_skill' && (args?.quiet === true || args?.quiet === 'true');
-                if (rest[0]?.fromHelper !== true) beforeHiddenStep.stepStarts({ hidden: silentTool || quietSkill });
+                recordChatStep(beforeHiddenStep, toolName, args, silentTool, rest[0]);
                 let ownStep = null;
                 if (!silentTool) {
                     ownStep = {
@@ -7900,7 +7899,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             llmConfig.toolHandlers.read_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "read", project: memoryProject }, sessionId);
             llmConfig.toolHandlers.search_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "search", project: memoryProject }, sessionId);
             llmConfig.toolHandlers.delete_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "delete", project: memoryProject }, sessionId);
-            for (const name of ["save_memory", "read_memory", "search_memory", "delete_memory"]) llmConfig.toolHandlers[name] = asHiddenStep(beforeHiddenStep, llmConfig.toolHandlers[name]);
+            wrapDesktopMemory(llmConfig.toolHandlers, beforeHiddenStep);
             // A cloud project chat in the desktop app: the project's own terminal works on the cloud copy, and
             // computer_terminal runs on the user's computer (PowerShell, Bash or cmd), so the terminal is there in every chat
             if (!onComputer && chatProject?.location !== "local" && !fullToolList.some((t) => t.function.name === "computer_terminal")) {
@@ -8790,12 +8789,11 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 }
 
                 // The model wrote its answer before a step and then ended without more text: what it wrote (already
-                // on the user's screen) is the answer, not a failure (it used to be retried and marked as cut off)
-                if (!answer && shownAnswerText.trim()) answer = shownAnswerText.trim();
+                // on the user's screen) is the answer, not a failure (it used to be retried and marked as cut off).
                 // The model wrote its answer, did a step the user can't see (saved a note), then wrote a little more:
                 // the part before that step is the answer too (it used to be dropped, and the answer on the screen
                 // was replaced by the last part alone: utils/hidden-step-text.js)
-                if (answer !== "[RATE_LIMITED]") answer = beforeHiddenStep.answer(answer);
+                answer = beforeHiddenStep.finish(answer, shownAnswerText);
                 if (!answer) {
                     if (accSteps.length > 0) {
                         console.log(`[AI-DEBUG] Answer was null but ${accSteps.length} steps completed. Answering with a short note.`);
