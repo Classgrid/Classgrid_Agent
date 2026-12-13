@@ -79,7 +79,7 @@ import {
     triggerMemoryAgent
 } from "../services/ai-chat.service.js";
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
-import { hiddenStepText } from "../utils/hidden-step-text.js";
+import { hiddenStepText, asHiddenStep } from "../utils/hidden-step-text.js";
 import { cleanChatTitle } from "../utils/chat-title.js";
 import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
@@ -4275,7 +4275,10 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 // professional")
                 const silentTool = toolName === 'internal_thought_process' || toolName === 'update_plan_step' || SILENT_NOTE_TOOLS.has(toolName) || rest[0]?.fromHelper === true;
                 // (the main AI's own steps only: a helper's steps are not part of the main AI's answer)
-                if (rest[0]?.fromHelper !== true) beforeHiddenStep.stepStarts({ hidden: silentTool });
+                // (a quiet create_skill is a side call like a memory note: the text before it stays in the answer, but its
+                // step still shows, for the "Memory updated" label)
+                const quietSkill = toolName === 'create_skill' && (args?.quiet === true || args?.quiet === 'true');
+                if (rest[0]?.fromHelper !== true) beforeHiddenStep.stepStarts({ hidden: silentTool || quietSkill });
                 let ownStep = null;
                 if (!silentTool) {
                     ownStep = {
@@ -7890,10 +7893,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         if (body.clientApp === "desktop" && !awayTask) {
             // The AI's own memory notes on the computer (the desktop app runs them)
             const memoryUser = req.user?._id || req.user?.id;
+            // These handlers are set after the showStep passes, so on their own they never told the answer keeper
+            // (utils/hidden-step-text.js) that a side call happened: the text written before a save_memory was dropped
+            // from the final answer and the saved chat (owner, 2026-12-13). Mark each as a hidden step for the main AI.
             llmConfig.toolHandlers.save_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "save", project: a?.project_only && memoryProject ? memoryProject : "" }, sessionId);
             llmConfig.toolHandlers.read_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "read", project: memoryProject }, sessionId);
             llmConfig.toolHandlers.search_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "search", project: memoryProject }, sessionId);
             llmConfig.toolHandlers.delete_memory = (a) => runOnComputer(memoryUser, "memory", { ...a, action: "delete", project: memoryProject }, sessionId);
+            for (const name of ["save_memory", "read_memory", "search_memory", "delete_memory"]) llmConfig.toolHandlers[name] = asHiddenStep(beforeHiddenStep, llmConfig.toolHandlers[name]);
             // A cloud project chat in the desktop app: the project's own terminal works on the cloud copy, and
             // computer_terminal runs on the user's computer (PowerShell, Bash or cmd), so the terminal is there in every chat
             if (!onComputer && chatProject?.location !== "local" && !fullToolList.some((t) => t.function.name === "computer_terminal")) {

@@ -7,7 +7,7 @@
 //   - an answer that already holds the kept text is not doubled
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hiddenStepText } from "../src/utils/hidden-step-text.js";
+import { hiddenStepText, asHiddenStep } from "../src/utils/hidden-step-text.js";
 
 const CARD = "## Your NNFLC result\n\n| Unit | Marks |\n|---|---|\n| I | 3 |\n| II | 4 |\n\nSA 13/30, FA 4/20.";
 const FOLLOWUPS = "```followups\n{ \"title\": \"What next?\", \"questions\": [\"Write an email\"] }\n```";
@@ -71,6 +71,35 @@ test("the model ended after the hidden step without another word: what it wrote 
     t.stepStarts({ hidden: true });
     assert.equal(t.answer(null), CARD);
     assert.equal(t.answer(""), CARD);
+});
+
+test("desktop save_memory: the text before it and after it are both in the answer, once each", async () => {
+    const t = hiddenStepText();
+    let ran = 0;
+    const saveMemory = asHiddenStep(t, async (a) => { ran++; return `saved ${a.name}`; });
+    t.wrote("Part one.");
+    assert.equal(await saveMemory({ name: "x" }), "saved x");
+    t.wrote("Part two.");
+    assert.equal(ran, 1);
+    assert.equal(t.answer("Part two."), "Part one.\n\nPart two.");
+});
+
+test("desktop save_memory then a step the user sees: only the last round is the answer", async () => {
+    const t = hiddenStepText();
+    const saveMemory = asHiddenStep(t, async () => "ok");
+    t.wrote("Saving a note.");
+    await saveMemory({});
+    t.wrote("Now the file.");
+    t.stepStarts({ hidden: false });
+    assert.equal(t.answer("Done."), "Done.");
+});
+
+test("a helper's memory call leaves the main AI's answer alone", async () => {
+    const t = hiddenStepText();
+    const saveMemory = asHiddenStep(t, async () => "ok");
+    t.wrote("Working talk.");
+    await saveMemory({}, { fromHelper: true });
+    assert.equal(t.answer("Answer."), "Answer.");
 });
 
 test("an answer that already holds the kept text is not doubled", () => {

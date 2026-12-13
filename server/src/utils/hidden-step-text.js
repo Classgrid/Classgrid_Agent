@@ -32,3 +32,14 @@ export function hiddenStepText() {
         },
     };
 }
+
+// A tool handler that runs as a hidden step of the main AI: it tells the keeper a hidden step started, then runs.
+// For handlers set outside showStep (the desktop app's save_memory, read_memory...): without it the text written
+// before a desktop memory save was dropped from the answer (owner, 2026-12-13). A helper's call ({ fromHelper: true })
+// is not part of the main AI's answer, so it is left alone.
+export function asHiddenStep(keeper, handler) {
+    return (args, ...rest) => {
+        if (rest[0]?.fromHelper !== true) keeper.stepStarts({ hidden: true });
+        return handler(args, ...rest);
+    };
+}
