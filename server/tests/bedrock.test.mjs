@@ -49,7 +49,9 @@ mock.module("../src/models/BedrockMonth.js", {
     },
 });
 mock.module("../src/services/cf-neuron-cap.service.js", {
-    namedExports: { isCfNeuronCapError: () => false, cfAiFetch: async () => { throw new Error("a Bedrock model must not be sent to the Cloudflare gate"); } },
+    // (the gate every model without a fetch of its own is sent through: it refuses, but for an address that is not
+    // Cloudflare's it passes the request on, as the real one does)
+    namedExports: { isCfNeuronCapError: () => false, cfAiFetch: async (url, init) => { if (/aiplatform.googleapis.com/.test(String(url))) return globalThis.fetch(url, init); throw new Error("a Bedrock model must not be sent to the Cloudflare gate"); } },
 });
 
 const { toConverseBody, thinkingFields, bedrockToolId, eventStreamMessages, openAiLines, usageFromBedrock, bedrockFetch, bedrockStreamProvider, withoutCacheMarkers, BEDROCK_CHAT_MODELS, BEDROCK_VISION_MODELS, isBedrockModel } = await import("../src/services/bedrock.service.js");
@@ -649,6 +651,36 @@ test("the chat loop: a Bedrock model at the month's limit moves to the next mode
     assert.equal(sentToBedrock.length, 0, "no Bedrock model was asked, the second one neither");
     assert.ok(Date.now() - t0 < 2500, "at once: no waiting and no second try on Bedrock");
     await assert.rejects(streamChat({ provider: bedrockStreamProvider("kimi-k3"), messages: [{ role: "user", content: "hi" }], tools: [], maxTokens: 100, maxToolDepth: 0, timeoutMs: 5000 }), (e) => spend.isBedrockCapError(e));
+});
+
+test("the chat loop: at the month's limit, a Bedrock model whose next model is Cloudflare's DeepSeek goes on with the same model on Google Cloud", async (t) => {
+    const keyWas = process.env.GEMINI_CLOUD_API_KEY;
+    t.after(() => { globalThis.fetch = realFetch; if (keyWas === undefined) delete process.env.GEMINI_CLOUD_API_KEY; else process.env.GEMINI_CLOUD_API_KEY = keyWas; });
+    reset();
+    store.set(`bedrock:usd:${month}`, "150");
+    process.env.GEMINI_CLOUD_API_KEY = "test-key";
+    const askedGoogle = [];
+    globalThis.fetch = async (url, init) => { askedGoogle.push({ url: String(url), body: JSON.parse(init.body), key: init.headers?.["x-goog-api-key"] }); return sse(answerOf("from Google's DeepSeek")); };
+    const askedCloudflare = [];
+    const skip = new Set(["analyze_image"]);
+    const cloudflare = { name: "cloudflare", url: "x", apiKey: "k", model: "@cf/deepseek-ai/deepseek-v4.1-flash-1017", timeoutMs: 5000, excludeTools: skip, fetch: async (_u, init) => { askedCloudflare.push(JSON.parse(init.body).model); return sse(answerOf("from Cloudflare's DeepSeek")); } };
+    const args = { messages: [{ role: "user", content: "hi" }], tools: [], maxTokens: 100, maxToolDepth: 0, timeoutMs: 5000 };
+    const r = await streamChat({ ...args, provider: bedrockStreamProvider("gpt-6.2-sol", { effort: "xhigh" }), fallbackProviders: [cloudflare] });
+    assert.equal(r.answer, "from Google's DeepSeek");
+    assert.equal(askedCloudflare.length, 0, "Cloudflare's DeepSeek was not asked");
+    assert.equal(sentToBedrock.length, 0, "no Bedrock model was asked");
+    assert.equal(askedGoogle.length, 1);
+    assert.equal(askedGoogle[0].body.model, "deepseek-ai/deepseek-v4.1-flash-1017-maas");
+    assert.equal(askedGoogle[0].body.reasoning_effort, "max", "the level picked, in the words Google's DeepSeek takes");
+    assert.equal(askedGoogle[0].key, "test-key");
+    assert.equal(r.servedModel, "deepseek-v4.1-flash-1017");
+    assert.deepEqual({ model: r.standIn.model, provider: r.standIn.provider, before: r.standIn.before.model }, { model: "deepseek-v4.1-flash-1017", provider: "google-deepseek", before: "gpt-6.2-sol" });
+    assert.equal(r.usage.total_tokens, 7, "the answer's tokens are the Google model's own");
+    // (without a Google Cloud key the answer moves to Cloudflare's, as before)
+    delete process.env.GEMINI_CLOUD_API_KEY;
+    const r2 = await streamChat({ ...args, provider: bedrockStreamProvider("gpt-6.2-sol"), fallbackProviders: [cloudflare] });
+    assert.equal(r2.answer, "from Cloudflare's DeepSeek");
+    assert.equal(r2.standIn, undefined);
 });
 
 test("the chat loop: a Bedrock model is asked through its own fetch, with its effort and a quick round's setting", async (t) => {

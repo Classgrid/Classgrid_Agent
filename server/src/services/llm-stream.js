@@ -657,6 +657,29 @@ async function streamChatLoop({
         provider = googleDeepseekStreamProvider(same, { reasoningEffort: provider.body?.reasoning_effort || "high" });
         return true;
     };
+    // The month's Amazon Bedrock limit is reached and the answer's next model is Cloudflare's DeepSeek V4.1 Flash
+    // (`backup`): the same model on Google Cloud goes on with the answer in its place (owner, 2026-12-13: "AWS
+    // fallback goes to GCP DeepSeek, not to Cloudflare DeepSeek": Cloudflare's free Neurons of the day end fast, and
+    // the answer then changed model a second time). `provider` becomes Google's from this very round; the Bedrock
+    // model's rounds so far are a part of their own (state.stand, as for every stand-in). The backup's own tool rule
+    // (excludeTools) goes with it. False when Google Cloud has no such model, no key, the super admin turned it off,
+    // or the answer already is a stand-in's: the caller then moves to the backup as before.
+    const moveCappedBedrockToGoogle = async (backup) => {
+        if (state.stand || signal?.aborted || provider?.name !== "bedrock" || !backup?.model) return false;
+        const { googleDeepseekFor, googleDeepseekEnabled, googleDeepseekStreamProvider } = await import("./google-deepseek.service.js");
+        const same = googleDeepseekEnabled() ? googleDeepseekFor(cfSwapProvider(backup).model) : null;
+        if (!same) return false;
+        let off = [];
+        try { off = await (await import("./model-access.service.js")).disabledModels(); } catch { off = []; }
+        if (Array.isArray(off) && off.includes(same)) return false;
+        console.warn(`[AI-STREAM] ${provider.model}: the month's Amazon Bedrock limit is reached (toolsRun=${toolsRun}); DeepSeek on Google Cloud (${same}) goes on with the answer`);
+        state.stand = { model: same, provider: "google-deepseek", before: { model: provider.model, usage: { ...usage } } };
+        // (the level the answer was picked with, in the words Google's DeepSeek takes: low, high or max)
+        const level = provider.body?.reasoning_effort;
+        const reasoningEffort = level === "low" ? "low" : level === "xhigh" || level === "max" ? "max" : "high";
+        provider = { ...googleDeepseekStreamProvider(same, { reasoningEffort }), ...(backup.excludeTools ? { excludeTools: backup.excludeTools } : {}) };
+        return true;
+    };
     const moveToGemini = async (why) => {
         if (!geminiStandIn || signal?.aborted || provider?.name === "gemini" || state.stand?.provider === "gemini") return false;
         let stand = null;
@@ -834,10 +857,16 @@ async function streamChatLoop({
                     }
                     // The month's Amazon Bedrock limit is reached (services/bedrock-spend.service.js): no retry on a
                     // Bedrock model; the next model that is not on Bedrock takes over at once, and with none the
-                    // answer stops
+                    // answer stops. When that next model is Cloudflare's DeepSeek V4.1 Flash, the same model on
+                    // Google Cloud takes over in its place (moveCappedBedrockToGoogle), and Cloudflare's stays its backup
                     if (isBedrockCapError(e)) {
                         const next = roundProviders.findIndex((p, i) => i > at && p?.name !== "bedrock");
                         if (signal?.aborted || next === -1) throw e;
+                        if (at === 0 && await moveCappedBedrockToGoogle(roundProviders[next])) {
+                            roundProviders.splice(0, roundProviders.length, provider, ...fallbackProviders.filter((p) => p?.model && p.model !== provider.model && p?.name !== "bedrock"));
+                            at = 0; tryNo = -1;
+                            continue;
+                        }
                         console.warn(`[AI-STREAM] ${roundProviders[at].model}: ${e.message}; moving to ${roundProviders[next].model}`);
                         at = next;
                         continue;
