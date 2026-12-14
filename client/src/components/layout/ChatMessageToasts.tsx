@@ -54,6 +54,10 @@ export function ChatMessageToasts({ chatPath }: { chatPath: string }) {
   openThreadRef.current = openThread;
   const onGridsPageRef = useRef(onGridsPage);
   onGridsPageRef.current = onGridsPage;
+  // Reading Grids right now: the Grids page is open AND this window is the one in front. The page being open is not
+  // enough: left on Grids with another app in front, nobody is reading it, and a message has to be told like any
+  // other (owner, 2026-12-14: a message sent from the website gave the desktop app only a sound, no notification).
+  const readingGrids = () => onGridsPageRef.current && (typeof document === "undefined" || document.hasFocus());
 
   // The chats the user's own channel has just said have news (a message, or a forwarded copy of one)
   const [watched, setWatched] = useState<string[]>([]);
@@ -67,13 +71,30 @@ export function ChatMessageToasts({ chatPath }: { chatPath: string }) {
       if (String(msg.sender_id) === myId || msg.is_silent || msg.is_deleted) return;
 
       // Already looking at that chat: nothing to tell
-      if (onGridsPageRef.current && openThreadRef.current === String(payload.threadId)) return;
+      if (readingGrids() && openThreadRef.current === String(payload.threadId)) return;
 
-      // The chat's own room says who sent it and what it says (the chat list's copy has no sender name)
       const threadId = String(payload.threadId);
+      // The news itself carries the whole message when a person sent it (the server's thread_updated has the sender's
+      // name, photo and text): tell it now. It used to wait for the chat's own room, which is joined only after
+      // this news comes, when the message has already gone out, so every notification said "Someone: New message"
+      // (owner, 2026-12-14).
+      if (msg.sender_name && msg.id) { announceOnce(threadId, msg); return; }
+
+      // No name with it (a scheduled message, or one a helper sent): the chat's own room may still say who sent it
       setWatched((prev) => (prev.includes(threadId) ? prev : [...prev, threadId]));
     },
   });
+
+  // A message is told once, whichever of the two ways it arrives by first
+  const told = useRef<string[]>([]);
+  function announceOnce(threadId: string, msg: any) {
+    const id = String(msg?.id || "");
+    if (id) {
+      if (told.current.includes(id)) return;
+      told.current = [...told.current.slice(-49), id];
+    }
+    announce(threadId, msg);
+  }
 
   // One room per chat with news, for a moment: its new message arrives with the sender's name and the text
   useRealtimeChannel(watched.length ? `thread:${watched[0]}` : null, {
@@ -82,8 +103,8 @@ export function ChatMessageToasts({ chatPath }: { chatPath: string }) {
       if (!threadId) return;
       setWatched((prev) => prev.filter((t) => t !== threadId));
       if (String(msg.sender_id) === myId || msg.is_silent || msg.is_deleted) return;
-      if (onGridsPageRef.current && openThreadRef.current === threadId) return;
-      announce(threadId, msg);
+      if (readingGrids() && openThreadRef.current === threadId) return;
+      announceOnce(threadId, msg);
     },
   }, { leaveOnUnmount: false });
 
@@ -95,7 +116,7 @@ export function ChatMessageToasts({ chatPath }: { chatPath: string }) {
       const threadId = String(watched[0] || "");
       if (!threadId) return;
       setWatched((prev) => prev.filter((t) => t !== threadId));
-      if (onGridsPageRef.current && openThreadRef.current === threadId) return;
+      if (readingGrids() && openThreadRef.current === threadId) return;
       announce(threadId, { sender_name: "Someone", message: "New message" });
     }, 4000);
     return () => clearTimeout(timer);
@@ -108,9 +129,9 @@ export function ChatMessageToasts({ chatPath }: { chatPath: string }) {
     const name = msg.sender_name || "Someone";
     const preview = previewOf(msg);
 
-    // Windows notification (desktop app and Classgrid Code): only while the window is in the background, and only
-    // when the Grids page isn't the one being looked at
-    if (!onGridsPageRef.current) {
+    // Windows notification (desktop app and Classgrid Code): only while the window is in the background (that part is
+    // showDesktopNotification's own check). On the Grids page with the window in front, the chat list shows it.
+    if (!readingGrids()) {
       const group = msg.thread_name || msg.group_name || "";
       const title = group ? `${name} · ${group}` : name;
       showDesktopNotification("gridMessages", count > 1 ? `${count} new messages: ${preview}` : preview, title);
