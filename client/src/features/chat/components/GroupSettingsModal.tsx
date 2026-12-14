@@ -421,8 +421,8 @@ export function GroupSettingsModal({ groupId, onClose, onLeaveGroup, onUserClick
                     <h4 className="text-sm font-semibold text-foreground flex items-center gap-2">
                       Group Members
                       {onlineMembersCount > 0 && (
-                        <span className="text-xs font-medium text-emerald-600 bg-emerald-500/10 px-2 py-0.5 rounded-full flex items-center gap-1">
-                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                        <span className="text-xs font-medium text-online-600 bg-online-500/10 px-2 py-0.5 rounded-full flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-online-500"></span>
                           {onlineMembersCount} online
                         </span>
                       )}
@@ -494,7 +494,7 @@ export function GroupSettingsModal({ groupId, onClose, onLeaveGroup, onUserClick
                                     {onlineUsers?.has(member.userId) && (
                                       <span 
                                         title="Online"
-                                        className="absolute bottom-0 right-0 z-10 block w-2.5 h-2.5 rounded-full bg-emerald-500 border-2 border-background animate-pulse shadow-[0_0_8px_rgba(127,127,127,0.5)]" 
+                                        className="absolute bottom-0 right-0 z-10 block w-2.5 h-2.5 rounded-full bg-online-500 border-2 border-background animate-pulse shadow-[0_0_8px_rgba(16,185,129,0.5)]"
                                       />
                                     )}
                                   </div>

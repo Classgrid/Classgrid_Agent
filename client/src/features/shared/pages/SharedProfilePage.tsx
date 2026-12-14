@@ -577,8 +577,8 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
                           </span>
                         )}
                         {(groupData?.members?.filter((m: any) => onlineUsers?.has(m.userId)).length || 0) > 0 && (
-                          <span className="flex items-center gap-1.5 text-emerald-600 font-medium bg-emerald-500/10 px-3 py-1.5 rounded-full border border-emerald-500/20">
-                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+                          <span className="flex items-center gap-1.5 text-online-600 font-medium bg-online-500/10 px-3 py-1.5 rounded-full border border-online-500/20">
+                            <span className="w-1.5 h-1.5 rounded-full bg-online-500"></span>
                             {groupData?.members?.filter((m: any) => onlineUsers?.has(m.userId)).length} Online
                           </span>
                         )}
@@ -586,7 +586,7 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
                     ) : (
                       <>
                         {!isReadOnly || (targetUserId && onlineUsers.has(targetUserId)) ? (
-                          <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border border-emerald-500/20 px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
+                          <span className="flex items-center gap-1.5 text-online-600 dark:text-online-400 bg-online-500/10 border border-online-500/20 px-2.5 py-1 rounded-full text-xs font-bold uppercase tracking-wider">
                             <Activity size={14} /> {isReadOnly ? "Online" : "Active"}
                           </span>
                         ) : (

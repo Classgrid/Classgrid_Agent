@@ -84,6 +84,12 @@
   --color-green-800: oklch(26.9% 0 0);
   --color-green-900: oklch(20.5% 0 0);
   --color-green-950: oklch(14.5% 0 0);
+  /* The one green besides the logo (owner, 2026-12-14: "green dot and green colours like the old time"): a person who
+     is online, in Grids chat and on profiles. The emerald these marks had before 2026-11-02, under a name of its own
+     so the rule above stays as it is for everything else. */
+  --color-online-400: oklch(76.5% 0.177 163.223);
+  --color-online-500: oklch(69.6% 0.17 162.48);
+  --color-online-600: oklch(59.6% 0.145 163.225);
 
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
