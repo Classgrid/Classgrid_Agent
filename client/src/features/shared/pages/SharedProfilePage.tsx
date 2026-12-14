@@ -92,6 +92,8 @@ type ProfileData = {
   profilePicture: string;
   profileBanner?: string;
   lastLoginAt?: string;
+  // When the person was last here (Grids chat sends it); "Last seen" shows it, and the last sign-in only without it
+  lastSeenAt?: string | null;
   createdAt?: string;
   department?: string;
   bio?: string | null;
@@ -202,6 +204,7 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
         profilePicture: publicUser.profilePicture || DEFAULT_USER_AVATAR,
         profileBanner: publicUser.profileBanner || DEFAULT_BANNER,
         lastLoginAt: publicUser.lastLoginAt,
+        lastSeenAt: publicUser.lastSeenAt,
         createdAt: publicUser.createdAt,
         prn: publicUser.prn,
         forumUsername: publicUser.forumUsername,
@@ -592,7 +595,7 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
                         ) : (
                           <span className="flex items-center gap-1.5 text-muted-foreground bg-muted/20 border border-border/40 px-2.5 py-1 rounded-full text-xs font-medium tracking-wide">
                             <Clock size={14} className="opacity-70" /> 
-                            {form.lastLoginAt ? `Last seen ${new Date(form.lastLoginAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : "Offline"}
+                            {(form.lastSeenAt || form.lastLoginAt) ? `Last seen ${new Date((form.lastSeenAt || form.lastLoginAt) as string).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : "Offline"}
                           </span>
                         )}
                         {form.forumUsername ? (

@@ -215,6 +215,16 @@ function ChatPageInner() {
     () => (hiddenIds.size ? new Set([...onlineUsers].filter((id) => !hiddenIds.has(id))) : onlineUsers),
     [onlineUsers, hiddenIds]
   );
+  // A person who was online and has just left: their "Last seen" is now. The contacts list was loaded earlier and
+  // still has the time they left the time before, so a profile opened right after they went would show that old time.
+  const wasOnlineRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const left = [...wasOnlineRef.current].filter((id) => !visibleOnlineUsers.has(id) && !hiddenIds.has(id));
+    wasOnlineRef.current = new Set(visibleOnlineUsers);
+    if (!left.length) return;
+    const now = new Date().toISOString();
+    setOrgUsers((prev) => prev.map((u) => (left.includes(u._id) ? { ...u, lastSeenAt: now } : u)));
+  }, [visibleOnlineUsers, hiddenIds]);
   const activeDmPartnerId = activeThread?.type === "dm" ? activeThread.otherUserId || null : null;
   const isActiveDmBlocked = !!activeDmPartnerId && blockedIds.has(activeDmPartnerId);
 
@@ -1664,6 +1674,7 @@ function ChatPageInner() {
                   metadata: selectedUserForProfile.metadata,
                   forumUsername: selectedUserForProfile.forumUsername,
                   lastLoginAt: selectedUserForProfile.lastLoginAt,
+                  lastSeenAt: selectedUserForProfile.lastSeenAt,
                   hobby: (selectedUserForProfile as any).hobby || null,
                 }}
                 onClose={() => setProfileUserId(null)} 

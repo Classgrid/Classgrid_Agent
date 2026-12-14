@@ -148,6 +148,8 @@ export interface OrgUser {
   metadata?: Record<string, any>;
   forumUsername?: string | null;
   lastLoginAt?: string | null;
+  // When the person was last here (the later of their last closed connection and last sign-in), for "Last seen"
+  lastSeenAt?: string | null;
 }
 
 export interface ChatGroup {

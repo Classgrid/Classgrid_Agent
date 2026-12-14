@@ -80,6 +80,7 @@ import { studentNotesClient, primarySupabaseClient } from '../config/supabaseCli
 import { uploadBufferToR2, deleteFromR2, getPresignedUploadUrl } from "../config/r2Client.js";
 import mongoose from 'mongoose';
 import { CHAT_PUBLIC_ORG_ID } from "../utils/chat-onboarding.js";
+import { lastSeenOf } from "../utils/last-seen.js";
 
 
 const router = express.Router();
@@ -172,7 +173,7 @@ router.get('/users', isAuthenticated, async (req, res) => {
       query = { role: 'super_admin' };
     }
 
-    const members = await User.find(query, 'name role email profilePicture profileBanner phoneNumber bio prn hobby _id organization_id metadata lastLoginAt privacySettings blocked_users')
+    const members = await User.find(query, 'name role email profilePicture profileBanner phoneNumber bio prn hobby _id organization_id metadata lastLoginAt lastSeen privacySettings blocked_users')
       .populate('organization_id', 'name logo_url')
       .lean();
       
@@ -221,6 +222,10 @@ router.get('/users', isAuthenticated, async (req, res) => {
       organization_name: m.organization_id?.name || null,
       organization_logo: m.organization_id?.logo_url || null,
       lastLoginAt: blockedMe ? null : (m.lastLoginAt || null),
+      // When the person was last here, for a profile's "Last seen" (owner, 2026-12-14: it showed the last sign-in,
+      // days old for someone who had left a minute ago). lastSeen is written each time one of the person's
+      // connections closes (services/socket.service.js); a sign-in newer than that is the later of the two.
+      lastSeenAt: blockedMe ? null : lastSeenOf(m),
       hobby: hideHobbies || blockedMe ? null : (m.hobby || m.metadata?.hobby || null),
       };
     });
