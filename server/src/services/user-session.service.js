@@ -219,12 +219,27 @@ function mongoStore(S) {
     };
 }
 
+/**
+ * This account's own number of signed-in devices, in place of its plan's: User.deviceLimitOverride (owner, 2026-12-15,
+ * for the Google Play review account: "increase this account's devices to 20 thousand ... only of that account". Many
+ * reviewers' phones and test machines sign in to that one account, and the plan's few devices refused them).
+ * null when the account has no number of its own: a missing, empty, zero, negative or non-number value.
+ */
+export function ownDeviceMax(user) {
+    const raw = user?.deviceLimitOverride;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const own = Number(raw);
+    return Number.isFinite(own) && own >= 1 ? Math.floor(own) : null;
+}
+
 /** { max, plan } of the person's plan, or null when no device limit applies (plans off, staff, -1 = unlimited) */
 async function planDeviceLimit(user) {
     try {
         const { planOf, isUnlimited } = await import("./plan-limits.service.js");
         const plan = await planOf(user);
         if (!plan) return null;
+        const own = ownDeviceMax(user);
+        if (own) return { max: own, plan: plan.name || "your plan" };
         const max = Number(plan.devices_max);
         if (isUnlimited(max) || !Number.isFinite(max) || max < 1) return null;
         return { max: Math.floor(max), plan: plan.name || "your plan" };

@@ -427,6 +427,14 @@ const userSchema = new mongoose.Schema(
       default: null,
     },
 
+    // This account's own limit of signed-in devices, in place of its plan's (services/user-session.service.js
+    // ownDeviceMax). Set by hand for a store's review account, which many reviewers' devices sign in to.
+    // null = the plan's number.
+    deviceLimitOverride: {
+      type: Number,
+      default: null,
+    },
+
     // ðŸ”’ Trusted devices â€” suppress login notification emails for known devices
     trustedDevices: [{
       fingerprint: { type: String, required: true }, // SHA-256 hash of userAgent + IP
