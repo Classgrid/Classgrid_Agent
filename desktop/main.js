@@ -1,6 +1,9 @@
 // Classgrid desktop app. Our screens (client/, built into ./app) are served from this computer at
 // http://localhost:47821 and talk to the live backend (api.classgrid.in). A fixed port keeps the login saved.
-const { app, BrowserWindow, shell, Menu, ipcMain, dialog } = require("electron");
+// (Notification: the Windows notification of "cg:notify" below. It was missing from this line from the day that
+// handler was added, 2026-11-04, so `new Notification` threw inside its try and no notification ever reached Windows:
+// only the page's sound was heard, and Windows' notification list never had Classgrid in it. Owner, 2026-12-14.)
+const { app, BrowserWindow, shell, Menu, ipcMain, dialog, Notification } = require("electron");
 const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -268,7 +271,11 @@ ipcMain.handle("cg:notify", (_e, { title, body } = {}) => {
     n.on("click", () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
     n.show();
     return true;
-  } catch { return false; }
+  } catch (err) {
+    // (said in the log: a silent failure here is how the missing Notification went unseen for weeks)
+    console.warn("[notify] the Windows notification could not be shown:", err?.message || err);
+    return false;
+  }
 });
 // This computer's own ID (Windows' MachineGuid, the Mac's platform UUID, Linux's machine-id), scrambled so the real
 // ID never leaves the computer: with the super admin dashboard's "One free limit per computer" switch on, the free AI
