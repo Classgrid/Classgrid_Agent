@@ -1084,16 +1084,24 @@ const HANDLERS = {
   // A Windows notification from the AI panel (Classgrid Code has no Electron, so the toast is shown by PowerShell)
   notify: (_p, { title, body, sound, toast = true } = {}) => {
     if (!title || !body) return;
+    const note = (text) => log.appendLine(`[${new Date().toISOString()}] notification: ${text}`);
     const script = path.join(DESKTOP_DIR, "notify-toast.ps1");
-    if (!fs.existsSync(script)) return;
+    if (!fs.existsSync(script)) return note("notify-toast.ps1 is missing, nothing shown");
     // While Classgrid Code is the window in front (typing in the code counts as being here too): only the sound
     const soundOnly = !toast || vscode.window.state.focused;
     if (soundOnly && !sound) return;
     try {
-      // Shown as Classgrid Code, with its name and logo (notify-toast.ps1)
-      const args = soundOnly ? ["-SoundOnly"] : ["-Title", String(title), "-Body", String(body), ...(sound ? ["-Sound"] : [])];
+      // Shown under the editor's own name and logo: "Classgrid Code" in Classgrid Code, "Classgrid" for the extension
+      // in another editor. The script tells Windows that name the first time (it used to come as "Windows PowerShell",
+      // because Windows knew neither; owner, 2026-12-14).
+      const inCode = /classgrid/i.test(vscode.env.appName || "");
+      const icon = path.join(__dirname, "media", "icon.png");
+      const who = ["-AppId", inCode ? "Classgrid.ClassgridCode" : "Classgrid.Extension", "-AppName", inCode ? "Classgrid Code" : "Classgrid", ...(fs.existsSync(icon) ? ["-Icon", icon] : [])];
+      const args = soundOnly ? ["-SoundOnly"] : ["-Title", String(title), "-Body", String(body), ...who, ...(sound ? ["-Sound"] : [])];
+      // (written in the "Classgrid" output log, so a notification that never came can be told from one that was sent)
+      note(soundOnly ? "sound only (this window is in front)" : `sent to Windows as ${inCode ? "Classgrid Code" : "Classgrid"}: ${String(title).slice(0, 60)}`);
       require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, ...args], { windowsHide: true, detached: true, stdio: "ignore" }).unref();
-    } catch { /* toasts unavailable */ }
+    } catch (err) { note(`could not be sent: ${err?.message || err}`); }
   },
 };
 
