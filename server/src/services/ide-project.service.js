@@ -265,7 +265,7 @@ export const projectTools = {
     return `Project folder: ${rel === "." ? "/" : rel} (also /data${rel === "." ? "" : "/" + rel})\n${lines.join("\n") || "(empty)"}${lines.length >= 500 ? "\n… (first 500 entries)" : ""}`;
   }),
 
-  // Up to 2000 lines at a time (like the desktop app's); a file up to 300 MB is read in pieces, streamed by awk on the
+  // Up to 3000 lines at a time (like the desktop app's; 2000 until 2026-12-16); a file up to 300 MB is read in pieces, streamed by awk on the
   // cloud computer (never loaded whole), and a very long line is cut at 2000 characters
   view_project_file: (sessionId, { path: file, start_line, end_line }) => withProject(sessionId, async (project, ssh) => {
     const { full, rel } = resolveInProject(project, file);
@@ -273,7 +273,7 @@ export const projectTools = {
     if (!size.trim()) throw new Error("File not found");
     if (Number(size) > VIEW_MAX_BYTES) throw new Error("File is too big to open here (over 300 MB)");
     const start = Math.max(1, Number(start_line) || 1);
-    const last = Number(end_line) || start + 1999;
+    const last = Number(end_line) || start + 2999;
     const { stdout } = await ssh.execCommand(
       `awk -v s=${start} -v e=${last} 'NR>=s && NR<=e { l=$0; sub(/\\r$/, "", l); if (length(l) > 2000) l = substr(l, 1, 2000) "… (line cut)"; print NR ": " l } END { print "TOTAL " NR }' ${q(full)}`
     );

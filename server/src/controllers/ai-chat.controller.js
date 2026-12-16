@@ -4895,9 +4895,12 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                                 messages: [{ role: "system", content: system }, { role: "user", content: input }],
                                 tools: [],
                                 maxToolDepth: 0,
-                                maxTokens: 8192,
+                                // (what one step of any answer may write, and the loop's own time limit: they were
+                                // 8,192 tokens and 120 s, so a long answer or a written file came in 600-line pieces
+                                // or timed out; owner, 2026-12-16: "fix all")
+                                maxTokens: ROUND_OUTPUT_CAP,
                                 maxContinuations: 4,
-                                timeoutMs: 120000,
+                                timeoutMs: 300000,
                                 ...meterHooks(model, "File reader")
                             };
                             const r = CLAUDE_CHAT_MODELS.has(model)

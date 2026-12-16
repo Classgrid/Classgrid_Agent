@@ -45,6 +45,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { cutOffAdvice } from "./write-limits.js";
 import { createHash } from "node:crypto";
 import { stopAnswerText } from "../utils/stop-answer.js";
+import { cutToolResult } from "../utils/tool-result-cut.js";
 import { pricesFor } from "./ai-token-pricing.js";
 import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer, makeRepeatGuard, REFUSED_RESULT, MAX_REFUSED_ROUNDS } from "./llm-stream.js";
 
@@ -1102,7 +1103,8 @@ export async function streamClaudeChat({
                 const refs = isObjectResult && Array.isArray(content.toolReferences)
                     ? content.toolReferences.filter((n) => deferredToolNames.has(n))
                     : [];
-                const resultText = String((isObjectResult ? content.text : content) ?? "").slice(0, call.name === "run_project_helpers" || call.name === "check_helpers" || call.name === "read_whatsapp_messages" || call.name === "wait_for_whatsapp_reply" ? 200000 : ["execute_terminal_command", "computer_terminal", "check_background_command", "start_background_command", "send_background_input", "run_code"].includes(call.name) ? 60000 : ["browser_run_js", "browser_read", "browser_logs", "browser_open"].includes(call.name) ? 40000 : call.name === "view_project_file" || call.name === "search_project" || call.name === "read_page" ? 100000 : call.name === "open_url" || call.name === "read_local_file" ? 20000 : 6000);
+                // (how much of each tool's result the AI gets, and what it is told when that is not all: utils/tool-result-cut.js)
+                const resultText = cutToolResult(call.name, isObjectResult ? content.text : content);
                 // The tool_result can only hold the references, so a loaded group's rules follow as a text block.
                 if (refs.length > 0 && content.instructions) extraTexts.push(String(content.instructions));
                 const images = refs.length > 0 || isError ? [] : await toolResultImages(call.name, isObjectResult ? content : null, resultText);

@@ -12,7 +12,7 @@ const MAX_FILE_BYTES = 300 * 1024 * 1024; // the biggest file the AI reads, edit
 const FILES_TAB_BYTES = 2 * 1024 * 1024;
 const STREAM_FROM_BYTES = 8 * 1024 * 1024; // view_project_file streams a file bigger than this instead of loading it whole
 const MAX_OUTPUT = 60000;
-const VIEW_LINES = 2000; // lines view_project_file shows when no end_line is given
+const VIEW_LINES = 3000; // lines view_project_file shows when no end_line is given (2000 until 2026-12-16)
 const REPLY_CHARS = 300000; // most text in one tool answer sent to the server (its socket messages are 1 MB at most)
 const AUTO_BACKGROUND_S = Number(process.env.CG_AUTO_BACKGROUND_S) || 120; // a command still running after this (when the AI set no timeout_seconds) keeps running as a background job
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -294,7 +294,7 @@ const tools = {
     return `Project folder: ${rel === "." ? "/" : rel}\n${out.join("\n") || "(empty)"}${out.length >= 500 ? "\n… (first 500 entries)" : ""}`;
   },
 
-  // Up to 2000 lines at a time (like Claude Code's Read); a file of any size is read in pieces with start_line and
+  // Up to 3000 lines at a time (VIEW_LINES); a file of any size is read in pieces with start_line and
   // end_line (a big one is streamed, never loaded whole), and a very long line is cut at 2000 characters
   async view_project_file(root, { path: file, start_line, end_line }) {
     const { full, rel } = resolveIn(root, file);

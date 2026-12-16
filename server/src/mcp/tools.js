@@ -409,7 +409,7 @@ export const getMcpTools = () => [
   },
   {
     name: 'view_project_file',
-    description: 'Read a file of the open project, with line numbers: up to 2000 lines at a time (a very long line is cut at 2000 characters). A file of any size (up to 300 MB) can be read in pieces: start_line jumps anywhere, e.g. line 500000. Read the part you need; for a big file, find the place with search_project first.',
+    description: 'Read a file of the open project, with line numbers: up to 3000 lines at a time (a very long line is cut at 2000 characters). A file of any size (up to 300 MB) can be read in pieces: start_line jumps anywhere, e.g. line 500000. Read the part you need; for a big file, find the place with search_project first.',
     inputSchema: {
       type: 'object',
       properties: {

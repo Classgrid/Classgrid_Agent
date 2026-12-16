@@ -40,6 +40,7 @@ import { isBedrockModel } from "./bedrock.service.js";
 import { isBedrockCapError } from "./bedrock-spend.service.js";
 import { pricesFor } from "./ai-token-pricing.js";
 import { stopAnswerText } from "../utils/stop-answer.js";
+import { cutToolResult } from "../utils/tool-result-cut.js";
 import { cutOffAdvice } from "./write-limits.js";
 
 /** The text without U+FFFD, the replacement character a provider sends for a character it could not decode */
@@ -208,8 +209,8 @@ export function makeRepeatGuard() {
         after(toolName, input) {
             const shape = `${toolName}:${JSON.stringify(input ?? {}).replace(/\d+/g, "#").slice(0, 2000)}`;
             const n = counts.get(shape) || 0;
-            if (PAGING_TOOLS.has(toolName) && n >= REPEAT_NOTE_AT && n % REPEAT_NOTE_AT === 0) return `\n\n[Note: this is the ${n}th page of this file you read in this answer. Read the rest in one call: leave end_line out (up to 2,000 lines come back) or give a wide start_line-end_line range.]`;
-            return n === REPEAT_NOTE_AT ? `\n\n[Note: this is the ${n}th time you run this same kind of call with other numbers. Get everything you need in one call (return the whole table or list at once; results up to 40,000 characters come through) instead of small slices. After ${REPEAT_BLOCK_AT} such calls it stops running.]` : "";
+            if (PAGING_TOOLS.has(toolName) && n >= REPEAT_NOTE_AT && n % REPEAT_NOTE_AT === 0) return `\n\n[Note: this is the ${n}th page of this file you read in this answer. Read the rest in one call: leave end_line out (up to 3,000 lines come back) or give a wide start_line-end_line range.]`;
+            return n === REPEAT_NOTE_AT ? `\n\n[Note: this is the ${n}th time you run this same kind of call with other numbers. Get everything you need in one call (return the whole table or list at once; results up to 100,000 characters come through) instead of small slices. After ${REPEAT_BLOCK_AT} such calls it stops running.]` : "";
         },
     };
 }
@@ -1141,7 +1142,8 @@ async function streamChatLoop({
                 // terminal, TERMINAL_RULE in every message's instructions; owner's rule, 2026-11-04)
                 if (toolFailed(resultText)) toolFailedThisRound = true;
                 // load_tools carries the full rules of the loaded groups, so it isn't cut like normal tool output.
-                conversation.push({ role: "tool", tool_call_id: call.id, content: String(resultText ?? "").slice(0, toolName === "run_project_helpers" || toolName === "check_helpers" || toolName === "read_whatsapp_messages" || toolName === "wait_for_whatsapp_reply" ? 200000 : ["execute_terminal_command", "computer_terminal", "check_background_command", "start_background_command", "send_background_input", "run_code"].includes(toolName) ? 60000 : toolName === "load_tools" || ["browser_run_js", "browser_read", "browser_logs", "browser_open"].includes(toolName) ? 40000 : toolName === "view_project_file" || toolName === "search_project" || toolName === "read_page" ? 100000 : toolName === "open_url" || toolName === "read_local_file" ? 20000 : 6000) });
+                // (how much of each tool's result the AI gets, and what it is told when that is not all: utils/tool-result-cut.js)
+                conversation.push({ role: "tool", tool_call_id: call.id, content: cutToolResult(toolName, resultText) });
             }
 
             // Tool messages hold only text, so the images follow as one message the model looks at
