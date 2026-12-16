@@ -17,6 +17,7 @@ import { withCleanTitles } from "../utils/chat-title.js";
 //     new version to show it.
 //   - Questions ("may I run this?") go to the phone with the other live events; it answers them with
 //     POST /api/ai/permission/:id like the computer does (the first answer wins).
+import crypto from "node:crypto";
 import redis from "../config/redis.js";
 import RemoteChat, { RemoteDevice } from "../models/RemoteChat.js";
 import User from "../models/User.js";
@@ -28,6 +29,20 @@ const ON_SET = (userId) => `remote:on:${userId}`;
 const STOP = (sessionId) => `remote:stop:${sessionId}`;
 const RUNNING = (sessionId) => `remote:running:${sessionId}`;
 const TURN_OF = (sessionId) => `remote:turn:${sessionId}`;
+// A turn's own key (owner's phone voice in a Remote PC chat, 2026-12-16): every answer in a remote chat has one, so
+// the phone can tell its own message's answer from any other answer in the chat. A message from the phone brings its
+// key itself (clientTurnId, made on the phone for that one message); any other answer gets one made here.
+//   SENT       a phone message with this key was taken: the same message arriving again (the phone's request tried a
+//              second time on the rescue server, its first answer lost on the way) is not run twice
+//   CANCELLED  the phone stopped the message with this key: it is not started if it arrives after the Stop
+//   ENDED      the last answer that ended in the chat, with its key, for a phone that missed the end (locked, no line)
+const SENT = (sessionId, key) => `remote:sent:${sessionId}:${key}`;
+const CANCELLED = (sessionId, key) => `remote:cancelled:${sessionId}:${key}`;
+const ENDED = (sessionId) => `remote:ended:${sessionId}`;
+const TURN_KEY_KEPT_S = 10 * 60;
+const TURN_KEY = /^[A-Za-z0-9_-]{8,64}$/;
+/** A turn key the phone sent, or null when it sent none or one that is not a key. */
+export const cleanTurnKey = (v) => (typeof v === "string" && TURN_KEY.test(v) ? v : null);
 const LIVE_KEEP = 5000; // events kept for a phone that opens the chat mid-answer
 const LIVE_TTL_S = 6 * 60 * 60;
 const CHAT_ID = /^[0-9a-f-]{36}$/i;
@@ -172,18 +187,28 @@ export async function listRemoteChats(user) {
  * An answer started in a remote chat: what the phone has of the last one is cleared, and the phone is told.
  * turnId: the computer's own answer (its durable turn), which the phone's Stop ends.
  */
-export async function remoteTurnStarted(userId, sessionId, { question = "", from = "computer", turnId = null, attachments = [] } = {}) {
+export async function remoteTurnStarted(userId, sessionId, { question = "", from = "computer", turnId = null, attachments = [], key = null } = {}) {
     const files = cleanAttachments(attachments);
-    const turn = { question: String(question || "").slice(0, 20000), from, turnId, ...(files.length ? { attachments: files } : {}) };
+    // key: this answer's own (the phone's for its message, else made here); it comes again with the answer's end
+    const turn = { question: String(question || "").slice(0, 20000), from, turnId, key: cleanTurnKey(key) || crypto.randomUUID(), ...(files.length ? { attachments: files } : {}) };
     const m = redis.multi().del(LIVE(sessionId)).set(TURN_OF(sessionId), JSON.stringify(turn), "EX", LIVE_TTL_S);
     await m.exec().catch(() => {});
     emit(userId, "remote:turn", { sessionId, phase: "start", ...turn });
 }
 
-/** The answer ended: the phone reads the saved chat again. Its live events are kept a little while for a late phone. */
+/**
+ * The answer ended: the phone reads the saved chat again. Its live events are kept a little while for a late phone,
+ * with which answer it was (ENDED), and the end names it (key, turnId), so a phone waiting for another answer does
+ * not take this end for its own.
+ */
 export async function remoteTurnEnded(userId, sessionId) {
-    await redis.multi().expire(LIVE(sessionId), 120).del(TURN_OF(sessionId)).exec().catch(() => {});
-    emit(userId, "remote:turn", { sessionId, phase: "end" });
+    let turn = null;
+    try { turn = JSON.parse((await redis.get(TURN_OF(sessionId)).catch(() => null)) || "null"); } catch { turn = null; }
+    const ended = turn ? { key: turn.key || null, turnId: turn.turnId || null, from: turn.from || null, question: turn.question || "", endedAt: Date.now() } : null;
+    const m = redis.multi().expire(LIVE(sessionId), TURN_KEY_KEPT_S).del(TURN_OF(sessionId));
+    if (ended) m.set(ENDED(sessionId), JSON.stringify(ended), "EX", TURN_KEY_KEPT_S);
+    await m.exec().catch(() => {});
+    emit(userId, "remote:turn", { sessionId, phase: "end", ...(ended ? { key: ended.key, turnId: ended.turnId } : {}) });
 }
 
 /**
@@ -207,18 +232,30 @@ export function mirrorRemoteEvent(userId, sessionId, event, { computerOnStream =
 
 /**
  * The answer running now in a remote chat, for a phone that opens it in the middle: { running, question, from,
- * turnId, events } (running false and no events when none runs).
+ * turnId, key, events } (running false and no events when none runs).
+ * endedKey: the phone waits for the answer with this key and may have missed its end. When no answer runs and the
+ * last one that ended is that one, it comes as `ended` { key, turnId, from, question, endedAt, events } (its events
+ * are kept TURN_KEY_KEPT_S after the end, until the next answer starts).
  */
-export async function liveState(sessionId) {
-    const [raw, turn] = await Promise.all([
+export async function liveState(sessionId, { endedKey = null } = {}) {
+    const [raw, turn, last] = await Promise.all([
         redis.lrange(LIVE(sessionId), 0, -1).catch(() => []),
         redis.get(TURN_OF(sessionId)).catch(() => null),
+        endedKey ? redis.get(ENDED(sessionId)).catch(() => null) : null,
     ]);
     let t = null;
     try { t = turn ? JSON.parse(turn) : null; } catch { t = null; }
+    let e = null;
+    try { e = !t && last ? JSON.parse(last) : null; } catch { e = null; }
+    if (e && e.key !== endedKey) e = null;
     const events = [];
-    for (const s of t ? raw || [] : []) { try { events.push(JSON.parse(s)); } catch { /* skip */ } }
-    return { running: !!t, question: t?.question || "", from: t?.from || null, turnId: t?.turnId || null, ...(t?.attachments?.length ? { attachments: t.attachments } : {}), events };
+    for (const s of t || e ? raw || [] : []) { try { events.push(JSON.parse(s)); } catch { /* skip */ } }
+    return {
+        running: !!t, question: t?.question || "", from: t?.from || null, turnId: t?.turnId || null, key: t?.key || null,
+        ...(t?.attachments?.length ? { attachments: t.attachments } : {}),
+        events: t ? events : [],
+        ...(e ? { ended: { ...e, events } } : {}),
+    };
 }
 
 /**
@@ -227,9 +264,19 @@ export async function liveState(sessionId) {
  * { ok } at once, or { error, code } when it can't run now: not a remote chat, the computer is offline, or the chat is
  * answering already.
  */
-export async function sendFromPhone(user, sessionId, { question, permissionMode, selectedModel, effort, attachments, command, isEdit = false } = {}, { stopWaitMs = 6000 } = {}) {
+export async function sendFromPhone(user, sessionId, { question, permissionMode, selectedModel, effort, attachments, command, isEdit = false, clientTurnId = null } = {}, { stopWaitMs = 6000 } = {}) {
     const userId = String(user._id);
     const text = String(question || "").trim();
+    // The message's own key from the phone (see SENT above). The same message a second time is answered as taken and
+    // not run again; one the phone already stopped is not started. A message that is refused below gives its key
+    // back (refuse), so the phone's next try of it is looked at afresh.
+    const key = cleanTurnKey(clientTurnId);
+    if (key) {
+        if (await redis.exists(CANCELLED(sessionId, key)).catch(() => 0)) return { error: "Stopped.", code: "cancelled" };
+        const first = await redis.set(SENT(sessionId, key), "1", "EX", TURN_KEY_KEPT_S, "NX").catch(() => "OK");
+        if (!first) return { ok: true, key, duplicate: true };
+    }
+    const refuse = async (out) => { if (key) await redis.del(SENT(sessionId, key)).catch(() => {}); return out; };
     // (the plan's files in one message: it was a fixed 10, so files 11 to 15 of a Max message were dropped silently.
     // More than the plan allows is refused with the chat's own sentence, never cut without a word.)
     const { filesPerMessage, planOf } = await import("./plan-limits.service.js");
@@ -237,29 +284,30 @@ export async function sendFromPhone(user, sessionId, { question, permissionMode,
     const sentFiles = cleanAttachments(attachments);
     if (mostFiles && sentFiles.length > mostFiles) {
         const planRow = await planOf(user).catch(() => null);
-        return { error: `You can attach up to ${mostFiles} pictures or files in one message${planRow ? ` on your ${planRow.name} plan` : ""}. Send the rest in another message.`, code: "files_per_message" };
+        return refuse({ error: `You can attach up to ${mostFiles} pictures or files in one message${planRow ? ` on your ${planRow.name} plan` : ""}. Send the rest in another message.`, code: "files_per_message" });
     }
     const files = sentFiles;
-    if (!text && !files.length) return { error: "Write a message first.", code: "empty" };
+    if (!text && !files.length) return refuse({ error: "Write a message first.", code: "empty" });
     const row = await RemoteChat.findOne({ userId: user._id, sessionId: String(sessionId), on: true }).lean();
-    if (!row) return { error: "Remote PC is off for this chat. Type /remote in it on your computer.", code: "not_remote" };
-    if (!(await deviceAllowed(user._id, row.deviceId))) return { error: "Remote PC is turned off on that computer (Settings, General, Remote PC in the Classgrid app there).", code: "not_allowed" };
+    if (!row) return refuse({ error: "Remote PC is off for this chat. Type /remote in it on your computer.", code: "not_remote" });
+    if (!(await deviceAllowed(user._id, row.deviceId))) return refuse({ error: "Remote PC is turned off on that computer (Settings, General, Remote PC in the Classgrid app there).", code: "not_allowed" });
     // (that chat's own computer: another computer of the person being on doesn't make this one reachable)
     const { deviceOnline } = await import("./remote-device.service.js");
-    if (!(await deviceOnline(userId, row.deviceId || null, row.deviceKind || null))) return { error: "Your computer is offline. Open Classgrid on it and try again.", code: "offline" };
+    if (!(await deviceOnline(userId, row.deviceId || null, row.deviceKind || null))) return refuse({ error: "Your computer is offline. Open Classgrid on it and try again.", code: "offline" });
     const { chatAnswering } = await import("./chat-wake.service.js");
     // An answer that was just stopped is still ending (it saves what it wrote, up to a few seconds): the message waits
     // for it instead of being refused as busy (the owner's phone, 2026-11-18 09:24 IST: Stop, then a message a second
     // later, was refused with "This chat is answering right now")
     if (await chatAnswering(userId, sessionId)) await stoppedAnswerEnded(userId, sessionId, stopWaitMs);
-    if (await chatAnswering(userId, sessionId)) return { error: "This chat is answering right now. Wait for it to finish, or stop it.", code: "busy" };
-    const took = await redis.set(RUNNING(sessionId), "1", "EX", 6 * 60 * 60, "NX").catch(() => null);
-    if (!took) return { error: "This chat is answering right now. Wait for it to finish, or stop it.", code: "busy" };
+    if (await chatAnswering(userId, sessionId)) return refuse({ error: "This chat is answering right now. Wait for it to finish, or stop it.", code: "busy" });
+    // (the run's mark holds the message's key until its answer has started, so a Stop meant for this message finds it)
+    const took = await redis.set(RUNNING(sessionId), key || "1", "EX", 6 * 60 * 60, "NX").catch(() => null);
+    if (!took) return refuse({ error: "This chat is answering right now. Wait for it to finish, or stop it.", code: "busy" });
     await redis.del(STOP(sessionId)).catch(() => {});
-    runFromPhone(user, row, text, { permissionMode, selectedModel, effort, attachments: files, command, isEdit: isEdit === true })
+    runFromPhone(user, row, text, { permissionMode, selectedModel, effort, attachments: files, command, isEdit: isEdit === true, key })
         .catch((e) => console.error("[Remote PC] a message from the phone failed:", e?.message || e))
         .finally(() => redis.del(RUNNING(sessionId)).catch(() => {}));
-    return { ok: true };
+    return key ? { ok: true, key } : { ok: true };
 }
 
 // Waits (up to waitMs) for an answer that Stop ended to finish ending (it saves what it wrote, up to 3 seconds). Returns
@@ -279,9 +327,11 @@ async function stoppedAnswerEnded(userId, sessionId, waitMs) {
     if (mark.startsWith("stopped-") && (await redis.get(runKey).catch(() => null)) === mark) await redis.del(runKey).catch(() => {});
 }
 
-async function runFromPhone(user, row, question, { permissionMode, selectedModel, effort, attachments = [], command, isEdit = false } = {}) {
+async function runFromPhone(user, row, question, { permissionMode, selectedModel, effort, attachments = [], command, isEdit = false, key = null } = {}) {
     const userId = String(user._id);
     const sessionId = row.sessionId;
+    // (the phone stopped this very message while it was on its way: it is not started)
+    if (key && (await redis.exists(CANCELLED(sessionId, key)).catch(() => 0))) return;
     // The chat's own model and effort when the phone picked none (how the computer last used it: chatwake meta)
     let meta = {};
     try { meta = JSON.parse((await redis.get(`chatwake:meta:${sessionId}`)) || "{}"); } catch { /* none */ }
@@ -290,7 +340,7 @@ async function runFromPhone(user, row, question, { permissionMode, selectedModel
         if (await redis.exists(STOP(sessionId)).catch(() => 0)) stop.abort();
     }, 1000);
     stopCheck.unref?.();
-    await remoteTurnStarted(userId, sessionId, { question, from: "phone", attachments });
+    await remoteTurnStarted(userId, sessionId, { question, from: "phone", attachments, key });
     // The computer's app shows it like a woken chat: the start, the live answer, then the saved chat at the end
     // (with the question, so the computer's chat shows it at once above the answer; an app from before shows it at the end)
     emit(userId, "chat:woke", { sessionId, phase: "start", question, ...(attachments.length ? { attachments } : {}) });
@@ -401,8 +451,17 @@ export async function computerMemoryFor(body, { remoteChat = false, sessionId = 
  * Stop from the phone: a message the phone sent (its run checks every second), or the computer's own answer (its
  * durable turn, stopped like the phone's Stop of its own answer: durable-turn.service.js stopTurn). Returns
  * { ok, turnId } (turnId: the computer's answer the caller stops).
+ * key: Stop of one message only, the phone's own with this key (a spoken turn). That message is not started if it has
+ * not arrived yet, and the answer running is stopped only when it is that message's: another answer in the chat
+ * (the computer's own, a typed message's) goes on, and { ok, stopped: false } comes back.
  */
-export async function stopRemote(userId, sessionId) {
+export async function stopRemote(userId, sessionId, { key = null } = {}) {
+    const mine = cleanTurnKey(key);
+    if (mine) {
+        await redis.set(CANCELLED(sessionId, mine), "1", "EX", TURN_KEY_KEPT_S).catch(() => {});
+        const [holder, live] = await Promise.all([redis.get(RUNNING(sessionId)).catch(() => null), liveState(sessionId)]);
+        if (holder !== mine && live.key !== mine) return { ok: true, stopped: false, turnId: null };
+    }
     await redis.set(STOP(sessionId), "1", "EX", 60).catch(() => {});
     // The answer itself stops on the server too, the way a newer message stops an older one (streamAskAi checks the
     // chat's run key every 3 seconds and ends, saving what it wrote with "(Stopped.)"). Ending only the phone's run was

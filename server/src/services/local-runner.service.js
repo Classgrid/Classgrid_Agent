@@ -43,6 +43,10 @@ export function pcExecutorFor(userId, sessionId) {
     // clear which app to ask; otherwise the socket path decides
     return live.length === 1 ? live[0] : null;
 }
+// A step waiting for the app's reply looks for it every 300 ms (the reply may land on another server process). When
+// it lands on this one, the step is woken at once: each step on the computer was waiting 150 ms more on average for
+// nothing (owner, 2026-12-16: "increase speed"). id -> the call that ends the wait
+const pcWaiters = new Map();
 const PC_RESULT = (id) => `ai:pctool:res:${id}`;
 const PC_OWNER = (id) => `ai:pctool:owner:${id}`;
 export const PC_REPLY_CHARS = 300000; // same cap as the runner's own replies (desktop/runner.js REPLY_CHARS)
@@ -69,7 +73,11 @@ async function askViaApp(exec, userId, tool, payload) {
             try { const r = JSON.parse(raw); return r && typeof r.text === "string" ? r : { text: String(raw) }; } catch { return { text: String(raw) }; }
         }
         if (!exec.alive()) return null; // the user's stream dropped while the step ran: the socket path takes over
-        await wait(300);
+        await new Promise((resolve) => {
+            const done = () => { clearTimeout(timer); pcWaiters.delete(id); resolve(); };
+            const timer = setTimeout(done, 300);
+            pcWaiters.set(id, done);
+        });
     }
     return { text: `Error: the Classgrid desktop app didn't answer in time (${Math.round(timeoutMs / 1000)} s). Ask the user to check the app is open.` };
 }
@@ -82,6 +90,7 @@ export async function storePcToolReply(userId, id, reply) {
     const text = typeof obj.text === "string" ? obj.text : String(obj.text ?? "");
     const stored = { ...obj, text: text.length > PC_REPLY_CHARS ? `${text.slice(0, PC_REPLY_CHARS)}\n… (cut: the answer was too long; read or search a smaller part)` : text };
     await redis.set(PC_RESULT(id), JSON.stringify(stored), "EX", 3600);
+    pcWaiters.get(id)?.(); // (the step waiting on this process reads it now)
     return "ok";
 }
 
@@ -251,12 +260,20 @@ function withQuietProgress(tool, payload) {
 // 4 seconds, and the server cut the app's only connection: every helper then failed with "the Classgrid desktop app
 // isn't open there" (three times that morning, 40 to 75 seconds after helpers started, with no server restart near).
 // So a connection is dropped only when it has answered nothing for BUSY_GRACE_MS; until then it is kept and asked.
+//
+// A connection that answered within the last minute is not asked the quick question at all (owner, 2026-12-16:
+// "increase speed"): the quick check went before EVERY step and took about 0.36 s each time (the server's own timing
+// lines), and inside BUSY_GRACE_MS its answer changes nothing, as a connection that misses it there is kept anyway.
 const PROBE_MS = 4000;
 export const BUSY_GRACE_MS = 3 * 60 * 1000;
+export const FRESH_MS = 60 * 1000;
 const answeredNow = (s) => { try { if (s.data) s.data.lastAnswerAt = Date.now(); } catch { /* a connection on another process */ } };
 const lastHeardFrom = (s) => Math.max(Number(s.data?.lastAnswerAt) || 0, Number(s.handshake?.issued) || 0);
-async function liveSockets(here) {
+/** True when the connection is asked the quick question before a step: it has answered nothing for FRESH_MS. */
+export const needsQuickCheck = (s, now = Date.now()) => now - lastHeardFrom(s) >= FRESH_MS;
+export async function liveSockets(here) {
     const checked = await Promise.all(here.map(async (s) => {
+        if (!needsQuickCheck(s)) return s;
         try {
             await s.timeout(PROBE_MS).emitWithAck("local-tool", { tool: "ping", args: {} }); // any answer counts, even "can't run"
             answeredNow(s);

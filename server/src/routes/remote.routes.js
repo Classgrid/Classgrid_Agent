@@ -1,11 +1,15 @@
 // Remote PC for the phone (owner, 2026-11-18; services/remote-pc.service.js). Only the person's own chats.
 //   GET    /api/remote/chats                 -> { chats: [{ sessionId, title, deviceName, online, answering, updatedAt }] }
-//   GET    /api/remote/chats/:id/live        -> { running, question, from, turnId, attachments?, events }  the answer running now
+//   GET    /api/remote/chats/:id/live        -> { running, question, from, turnId, key, attachments?, events }  the answer running now
+//                                             ?ended=<key>: with `ended` { key, events, ... } when that answer was the last to end
 //   GET    /api/remote/chats/:id/details     -> { deviceId, deviceName, deviceKind, online, connectedSince, totalConnectedMs,
 //                                                 project: { name, path } | null, mode, clientApp, turnedOnAt }
-//   POST   /api/remote/chats/:id/messages    { question, permissionMode?, selectedModel?, effort?, attachments?, command?, isEdit? } -> { ok } or 409/503
+//   POST   /api/remote/chats/:id/messages    { question, permissionMode?, selectedModel?, effort?, attachments?, command?, isEdit?,
+//                                               clientTurnId? } -> { ok, key?, duplicate? } or 409/503
+//                                             clientTurnId: the message's own key, made on the phone (never run twice)
 //                                             attachments: [{ url, name, mimeType }] as the chat sends them to the AI
-//   POST   /api/remote/chats/:id/stop        -> { ok }   stops the answer running in the chat (phone's or computer's)
+//   POST   /api/remote/chats/:id/stop        { clientTurnId? } -> { ok, stopped? }   stops the answer running in the chat
+//                                             (phone's or computer's); with clientTurnId, only that message of the phone
 //   DELETE /api/remote/chats/:id             -> { ok }   Remote PC off for this chat (the computer keeps the chat)
 //   GET    /api/remote/devices/:deviceId     -> { allowed, defaultMode }   the computer's own settings (its app)
 //   PUT    /api/remote/devices/:deviceId     { allowed?, defaultMode? } -> { ok }
@@ -22,7 +26,7 @@
 import express from "express";
 import { isAuthenticated } from "../middleware/auth.middleware.js";
 import { primarySupabaseClient } from "../config/supabaseClient.js";
-import { deviceSettings, listRemoteChats, liveState, remoteChatDetails, sendFromPhone, setDeviceAllowed, setRemoteChat, stopRemote } from "../services/remote-pc.service.js";
+import { cleanTurnKey, deviceSettings, listRemoteChats, liveState, remoteChatDetails, sendFromPhone, setDeviceAllowed, setRemoteChat, stopRemote } from "../services/remote-pc.service.js";
 import { RemoteTabError, chatJobs, fileDownload, fileRead, filesList, reviewList, reviewPutBack, reviewShow } from "../services/remote-pc-tabs.service.js";
 
 const router = express.Router();
@@ -52,7 +56,8 @@ router.get("/chats", isAuthenticated, async (req, res) => {
 router.get("/chats/:id/live", isAuthenticated, async (req, res) => {
     const id = await ownChat(req, res);
     if (!id) return;
-    res.json(await liveState(id));
+    // (?ended=<key>: the phone waits for the answer with this key and may have missed its end)
+    res.json(await liveState(id, { endedKey: cleanTurnKey(req.query?.ended) }));
 });
 
 // The phone's Details sheet: the computer, its connection (since when, how long in all), the project open there for this
@@ -84,8 +89,10 @@ router.post("/chats/:id/messages", isAuthenticated, async (req, res) => {
         command: typeof b.command === "string" && /^[a-z_-]{1,40}$/.test(b.command) ? b.command : undefined,
         // a question edited and sent again (Edit, Retry), as the phone's and the website's own chat send it
         isEdit: b.isEdit === true,
+        // the message's own key, made on the phone: the same message is never run twice, and its answer is told apart
+        clientTurnId: cleanTurnKey(b.clientTurnId),
     });
-    if (out.ok) return res.json({ ok: true });
+    if (out.ok) return res.json({ ok: true, ...(out.key ? { key: out.key } : {}), ...(out.duplicate ? { duplicate: true } : {}) });
     const status = out.code === "offline" ? 503 : out.code === "busy" ? 409 : out.code === "not_remote" ? 404 : out.code === "not_allowed" ? 403 : 400;
     res.status(status).json({ error: out.error, code: out.code });
 });
@@ -93,13 +100,14 @@ router.post("/chats/:id/messages", isAuthenticated, async (req, res) => {
 router.post("/chats/:id/stop", isAuthenticated, async (req, res) => {
     const id = await ownChat(req, res);
     if (!id) return;
-    const { turnId } = await stopRemote(String(req.user._id), id);
+    // (clientTurnId: Stop of that one message of the phone only; another answer running in the chat goes on)
+    const { turnId, stopped } = await stopRemote(String(req.user._id), id, { key: cleanTurnKey(req.body?.clientTurnId) });
     // The computer's own answer: stopped like the phone's Stop of its own answer (this process holds it, usually)
     if (turnId) {
         const { stopTurn } = await import("../services/durable-turn.service.js");
         stopTurn(turnId, String(req.user._id));
     }
-    res.json({ ok: true });
+    res.json({ ok: true, ...(stopped === false ? { stopped: false } : {}) });
 });
 
 router.delete("/chats/:id", isAuthenticated, async (req, res) => {

@@ -327,3 +327,66 @@ test("the other accounts' memory: kept from the computer's messages in a Remote 
     // the website never has it
     assert.deepEqual(await svc.computerMemoryFor({ clientApp: "web", computerMemory: mem }, { remoteChat: true, sessionId: T }), []);
 });
+
+// ---- A message's own key (the phone's voice in a Remote PC chat, owner 2026-12-16) ----
+test("a phone message with its own key is never run twice, and its answer's start and end name it", async () => {
+    emitted.length = 0;
+    const before = runs.length;
+    const out = await svc.sendFromPhone({ _id: "u1" }, S, { question: "open the folder", clientTurnId: "turn-key-0001" });
+    assert.deepEqual(out, { ok: true, key: "turn-key-0001" });
+    // the same message again (the phone's request tried a second time): taken, not run again
+    assert.deepEqual(await svc.sendFromPhone({ _id: "u1" }, S, { question: "open the folder", clientTurnId: "turn-key-0001" }), { ok: true, key: "turn-key-0001", duplicate: true });
+    await tick();
+    assert.equal(runs.length, before + 1, "run once");
+    const turns = emitted.filter((e) => e.name === "remote:turn").map((e) => e.data);
+    assert.deepEqual(turns.map((t) => [t.phase, t.key]), [["start", "turn-key-0001"], ["end", "turn-key-0001"]]);
+    // a phone that missed the end asks for it by the key: the answer that ended, with its events
+    const late = await svc.liveState(S, { endedKey: "turn-key-0001" });
+    assert.equal(late.running, false);
+    assert.deepEqual(late.events, []);
+    assert.equal(late.ended.key, "turn-key-0001");
+    assert.ok(late.ended.events.some((e) => e.type === "token" && e.token === "Hi"));
+    // asked with no key, or for another answer: nothing of it
+    assert.equal((await svc.liveState(S)).ended, undefined);
+    assert.equal((await svc.liveState(S, { endedKey: "turn-key-9999" })).ended, undefined);
+    // something that is not a key is no key
+    assert.equal(svc.cleanTurnKey("a b"), null);
+    assert.equal(svc.cleanTurnKey(12345678), null);
+    assert.deepEqual(await svc.sendFromPhone({ _id: "u1" }, S, { question: "plain", clientTurnId: "no" }), { ok: true });
+    await tick();
+});
+
+test("a message that was refused gives its key back, so the next try of it runs", async () => {
+    const before = runs.length;
+    online = false;
+    assert.equal((await svc.sendFromPhone({ _id: "u1" }, S, { question: "later", clientTurnId: "turn-key-0002" })).code, "offline");
+    online = true;
+    assert.deepEqual(await svc.sendFromPhone({ _id: "u1" }, S, { question: "later", clientTurnId: "turn-key-0002" }), { ok: true, key: "turn-key-0002" });
+    await tick();
+    assert.equal(runs.length, before + 1);
+});
+
+test("Stop of one message of the phone leaves another answer in the chat running", async () => {
+    // the computer's own answer runs; the phone stops its spoken message, which has not arrived yet
+    await svc.remoteTurnStarted("u1", S, { question: "pc work", from: "computer", turnId: "t9" });
+    const running = await svc.liveState(S);
+    assert.equal(typeof running.key, "string");
+    assert.ok(running.key.length >= 8, "an answer the phone did not send has a key made for it");
+    await redis.del(`remote:stop:${S}`);
+    assert.deepEqual(await svc.stopRemote("u1", S, { key: "turn-key-0003" }), { ok: true, stopped: false, turnId: null });
+    assert.equal(await redis.exists(`remote:stop:${S}`), 0, "the computer's answer is not stopped");
+    await svc.remoteTurnEnded("u1", S);
+    // the stopped message arrives after its Stop: it is not started
+    const before = runs.length;
+    assert.equal((await svc.sendFromPhone({ _id: "u1" }, S, { question: "too late", clientTurnId: "turn-key-0003" })).code, "cancelled");
+    await tick();
+    assert.equal(runs.length, before);
+    // the message is the one running: its Stop stops it
+    await redis.set(`remote:running:${S}`, "turn-key-0004");
+    const out = await svc.stopRemote("u1", S, { key: "turn-key-0004" });
+    assert.equal(out.ok, true);
+    assert.notEqual(out.stopped, false);
+    assert.equal(await redis.exists(`remote:stop:${S}`), 1);
+    await redis.del(`remote:running:${S}`);
+    await redis.del(`remote:stop:${S}`);
+});
