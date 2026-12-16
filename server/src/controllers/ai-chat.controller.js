@@ -4851,8 +4851,9 @@ Every user is using you as a personal AI assistant and agent (like ChatGPT) to m
                 const READER_MODELS = claudeByCap && capSmallModel ? [capSmallModel] : ["@cf/deepseek-ai/deepseek-v4.1-flash-1017"];
                 const READER_MIN_LINES = Number(process.env.READER_MIN_LINES) || 350;
                 const readerOn = pricesFor(typeof body.selectedModel === "string" ? body.selectedModel : "auto").input > pricesFor(READER_MODELS[0]).input;
-                const READER_PIECE_LINES = 150;
-                const READER_FILE_LINES = 500;
+                // (owner, 2026-12-16: "make it 3000, max he can read is up to 3000"; they were 150 at a time and 500 in all)
+                const READER_PIECE_LINES = 3000;
+                const READER_FILE_LINES = 3000;
                 const readSoFar = new Map(); // lines of each big file the main model has read in this answer
                 const totalLines = (viewText) => Number(String(viewText).match(/^.+ \(lines \d+-\d+ of (\d+)\)\n/)?.[1]) || 0;
                 const readerBlock = (file, total, before = 0) => `Not read: ${file} has ${total} lines${before ? ` and you already read ${before} of them` : ""}. In a file this big you read only small pieces yourself (up to ${READER_PIECE_LINES} lines at a time, ${READER_FILE_LINES} in all). To understand it, ask bulk_read_project a question about it (it reads whole files, many at once, and answers with exact names and line numbers). To edit it, find the exact place with search_project or bulk_read_project, then read only those few lines with view_project_file start_line and end_line.`;
