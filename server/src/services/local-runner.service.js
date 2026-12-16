@@ -427,7 +427,7 @@ export async function runOnComputer(userId, tool, args = {}, chat = null) {
     return reply.text;
 }
 
-const LOCAL_FILE_TEXT_CHARS = 18000;
+const LOCAL_FILE_TEXT_CHARS = 290000; // one read of a document's text (PDF, Word, Excel, PowerPoint): just under the chat loop's FILE_READ_CHARS, so its first line fits too (18,000 until 2026-12-16)
 
 // The whole file the app sends in pieces (the socket takes at most 1 MB per message): { buf }, or an error text
 // (chat: the chat the file is read for, passed to the app with every piece like the first request)

@@ -838,7 +838,7 @@ const MAX_AUDIO_FILE_BYTES = 25 * 1024 * 1024;
 const MAX_DOC_FILE_BYTES = 20 * 1024 * 1024;
 const MODEL_IMAGE_BYTES = Math.floor(3.5 * 1024 * 1024); // the AI models take pictures up to 3.75 MB
 const CHUNK_BYTES = 512 * 1024;
-const TEXT_WINDOW_CHARS = 18000;
+const TEXT_WINDOW_CHARS = 290000; // one read of a file outside the project: just under REPLY_CHARS, so its first line fits too (18,000 until 2026-12-16)
 let lastBinary = null; // { key, kind, mime, buf }: the file being sent in pieces
 
 function localPath(given) {
