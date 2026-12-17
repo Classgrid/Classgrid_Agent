@@ -13,7 +13,7 @@ import { planOf, planKeyOf, plansEnabled, filesPerMessage } from "../services/pl
 import { shownPlanModels } from "../services/model-access.service.js";
 import { playRefreshDue, planSourceAndTerm } from "../services/google-play-rules.js";
 import { freeWindow, weekCounters, tokenWindowEnd } from "../services/ai-credits.service.js";
-import { resolveFeatureLimit, resolveResetPeriod, checkWhatsappLimit, formatPeriodLength } from "../services/ai-feature-limits.js";
+import { resolveFeatureLimit, resolveResetPeriod, checkWhatsappLimit, formatPeriodLength, ownImageLimit } from "../services/ai-feature-limits.js";
 import { usedToday, dayKey } from "../services/plan-usage.service.js";
 import { chatsStartedSince, getUserGeneratedImages } from "../services/ai-chat.service.js";
 import { messagesToday, dailyMessageLimit, dailyMessagesResetAt } from "../services/daily-messages.service.js";
@@ -89,7 +89,8 @@ export async function planOverviewFor(userId) {
         ]);
 
         // Images this period
-        const imageLimit = resolveFeatureLimit("image", org, cfg, orgId, plan);
+        // (an account's own number, when it has one, in place of the plan's: the same number the picture check uses)
+        const imageLimit = ownImageLimit(user) ?? resolveFeatureLimit("image", org, cfg, orgId, plan);
         const imagePeriod = resolveResetPeriod("image", org, cfg, orgId, plan);
         const imageReset = user.ai_image_reset_date ? new Date(user.ai_image_reset_date) : null;
         const imagesUsed = imageReset && imageReset.getTime() > now ? (user.ai_image_free_weekly_used || 0) : 0;

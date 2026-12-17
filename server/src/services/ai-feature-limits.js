@@ -70,6 +70,19 @@ export function resolveFeatureLimit(feature, org, globalConfig, orgId = org?._id
     return limit;
 }
 
+/**
+ * This account's own number of pictures a period, in place of its plan's: User.imageLimitOverride (owner, 2026-12-17:
+ * "use this account and set image 100 for weekly limit", for one account on Pro, whose pictures count by the week).
+ * Only the number is the account's own: the period stays the plan's.
+ * null when the account has no number of its own: a missing, empty, zero, negative or non-number value.
+ */
+export function ownImageLimit(user) {
+    const raw = user?.imageLimitOverride;
+    if (raw === null || raw === undefined || raw === "") return null;
+    const own = Number(raw);
+    return Number.isFinite(own) && own >= 1 ? Math.floor(own) : null;
+}
+
 export const RESET_UNITS = { second: 1000, minute: 60 * 1000, hour: 60 * 60 * 1000, day: 24 * 60 * 60 * 1000, week: WEEK_MS, month: 30 * 24 * 60 * 60 * 1000 };
 export const DEFAULT_RESET_PERIOD = { value: 7, unit: "day" };
 

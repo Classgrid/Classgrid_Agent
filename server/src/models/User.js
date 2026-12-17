@@ -435,6 +435,13 @@ const userSchema = new mongoose.Schema(
       default: null,
     },
 
+    // This account's own number of pictures a period, in place of its plan's (services/ai-feature-limits.js
+    // ownImageLimit). Set by hand for one account. null = the plan's number.
+    imageLimitOverride: {
+      type: Number,
+      default: null,
+    },
+
     // ðŸ”’ Trusted devices â€” suppress login notification emails for known devices
     trustedDevices: [{
       fingerprint: { type: String, required: true }, // SHA-256 hash of userAgent + IP

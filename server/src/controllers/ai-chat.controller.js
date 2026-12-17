@@ -10399,13 +10399,14 @@ export const generateImage = async (req, res) => {
             }
 
             // Same rule as the super admin dashboard shows (global -> org custom limit -> Classgrid limit for users without an org).
-            const { resolveFeatureLimit, resolveResetPeriod } = await import('../services/ai-feature-limits.js');
+            const { resolveFeatureLimit, resolveResetPeriod, ownImageLimit } = await import('../services/ai-feature-limits.js');
             const imageOrgId = authUserForImage.organization_id || null;
             const imageOrg = imageOrgId ? await Organization.findById(imageOrgId).select('ai_config').lean() : null;
             const imageGlobalConfig = await GlobalAiConfig.findOne({ key: 'singleton' }).lean();
             const imagePlan = await planOf(authUserForImage);
             imagePlanKey = imagePlan?.key || "";
-            const imageLimit = resolveFeatureLimit('image', imageOrg, imageGlobalConfig, imageOrgId, imagePlan);
+            // (an account's own number, when it has one, in place of the plan's: ownImageLimit)
+            const imageLimit = ownImageLimit(authUserForImage) ?? resolveFeatureLimit('image', imageOrg, imageGlobalConfig, imageOrgId, imagePlan);
             const imagePeriod = resolveResetPeriod('image', imageOrg, imageGlobalConfig, imageOrgId, imagePlan);
             const tokenPeriodMs = resolveResetPeriod('tokens', imageOrg, imageGlobalConfig, imageOrgId).ms;
             const resetNow = Date.now();
