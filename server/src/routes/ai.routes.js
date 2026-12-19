@@ -82,7 +82,7 @@ import { streamAskAi, clientToolResult, pcToolResult, localJobDone, turnEvents, 
 
 import { getFavicon } from "../controllers/ai-favicon.controller.js";
 import { speakAnswer, listVoices } from "../controllers/ai-speak.controller.js";
-import { voiceTurn } from "../controllers/ai-voice.controller.js";
+import { voiceTurn, voiceLiveStart } from "../controllers/ai-voice.controller.js";
 import { getPlanOverview, getUsageHistory } from "../controllers/ai-plan-overview.controller.js";
 import multer from "multer";
 import { getStudentStatus, findSchools, applyStudent, PROOF_MAX_BYTES } from "../controllers/ai-student.controller.js";
@@ -140,6 +140,9 @@ router.get("/voices", isAuthenticated, listVoices);
 // The phone app's fast voice mode: what the user said in, one stream out with the answer's text and the voice of
 // every sentence as soon as it is ready (as fast as the WhatsApp voice call; ai-voice.controller.js)
 router.post("/voice/turn", isAuthenticated, requireChatOnboarding, voiceTurn);
+// The same voice mode held open as one live talk (the microphone as it is heard, interrupting by voice): this gives the
+// ticket the phone's socket opens the line with (services/voice-live.service.js)
+router.post("/voice/live", isAuthenticated, requireChatOnboarding, voiceLiveStart);
 // People's feedback reports ("Not helpful" and its reason, with the reporter's name and email): the Classgrid team's
 // page only (Super admin > Agent Reviews). These four asked for a sign-in and nothing more, so any signed-in person
 // could read, change and delete everyone's reports (found 2026-11-25).

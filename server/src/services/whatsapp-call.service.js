@@ -677,6 +677,11 @@ export async function claudeVoiceAnswer({ system, tools, messages, noTools = fal
             model,
             max_tokens: 1024,
             stream: true,
+            // The least thinking, the same for every Claude model (owner, 2026-12-19: "keep thinking of all models at
+            // the same level", for voice mode and the WhatsApp call): a spoken answer has to begin at once. Claude's
+            // thinking cannot be switched off on Opus and Fable, and with nothing sent each model used its own level
+            // (Haiku and Opus medium, Sonnet and Fable high).
+            output_config: { effort: "low" },
             system,
             tools,
             ...(noTools ? { tool_choice: { type: "none" } } : {}),

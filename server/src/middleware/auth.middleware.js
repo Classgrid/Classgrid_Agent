@@ -176,13 +176,13 @@ let settingsKept = null; // { at, promise }
 const usersKept = new Map(); // userId -> { at, promise of the lean row }
 const orgStatusKept = new Map(); // orgId -> { at, promise of the status }
 export function forgetAuthUser(userId) { usersKept.delete(String(userId)); }
-async function keptSettings() {
+export async function keptSettings() {
     if (settingsKept && Date.now() - settingsKept.at < SETTINGS_KEEP_MS) return settingsKept.promise;
     const promise = SystemSettings.findOne().lean().exec().catch(() => null);
     settingsKept = { at: Date.now(), promise };
     return promise;
 }
-async function keptUser(userId) {
+export async function keptUser(userId) {
     const key = String(userId);
     const have = usersKept.get(key);
     if (have && Date.now() - have.at < USER_KEEP_MS) return have.promise;
@@ -348,6 +348,9 @@ export const isAuthenticated = async (req, res, next) => {
             // This request's sign-in (Settings > Devices marks it "This device"), and its last used time (written at
             // most once every 5 minutes, without holding up the answer)
             req.authSid = sid;
+            // (when this sign-in was issued: the live voice line checks each of its turns against it, as each request
+            // is checked here: services/voice-live.service.js)
+            req.authIssuedAtMs = decoded.iat * 1000;
             // (each time the last used time is written, at most every 5 minutes, a sign-in still without a name, made by
             // an app's request that had no user agent, is named from this request)
             if (sid) touchSession(sid).then((wrote) => { if (wrote) nameSessionIfUnnamed(sid, req, { editor: decoded.client === "editor" }); }).catch(() => {});

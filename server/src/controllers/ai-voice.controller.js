@@ -155,7 +155,12 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
         voiceOn
             ? "What you say is read out by a text-to-speech voice, sentence by sentence, while you are still writing. Answer like a person on a call: short, natural spoken sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time."
             : "The user is speaking to you and reads your answer on the screen (the voice is switched off). Answer like a person on a call: short, natural sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time.",
-        `${spoken ? `The phone is listening for ${spoken}. ` : ""}Reply in the language the user spoke last; a mix with English is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.`,
+        // The language picked in voice mode's menu ("Language you speak") comes first (owner, 2026-12-19: with German
+        // picked the AI neither spoke German nor knew which language was picked; until then it was only told "the
+        // phone is listening for German" and to reply in the language spoken last)
+        spoken
+            ? `The user picked ${spoken} in this app's language menu ("Language you speak"): that is the language of this talk. Reply in ${spoken}, also when their words reach you in another language, and say ${spoken} when they ask which language is picked. Speak another language only when the user asks you to. A mix with English words is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.`
+            : "Reply in the language the user spoke last; a mix with English is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.",
         // (the picked voice is a man's or a woman's: the AI speaks of itself in that gender, services/voice-choices.js)
         voiceOn ? speakerGenderNote(voice) : "",
         "What you get is what the phone's speech recogniser heard, so a word can be wrong: go by what the user most likely meant, and ask when it is unclear.",
@@ -166,7 +171,7 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
     ].filter(Boolean).join("\n");
 }
 
-const refusal = (res, status, message, code, extra = {}) => res.status(status).json({ error: message, message, code, ...extra });
+const refusal = (line, status, message, code, extra = {}) => line.refuse(status, { error: message, message, code, ...extra });
 
 // The user's limit is used up: when it comes back (only a real time, never a guess) and how to get more. Free moves
 // to Pro or Max (Free cannot buy top-ups); every other plan, plans off and Classgrid staff can top up AI credits (the
@@ -207,14 +212,20 @@ function trimHistory(history) {
     return kept;
 }
 
-// One voice turn (voiceTurn below runs it). `voiceInput` is the turn's voice input (voice-input-limit.service.js
-// voiceTurnInput): the seconds are counted here as they become known, and voiceTurn charges them once at the end.
-const answerVoiceTurn = async (req, res, voiceInput) => {
+// One voice turn (voiceTurn below runs it, and the live voice line: services/voice-live.service.js). `voiceInput` is
+// the turn's voice input (voice-input-limit.service.js voiceTurnInput): the seconds are counted here as they become
+// known, and the caller charges them once at the end.
+// `turn`: { user, body, io, website, live?, heardSeconds? }. `line` is where the turn's answer goes (httpLine below
+// for the phone's POST, the live line's own for a talk held open): refuse(status, body) before anything was sent,
+// open(), write(event), onClose(fn), ended(), end().
+// A live turn (`turn.live`) was heard on the server (Amazon's Sonic): `body.text` and `turn.heardSeconds` are the
+// server's own, never the phone's, and the seconds count on the day's voice input like a turn sent as sound.
+export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const startedAt = Date.now();
-    const body = req.body || {};
-    const user = req.user;
+    const body = turn.body || {};
+    const user = turn.user;
     // Identity comes only from the auth middleware (the route requires a login), never from the body
-    if (!user?._id) return refusal(res, 401, "Please sign in to use Classgrid AI.", "not_signed_in");
+    if (!user?._id) return refusal(line, 401, "Please sign in to use Classgrid AI.", "not_signed_in");
     const userId = String(user._id);
     const orgId = user.organization_id || null;
     const userEmail = user.email || "";
@@ -235,15 +246,15 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         const rate = Number(body.sampleRate) === 24000 ? 24000 : Number(body.sampleRate) === 48000 ? 48000 : 16000;
         pcm = Buffer.from(body.audio, "base64");
         audioSeconds = pcm.length / 2 / rate;
-        if (audioSeconds > MAX_AUDIO_SECONDS + 1) { noteNotAnswered("audio_too_long"); return refusal(res, 413, "That was too long for one turn. Say it in shorter parts.", "audio_too_long"); }
-        if (audioSeconds < MIN_AUDIO_SECONDS) { noteNotAnswered("nothing_said"); return refusal(res, 400, "I didn't catch that. Say it again.", "nothing_said"); }
+        if (audioSeconds > MAX_AUDIO_SECONDS + 1) { noteNotAnswered("audio_too_long"); return refusal(line, 413, "That was too long for one turn. Say it in shorter parts.", "audio_too_long"); }
+        if (audioSeconds < MIN_AUDIO_SECONDS) { noteNotAnswered("nothing_said"); return refusal(line, 400, "I didn't catch that. Say it again.", "nothing_said"); }
         try {
             inputGate = await voiceInputAllowed(user);
         } catch (e) {
             console.error("[voice turn] voice input check failed:", e.message);
             inputGate = { allowed: true }; // (a count that cannot be read never blocks)
         }
-        if (!inputGate.allowed) return refusal(res, 429, inputGate.error, "voice_input_cap_reached");
+        if (!inputGate.allowed) return refusal(line, 429, inputGate.error, "voice_input_cap_reached");
         voiceInput.check(inputGate); // (past the day's minutes this turn pays for its length, once, when it is over)
         const sttStartedAt = Date.now();
         // Only spoken words count (services/voice-heard.js): noise and silence come back as nothing said, never as a
@@ -253,7 +264,19 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             .then((r) => { heardMs = Date.now() - sttStartedAt; heardBy = r?.by || null; return cleanHeard(spokenWords(r?.text, r?.by)); })
             .catch((e) => { heardMs = Date.now() - sttStartedAt; console.error("[voice turn] speech to text failed:", e.message); return null; });
     } else if (!heard) {
-        return refusal(res, 400, "I didn't catch that. Say it again.", "nothing_said");
+        return refusal(line, 400, "I didn't catch that. Say it again.", "nothing_said");
+    } else if (turn.live) {
+        audioSeconds = Math.min(MAX_AUDIO_SECONDS, Math.max(0, Number(turn.heardSeconds) || 0));
+        try {
+            inputGate = await voiceInputAllowed(user);
+        } catch (e) {
+            console.error("[voice turn] voice input check failed:", e.message);
+            inputGate = { allowed: true }; // (a count that cannot be read never blocks)
+        }
+        if (!inputGate.allowed) return refusal(line, 429, inputGate.error, "voice_input_cap_reached");
+        voiceInput.check(inputGate);
+        voiceInput.count(audioSeconds);
+        chargeListening(user, inputGate, audioSeconds);
     }
     // The quiet time the phone listened before this turn: from the end of the last turn's reading until the user
     // began to speak (their words are counted on their own, when heard), at most VOICE_GAP_MAX_S. Counted on the
@@ -289,17 +312,17 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         // The words of a turn sent as sound (asked for above, while these checks ran)
         if (pcm) {
             const text = await heardText;
-            if (text === null) { noteNotAnswered("speech_to_text_failed"); return refusal(res, 503, "I couldn't hear that just now. Say it again.", "speech_to_text_failed"); }
+            if (text === null) { noteNotAnswered("speech_to_text_failed"); return refusal(line, 503, "I couldn't hear that just now. Say it again.", "speech_to_text_failed"); }
             // The seconds that were listened to count on the day's voice input minutes, words or not (past the day's
             // minutes they are charged with the rest of the turn, once: voiceTurn)
             voiceInput.count(audioSeconds);
             chargeListening(user, inputGate, audioSeconds); // (the sound that went to speech-to-text, as credits)
-            if (!text || NO_WORDS.test(text)) { noteNotAnswered("nothing_said"); return refusal(res, 400, "I didn't catch that. Say it again.", "nothing_said"); }
+            if (!text || NO_WORDS.test(text)) { noteNotAnswered("nothing_said"); return refusal(line, 400, "I didn't catch that. Say it again.", "nothing_said"); }
             heard = text;
         }
     } catch (err) {
         console.error("[voice turn] usage check error:", err);
-        return refusal(res, 503, "We couldn't check your AI usage balance right now, so this was not sent. Please try again in a minute.", "usage_check_failed");
+        return refusal(line, 503, "We couldn't check your AI usage balance right now, so this was not sent. Please try again in a minute.", "usage_check_failed");
     }
     // The picked model (the voice dropdown): one the chat picker has and the super admin has not turned off, else
     // Auto's DeepSeek V4.1 Flash (alone, no backup). A Claude model on a plan with Claude counts on the plan's Claude credits
@@ -334,7 +357,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             // (the same rule decides whether Claude answers a WhatsApp call: voice-model.service.js)
             if (claudeOnCredits(refusedModel, credits)) claudeCredits = credits;
         }
-        if (refusedModel && !claudeCredits) return refusal(res, refusedModel.status, refusedModel.message, refusedModel.code, { plan: refusedModel.plan });
+        if (refusedModel && !claudeCredits) return refusal(line, refusedModel.status, refusedModel.message, refusedModel.code, { plan: refusedModel.plan });
     }
     // (the session window and the week stop every model, a Claude model too)
     if (!check.allowed) {
@@ -343,26 +366,26 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         const backAt = check.resetAt || row?.ai_tokens?.week_reset_date || null;
         const resetDate = backAt ? new Date(backAt) : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
         const out = check.reason === "Insufficient tokens.";
-        return refusal(res, 429, out ? await limitUsedText(user, backAt) : String(check.reason || "Classgrid AI is not available for your account right now."), out ? "ai_quota_exceeded" : "ai_blocked", { resetDate: resetDate.toISOString() });
+        return refusal(line, 429, out ? await limitUsedText(user, backAt) : String(check.reason || "Classgrid AI is not available for your account right now."), out ? "ai_quota_exceeded" : "ai_blocked", { resetDate: resetDate.toISOString() });
     }
     const tokenSource = claudeCredits ? claudeCredits.source : check.source;
     if (!isNew) {
-        if (!session) return refusal(res, 404, "This chat was not found.", "chat_not_found");
+        if (!session) return refusal(line, 404, "This chat was not found.", "chat_not_found");
         if (!userEmail || !(await canAccessSession(session, userEmail))) {
             console.error(`[SECURITY] Unauthorized chat access attempt! User ${userEmail} tried to talk in session ${sessionId} owned by ${session.user_email}`);
-            return refusal(res, 403, "You do not have permission to use this chat.", "not_your_chat");
+            return refusal(line, 403, "You do not have permission to use this chat.", "not_your_chat");
         }
         // Ended chats are read-only: no model call, no tokens burned
-        if (session.ended) return refusal(res, 409, "This chat has ended. Start a new one to keep talking.", "chat_ended", { sessionId: session.id, reason: session.end_reason || null, canReopen: session.end_reason === "user_requested" });
+        if (session.ended) return refusal(line, 409, "This chat has ended. Start a new one to keep talking.", "chat_ended", { sessionId: session.id, reason: session.end_reason || null, canReopen: session.end_reason === "user_requested" });
     }
-    if (chatsRefusal) return refusal(res, 429, chatsRefusal.message, "chats_cap_reached", { plan: chatsRefusal.plan });
+    if (chatsRefusal) return refusal(line, 429, chatsRefusal.message, "chats_cap_reached", { plan: chatsRefusal.plan });
     // The plan's messages a day (owner, 2026-12-04: voice mode skipped them, so a person at the day's number could go
     // on by talking). A voice turn is one message of the day: it takes one from the same count a typed message does
     // (daily-messages.service.js), and is refused in the same words when the day's are used up. Taken last, after
     // every other check, so a turn refused for another reason costs no message. No plan row (plans off, a staff
     // account) or a plan with no number: nothing is counted; a count that can't be read never blocks.
     const dayRefusal = plan ? dailyMessageRefusal(await takeDailyMessage(user._id, plan), plan) : null;
-    if (dayRefusal) return refusal(res, dayRefusal.status, dayRefusal.message, dayRefusal.code, { plan: dayRefusal.plan });
+    if (dayRefusal) return refusal(line, dayRefusal.status, dayRefusal.message, dayRefusal.code, { plan: dayRefusal.plan });
 
     // The voice: on when the app wants it, ElevenLabs is set up and the user still has a voice reply today
     const voiceOn = wantsVoice && !!gate?.allowed;
@@ -374,34 +397,23 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
     const said = sender ? `${sender.name}: ${heard}` : heard;
 
     // ── The stream ──
-    res.writeHead(200, {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache, no-transform",
-        "Connection": "keep-alive",
-        "X-Accel-Buffering": "no", // tells NGINX to pass every event on at once instead of buffering
-    });
-    // 2 KB of padding makes NGINX and the load balancer pass the headers on and start the stream at once
-    res.write(":" + Array(2048).join(" ") + "\n\n");
-    res.flushHeaders?.();
-    res.socket?.setNoDelay?.(true); // an event is one small write: it must not wait for the next one
+    line.open();
 
     // The phone closed the stream (the user talked over the answer, or left): the model stops at once and nothing
     // more is voiced or sent
     const abort = new AbortController();
     let closed = false, finished = false;
-    res.on("close", () => { if (finished) return; closed = true; abort.abort(); });
+    line.onClose(() => { if (finished) return; closed = true; abort.abort(); });
     const marks = {}; // when the first text and the first voice went out, for the log
     const write = (event) => {
-        if (closed || res.writableEnded) return;
+        if (closed || line.ended()) return;
         if ((event.type === "text" || event.type === "audio") && !marks[event.type]) marks[event.type] = Date.now() - startedAt;
-        res.write(`data: ${JSON.stringify(event)}\n\n`);
+        line.write(event);
     };
     // The answer's events wait until the chat's id has gone out (a new chat is made while the model is already
     // being asked, so the first word is not kept waiting for the database)
     let held = [];
     const send = (event) => { if (held) held.push(event); else write(event); };
-    // (a tool can take a minute: the connection is kept open through that silence)
-    const ping = setInterval(() => { if (!closed && !res.writableEnded) res.write(": ping\n\n"); }, PING_MS);
 
     // The chat: made now when this is its first message, then the user's words are saved in it
     let userSaved = Promise.resolve();
@@ -413,11 +425,11 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             // A real title in the background (after 5 s, so it does not compete with the answer), as for a typed chat
             setTimeout(() => generateSessionTitle(sessionId, heard, user._id).catch(console.error), 5000);
             // Where this chat started (first message wins): the phone's chats are filed with the website's
-            if (isWebsite(req)) User.updateOne({ _id: user._id, desktop_chat_ids: { $ne: sessionId }, web_chat_ids: { $ne: sessionId } }, { $addToSet: { web_chat_ids: sessionId } }).catch(() => {});
+            if (turn.website) User.updateOne({ _id: user._id, desktop_chat_ids: { $ne: sessionId }, web_chat_ids: { $ne: sessionId } }, { $addToSet: { web_chat_ids: sessionId } }).catch(() => {});
         }
         write({ type: "session", sessionId, isNew });
-        // (a turn sent as sound: the phone shows what was heard as the user's line)
-        if (pcm) write({ type: "heard", text: heard });
+        // (a turn sent as sound, or heard on the live line: the phone shows what was heard as the user's line)
+        if (pcm || turn.live) write({ type: "heard", text: heard });
         if (notice) write(notice);
         const waiting = held;
         held = null;
@@ -426,7 +438,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         // The user's message: to Supabase (source of truth) + Redis (the AI's history) together
         userSaved = Promise.all([
             saveMessage(sessionId, "user", heard, [], sender?.email || null)
-                .then(() => { if (sender) req.app.get("io")?.to(`aigrid:${sessionId}`).emit("aigrid:update", { sessionId, kind: "messages", by: sender.email }); })
+                .then(() => { if (sender) turn.io?.to(`aigrid:${sessionId}`).emit("aigrid:update", { sessionId, kind: "messages", by: sender.email }); })
                 .catch((err) => console.error("[voice turn] Failed to save user message:", err)),
             appendToHistory(sessionId, "user", said).catch((err) => console.error("[voice turn] Failed to append user msg to Redis:", err)),
         ]);
@@ -650,7 +662,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
             ]);
             messageId = row?.id ?? null;
             if (sender) {
-                req.app.get("io")?.to(`aigrid:${sessionId}`).emit("aigrid:update", { sessionId, kind: "messages", by: sender.email });
+                turn.io?.to(`aigrid:${sessionId}`).emit("aigrid:update", { sessionId, kind: "messages", by: sender.email });
                 // Share Grid: the answer is marked unread for the others, with a push when they don't have the chat open
                 if (turn.text) import("../services/user-push.service.js").then((m) => m.pushSharedChat({ sessionId, fromEmail: sender.email, text: turn.text, answer: true })).catch(() => {});
             }
@@ -693,21 +705,86 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
         console.error(`[voice turn] ${chatFailed ? "the chat could not be started" : "failed"}:`, err);
         // What was said before the failure stays in the chat, marked as unfinished
         await finish(err?.turn || { text: "", steps: [], rounds: [], spoken: { sentences: 0, characters: 0, failed: 0, cut: false }, aborted: false }, true).catch((e) => console.error("[voice turn] could not save the unfinished answer:", e.message));
-        if (!res.writableEnded && !res.destroyed) {
+        if (!line.ended()) {
             const event = chatFailed
                 ? { type: "error", message: "The chat could not be started. Please try again.", code: "chat_not_started" }
                 : modelFailed
                     ? { type: "error", message: `${picked ? (MODEL_DISPLAY_NAMES[picked] || picked) : "Auto"} could not answer just now. Say it again, or pick another model.`, code: "model_failed", model: picked || "auto" }
                     : { type: "error", message: "Classgrid AI could not answer just now. Say it again in a moment.", code: "voice_turn_failed" };
-            try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { /* the phone has gone */ }
+            line.write(event);
         }
     } finally {
         finished = true;
-        clearInterval(ping);
-        if (!res.writableEnded) {
+        line.end();
+    }
+};
+
+// The phone's POST as a turn's line: a refusal is a plain JSON answer, the turn itself one stream of events
+function httpLine(res) {
+    let ping = null;
+    const gone = () => res.writableEnded || res.destroyed;
+    return {
+        refuse: (status, payload) => res.status(status).json(payload),
+        open() {
+            res.writeHead(200, {
+                "Content-Type": "text/event-stream",
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no", // tells NGINX to pass every event on at once instead of buffering
+            });
+            // 2 KB of padding makes NGINX and the load balancer pass the headers on and start the stream at once
+            res.write(":" + Array(2048).join(" ") + "\n\n");
+            res.flushHeaders?.();
+            res.socket?.setNoDelay?.(true); // an event is one small write: it must not wait for the next one
+            // (a tool can take a minute: the connection is kept open through that silence)
+            ping = setInterval(() => { if (!gone()) { try { res.write(": ping\n\n"); } catch { /* the phone has gone */ } } }, PING_MS);
+        },
+        onClose: (fn) => { res.on("close", fn); },
+        ended: gone,
+        write(event) {
+            if (gone()) return;
+            try { res.write(`data: ${JSON.stringify(event)}\n\n`); } catch { /* the phone has gone */ }
+        },
+        end() {
+            clearInterval(ping);
+            if (res.writableEnded) return;
             try { res.write("data: [DONE]\n\n"); } catch { /* the phone has gone */ }
             res.end();
-        }
+        },
+    };
+}
+
+// POST /api/ai/voice/live   { socketId, language? }
+// Asks to hold the talk open as a live line (services/voice-live.service.js): the answer is { live: true, ticket }, and
+// the phone's socket hands the ticket in with "voice:start". { live: false, reason } means this talk goes the phone's
+// own way, a turn a request (POST /api/ai/voice/turn), which every version of the app knows: the picked language is
+// one Sonic does not hear ("language"), or the live hearing cannot be used just now ("unavailable": no AWS sign-in on
+// this server, the month's Amazon limit reached, the day's voice input minutes used up and no credits to go on).
+export const voiceLiveStart = async (req, res) => {
+    const no = (reason) => res.json({ live: false, reason });
+    try {
+        const user = req.user;
+        if (!user?._id) return res.status(401).json({ error: "Please sign in to use Classgrid AI.", message: "Please sign in to use Classgrid AI.", code: "not_signed_in" });
+        const socketId = typeof req.body?.socketId === "string" ? req.body.socketId.trim().slice(0, 64) : "";
+        // (support's "log in as" never opens a live line: its socket is the support person's own)
+        if (!socketId || req.isImpersonating) return no("unavailable");
+        const [{ sonicHears, sonicReady }, { bedrockCapReached }, { makeLiveTicket }] = await Promise.all([
+            import("../services/sonic-ears.service.js"),
+            import("../services/bedrock-spend.service.js"),
+            import("../services/voice-live.service.js"),
+        ]);
+        if (!sonicHears(typeof req.body?.language === "string" ? req.body.language : "")) return no("language");
+        const [ready, capped, gate] = await Promise.all([
+            sonicReady(),
+            bedrockCapReached().catch(() => false),
+            voiceInputAllowed(user).catch(() => ({ allowed: true })), // (a count that cannot be read never blocks)
+        ]);
+        if (!ready || capped || !gate.allowed) return no("unavailable");
+        const ticket = await makeLiveTicket({ userId: user._id, socketId, issuedAtMs: typeof req.authIssuedAtMs === "number" ? req.authIssuedAtMs : null, website: isWebsite(req) });
+        return res.json({ live: true, ticket });
+    } catch (e) {
+        console.error("[voice live] could not give a ticket:", e);
+        return no("unavailable");
     }
 };
 
@@ -718,7 +795,7 @@ const answerVoiceTurn = async (req, res, voiceInput) => {
 export const voiceTurn = async (req, res) => {
     const voiceInput = voiceTurnInput(req.user);
     try {
-        await answerVoiceTurn(req, res, voiceInput);
+        await answerVoiceTurn({ user: req.user, body: req.body, io: req.app.get("io"), website: isWebsite(req) }, httpLine(res), voiceInput);
     } finally {
         voiceInput.settle();
     }

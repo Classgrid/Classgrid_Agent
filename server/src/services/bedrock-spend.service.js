@@ -97,7 +97,15 @@ function keepDurable(month) {
 
 /** Adds one answer's cost to the month's count. Never throws: the count is never in an answer's way. */
 export async function countBedrockUsage(model, usage, month = utcMonth()) {
-    const usd = bedrockUsd(model, usage);
+    return countBedrockUsd(bedrockUsd(model, usage), month);
+}
+
+/**
+ * Adds a cost that is already in dollars to the month's count (the live voice's hearing, Amazon's Sonic: its speech
+ * and text tokens have their own prices, services/sonic-ears.service.js). Never throws.
+ */
+export async function countBedrockUsd(amount, month = utcMonth()) {
+    const usd = Number(amount) || 0;
     if (!(usd > 0)) return 0;
     // (this process's own count goes up even when Redis is away)
     see(month, (seen.get(month) || 0) + usd);

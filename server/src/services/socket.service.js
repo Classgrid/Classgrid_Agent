@@ -198,6 +198,8 @@ export const initSocket = (server, { path } = {}) => {
         import("./studio-browser.service.js").then((m) => m.registerBrowserSocket(socket)).catch((e) => console.error("[Studio browser] socket:", e.message));
         // Classgrid desktop app: runs the user's local-folder project tools on their computer
         import("./local-runner.service.js").then((m) => m.registerRunnerSocket(socket)).catch((e) => console.error("[Local runner] socket:", e.message));
+        // The phone app's voice mode as a live talk: the microphone comes in and the answer goes out on this socket
+        import("./voice-live.service.js").then((m) => m.registerVoiceLiveSocket(socket, { io })).catch((e) => console.error("[Voice live] socket:", e.message));
         const orgId = socket.orgId;
         const orgStreamKey = `chat:stream:org_${orgId}`;
 

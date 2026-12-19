@@ -1,0 +1,349 @@
+// The live voice line (services/voice-live.service.js): one talk held open. Sonic's ears, the voice turn and the
+// person's row are stand-ins here: no network, no database, no paid call.
+// Checked:
+//   - what was heard is answered by the voice turn, with the server's own words and seconds, never the phone's
+//   - the turn's events reach the phone with the turn's number, and the chat it made is used for the next turn
+//   - the person speaks while an answer plays: it is paused at once, dropped when words arrive, and the new turn
+//     starts only after the stopped one has finished (its answer is saved in the chat first)
+//   - a sound with no words, or the answer's own voice coming back, costs the answer nothing: it plays on
+//   - words said in a burst are answered together, none lost
+//   - a turn stopped while its checks were still running is told at once
+//   - a blocked account, a person who is gone, a language Sonic does not hear, hearing that failed: the line ends
+//   - the ticket: one use, this person's socket only
+// Run: node --experimental-test-module-mocks --test tests/voice-live.test.mjs
+import test, { mock } from "node:test";
+import assert from "node:assert/strict";
+
+const store = new Map();
+mock.module("../src/config/redis.js", {
+    defaultExport: {
+        set: async (k, v) => { store.set(k, v); return "OK"; },
+        multi: () => { const ops = []; const m = { get: (k) => { ops.push(() => [null, store.get(k) ?? null]); return m; }, del: (k) => { ops.push(() => [null, store.delete(k) ? 1 : 0]); return m; }, exec: async () => ops.map((f) => f()) }; return m; },
+    },
+});
+const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket } = await import("../src/services/voice-live.service.js");
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// 100 ms of answer voice, as a voice turn sends it (24 kHz 16-bit as base64)
+const sound = (ms = 100) => Buffer.alloc(Math.round(24000 * 2 * ms / 1000)).toString("base64");
+
+// A talk with stand-ins. `answer(turn, line, api)` plays the voice turn; the default says one sentence with its voice.
+function talkWith({ answer = null, choices = { language: "en-IN", voice: "classgrid", model: "claude-opus-5-5" }, user = { _id: "u1", email: "a@b.c" }, block = null } = {}) {
+    const events = [], turns = [], settled = [], counted = [], logged = [];
+    let ears = null, earsClosed = false, closedWith = null;
+    const deps = {
+        openEars: (handlers) => { ears = handlers; return { audio: (c) => { ears.got = (ears.got || 0) + 1; ears.last = c; }, close: () => { earsClosed = true; } }; },
+        sonicHears: (code) => !["mr", "gu", "ta"].includes(String(code || "en").split("-")[0]),
+        loadUser: async () => user,
+        accessBlock: async () => block,
+        voiceTurnInput: (u) => ({ settle: () => settled.push(u._id) }),
+        answerVoiceTurn: async (turn, line, voiceInput) => {
+            const mine = { turn, line, voiceInput, closed: false };
+            turns.push(mine);
+            line.open();
+            line.onClose(() => { mine.closed = true; });
+            if (answer) return answer(mine);
+            line.write({ type: "session", sessionId: "chat-1", isNew: turns.length === 1 });
+            line.write({ type: "heard", text: turn.body.text });
+            line.write({ type: "text", delta: "The capital of Japan is Tokyo." });
+            line.write({ type: "audio", index: 0, text: "The capital of Japan is Tokyo.", format: "pcm_24000", sampleRate: 24000, data: sound(100) });
+            line.write({ type: "done" });
+            line.end();
+        },
+        countUsd: (t) => counted.push(t),
+        logUse: (row) => logged.push(row),
+    };
+    const talk = createTalk({ emit: (e) => events.push(e), userId: "u1", issuedAtMs: 1000, website: false, choices, deps, onClosed: (r) => { closedWith = r; } });
+    return { talk, events, turns, settled, counted, logged, ears: () => ears, earsClosed: () => earsClosed, closedWith: () => closedWith, types: () => events.map((e) => e.type) };
+}
+
+test("what was heard is answered by the voice turn, with the server's own words and seconds", async () => {
+    const t = talkWith();
+    t.ears().onSpeechStart();
+    await sleep(60);
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("  what is the   capital of japan ");
+    await sleep(20);
+    assert.equal(t.turns.length, 1);
+    const { turn } = t.turns[0];
+    assert.deepEqual(turn.body, { text: "what is the capital of japan", sessionId: "", voice: "classgrid", language: "en-IN", speak: true, model: "claude-opus-5-5" });
+    assert.equal(turn.live, true);
+    assert.ok(turn.heardSeconds >= 0.5 && turn.heardSeconds < 2, `the seconds are this server's own (${turn.heardSeconds})`);
+    assert.equal(turn.user._id, "u1");
+    assert.deepEqual(t.types(), ["session", "heard", "text", "audio", "done", "end"]);
+    assert.ok(t.events.every((e) => e.turn === 1), "every event names its turn");
+    assert.deepEqual(t.settled, ["u1"], "the turn's voice input is settled once");
+    // The chat the first turn made is the next turn's chat
+    t.ears().onHeard("and of france");
+    await sleep(20);
+    assert.equal(t.turns[1].turn.body.sessionId, "chat-1");
+    assert.equal(t.events.at(-1).turn, 2);
+    t.talk.close();
+});
+
+test("the person speaks while the answer plays: paused at once, dropped when their words arrive, the new turn after the old one finished", async () => {
+    let release = null;
+    const t = talkWith({
+        answer: async (mine) => {
+            const { line, turn } = mine;
+            line.write({ type: "session", sessionId: "chat-1" });
+            if (turn.body.text === "tell me a long story") {
+                line.write({ type: "text", delta: "Once upon a time there was a king." });
+                line.write({ type: "audio", index: 0, data: sound(3000), sampleRate: 24000 });
+                await new Promise((r) => { release = r; }); // (the model is still writing)
+                mine.finishedAt = Date.now();
+            } else {
+                mine.startedAt = Date.now();
+                line.write({ type: "text", delta: "Sure." });
+            }
+            line.end();
+        },
+    });
+    t.ears().onHeard("tell me a long story");
+    await sleep(20);
+    t.ears().onSpeechStart();
+    assert.equal(t.types().at(-1), "hold", "the phone pauses the answer the moment the person starts");
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("wait stop");
+    assert.equal(t.types().at(-1), "interrupt");
+    assert.equal(t.turns[0].closed, true, "the model is stopped");
+    assert.equal(t.turns.length, 1, "the new turn waits for the stopped one to be saved");
+    await sleep(30);
+    assert.equal(t.turns.length, 1);
+    release();
+    await sleep(20);
+    assert.equal(t.turns.length, 2);
+    assert.equal(t.turns[1].turn.body.text, "wait stop");
+    assert.ok(t.turns[1].startedAt >= t.turns[0].finishedAt);
+    const after = t.events.slice(t.types().lastIndexOf("interrupt") + 1);
+    assert.ok(after.every((e) => e.turn === 2), "nothing more of the stopped turn reaches the phone");
+    assert.deepEqual(t.settled, ["u1", "u1"]);
+    t.talk.close();
+});
+
+test("a sound with no words in it costs the answer nothing: it is paused and plays on", async () => {
+    const t = talkWith();
+    t.ears().onHeard("hello");
+    await sleep(20);
+    t.ears().onSpeechStart();
+    t.ears().onSpeechEnd();
+    t.ears().onHeard(""); // (Sonic had no words for it)
+    assert.deepEqual(t.types().slice(-2), ["hold", "resume"]);
+    assert.equal(t.turns.length, 1);
+    // ... and when Sonic says nothing at all about it, the answer plays on by itself
+    await sleep(450); // (the 100 ms of voice has long been played: a new sound holds nothing)
+    t.ears().onSpeechStart();
+    assert.equal(t.types().at(-1), "resume", "nothing is playing, so nothing is held");
+    t.talk.close();
+});
+
+test("the answer's own voice comes back through the microphone: not taken for the person", async () => {
+    const t = talkWith({
+        answer: async ({ line }) => {
+            line.write({ type: "session", sessionId: "chat-1" });
+            line.write({ type: "text", delta: "The capital of Japan is Tokyo, a city of fourteen million people." });
+            line.write({ type: "audio", index: 0, data: sound(4000), sampleRate: 24000 });
+            line.end();
+        },
+    });
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    t.ears().onSpeechStart();
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("the capital of japan is tokyo");
+    assert.deepEqual(t.types().slice(-2), ["hold", "resume"]);
+    assert.equal(t.turns.length, 1, "no turn for an echo");
+    // A short word is never an echo, and so are the person's own words
+    t.ears().onSpeechStart();
+    t.ears().onHeard("no stop");
+    assert.equal(t.types().at(-1), "interrupt");
+    await sleep(20);
+    assert.equal(t.turns.length, 2);
+    t.talk.close();
+});
+
+test("an answer paused for nothing twice is not paused again for a while; words still stop it, and a paused answer is always dropped when words come", async () => {
+    let release = null;
+    const t = talkWith({
+        answer: async (mine) => {
+            mine.line.write({ type: "text", delta: "A very long answer about the history of the city." });
+            mine.line.write({ type: "audio", index: 0, data: sound(60000), sampleRate: 24000 });
+            await new Promise((r) => { release = r; mine.line.onClose(() => { mine.closed = true; r(); }); });
+            mine.line.end();
+        },
+    });
+    t.ears().onHeard("tell me about the city");
+    await sleep(20);
+    // Twice a sound with no words (the phone's own speaker): paused and played on, twice
+    for (let i = 0; i < 2; i++) {
+        t.ears().onSpeechStart();
+        t.ears().onSpeechEnd();
+        t.ears().onHeard("");
+    }
+    assert.deepEqual(t.types().filter((x) => x === "hold" || x === "resume"), ["hold", "resume", "hold", "resume"]);
+    // The third sound pauses nothing
+    t.ears().onSpeechStart();
+    await sleep(10);
+    assert.equal(t.types().filter((x) => x === "hold").length, 2, "the answer is not paused a third time");
+    // ... and words still stop the answer
+    t.ears().onHeard("stop please");
+    await sleep(20);
+    assert.ok(t.types().includes("interrupt"));
+    assert.equal(t.turns[0].closed, true);
+    release?.();
+    t.talk.close();
+
+    // A paused answer whose sound, by this server's clock, has already ended: the phone is still told to drop it
+    const late = talkWith();
+    late.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    late.ears().onSpeechStart(); // (100 ms of voice + the slack: still "playing")
+    assert.equal(late.types().at(-1), "hold");
+    await sleep(1700); // the sound and the echo time are over; the phone is still paused
+    late.ears().onHeard("and of france");
+    await sleep(20);
+    const after = late.types().slice(late.types().indexOf("hold") + 1);
+    assert.equal(after[0], "interrupt", `the paused answer is dropped on the phone (${after.join(", ")})`);
+    late.talk.close();
+});
+
+test("isEcho", () => {
+    const said = "The capital of Japan is Tokyo, a city of fourteen million people.";
+    assert.equal(isEcho("the capital of japan is tokyo", said), true);
+    assert.equal(isEcho("a city of fourteen million people", said), true);
+    assert.equal(isEcho("stop", said), false);
+    assert.equal(isEcho("wait tokyo", said), false, "two words are never an echo");
+    assert.equal(isEcho("how many people live in tokyo today", said), false);
+    assert.equal(isEcho("जापान की राजधानी टोक्यो है", "जापान की राजधानी टोक्यो है, बहुत बड़ा शहर।"), true);
+    assert.equal(isEcho("anything at all here", ""), false);
+});
+
+test("words said in a burst are answered together, none lost", async () => {
+    let release = null;
+    const t = talkWith({
+        answer: async ({ line, turn }) => {
+            line.write({ type: "session", sessionId: "chat-1" });
+            if (turn.body.text === "first") await new Promise((r) => { release = r; });
+            line.end();
+        },
+    });
+    t.ears().onHeard("first");
+    await sleep(10);
+    t.ears().onHeard("how does the internet work");
+    t.ears().onHeard("explain it step by step");
+    release();
+    await sleep(20);
+    assert.deepEqual(t.turns.map((x) => x.turn.body.text), ["first", "how does the internet work explain it step by step"]);
+    t.talk.close();
+});
+
+test("a turn stopped while its checks were still running is told the moment it asks", async () => {
+    let told = false, register = null;
+    // The voice turn registers its "the phone closed" listener only after its checks (controllers/ai-voice.controller.js)
+    const deps = {
+        openEars: (h) => { register = h; return { audio() {}, close() {} }; },
+        sonicHears: () => true, loadUser: async () => ({ _id: "u1" }), accessBlock: async () => null,
+        voiceTurnInput: () => ({ settle() {} }),
+        answerVoiceTurn: async (turn, line) => { await sleep(30); line.open(); line.onClose(() => { told = true; }); await sleep(5); line.end(); },
+    };
+    const talk = createTalk({ emit: () => {}, userId: "u1", choices: {}, deps });
+    register.onHeard("one");
+    await sleep(10);
+    talk.barge(); // (the person stopped it by hand while the checks ran)
+    await sleep(40);
+    assert.equal(told, true);
+    talk.close();
+});
+
+test("stopping by hand, and a text-only talk", async () => {
+    let release = null;
+    const t = talkWith({ choices: { language: "hi-IN", speak: false }, answer: async ({ line }) => { line.write({ type: "text", delta: "ठीक है।" }); await new Promise((r) => { release = r; }); line.end(); } });
+    t.ears().onHeard("नमस्ते");
+    await sleep(10);
+    assert.equal(t.turns[0].turn.body.speak, false);
+    assert.equal(t.turns[0].turn.body.language, "hi-IN");
+    t.talk.barge();
+    assert.equal(t.turns[0].closed, true);
+    release();
+    await sleep(10);
+    assert.equal(t.types().includes("end"), false, "a stopped turn says nothing more");
+    t.talk.close();
+});
+
+test("the line ends: a blocked account, a language Sonic does not hear, hearing that failed", async () => {
+    const blocked = talkWith({ block: { status: 403, body: { success: false, message: "Your account is not active. Please contact support.", code: "USER_INACTIVE" } } });
+    blocked.ears().onHeard("hello");
+    await sleep(20);
+    assert.equal(blocked.turns.length, 0, "no turn for a blocked account");
+    assert.deepEqual(blocked.types(), ["error", "live_ended"]);
+    assert.equal(blocked.events[0].code, "USER_INACTIVE");
+    assert.equal(blocked.events[0].status, 403);
+    assert.equal(blocked.earsClosed(), true);
+
+    const marathi = talkWith();
+    marathi.talk.set({ language: "mr-IN" });
+    assert.deepEqual(marathi.events, [{ type: "live_ended", reason: "language" }]);
+    assert.equal(marathi.closedWith(), "language");
+    marathi.talk.audio(Buffer.alloc(3200)); // (nothing happens)
+
+    const hindi = talkWith();
+    hindi.talk.set({ language: "hi-IN", voice: "asha", model: "gemini-3.8-flash", sessionId: "chat-9" });
+    hindi.ears().onHeard("नमस्ते");
+    await sleep(20);
+    assert.deepEqual(hindi.turns[0].turn.body, { text: "नमस्ते", sessionId: "chat-9", voice: "asha", language: "hi-IN", speak: true, model: "gemini-3.8-flash" });
+    hindi.talk.close();
+
+    const broken = talkWith();
+    broken.ears().onError(new Error("sonic is gone"));
+    assert.deepEqual(broken.events, [{ type: "live_ended", reason: "hearing_failed" }]);
+
+    const quiet = talkWith();
+    quiet.talk.close("stopped");
+    assert.deepEqual(quiet.events, [], "the phone closed it: nothing to tell");
+});
+
+test("the microphone's sound: passed on, never more than a microphone makes; Sonic's use is counted and logged once", async () => {
+    const t = talkWith();
+    t.talk.audio(Buffer.alloc(3200).toString("base64"));
+    t.talk.audio(Buffer.alloc(3200));
+    assert.equal(t.ears().got, 2);
+    t.talk.audio(Buffer.alloc(70 * 1024)); // (not a piece of microphone sound)
+    t.talk.audio(12345);
+    assert.equal(t.ears().got, 2);
+    for (let i = 0; i < 100; i++) t.talk.audio(Buffer.alloc(3200)); // 10 s of sound in one moment
+    assert.ok(t.ears().got < 45, `a flood is cut (${t.ears().got})`);
+    t.ears().onUsage({ speechIn: 211, speechOut: 21, textIn: 371, textOut: 18 });
+    t.ears().onUsage({ speechIn: 100, speechOut: 0, textIn: 0, textOut: 0 });
+    assert.equal(t.counted.length, 2);
+    t.talk.close();
+    t.talk.close();
+    assert.equal(t.logged.length, 1);
+    assert.deepEqual(t.logged[0].tokens, { speechIn: 311, speechOut: 21, textIn: 371, textOut: 18 });
+});
+
+test("the ticket opens one talk, once, on the socket it was made for", async () => {
+    const socketOf = (id, userId) => {
+        const handlers = {};
+        return { id, userId, emitted: [], on: (name, fn) => { handlers[name] = fn; }, emit(name, e) { this.emitted.push([name, e]); }, fire: (name, ...args) => handlers[name]?.(...args) };
+    };
+    const deps = { openEars: () => ({ audio() {}, close() {} }), sonicHears: (c) => c !== "mr-IN", loadUser: async () => ({ _id: "u1" }), accessBlock: async () => null, voiceTurnInput: () => ({ settle() {} }), answerVoiceTurn: async () => {} };
+    const start = (socket, opts) => new Promise((resolve) => socket.fire("voice:start", opts, resolve));
+
+    const mine = socketOf("s1", "u1");
+    registerVoiceLiveSocket(mine, { deps });
+    const ticket = await makeLiveTicket({ userId: "u1", socketId: "s1", issuedAtMs: 5, website: false });
+    assert.deepEqual(await start(mine, { ticket, language: "en-IN" }), { ok: true });
+    assert.deepEqual(await start(mine, { ticket, language: "en-IN" }), { ok: false, code: "bad_ticket" }, "a ticket is used once");
+
+    const other = socketOf("s2", "u2");
+    registerVoiceLiveSocket(other, { deps });
+    const theirs = await makeLiveTicket({ userId: "u1", socketId: "s1" });
+    assert.deepEqual(await start(other, { ticket: theirs }), { ok: false, code: "bad_ticket" }, "another person's socket cannot use it");
+    const wrongSocket = socketOf("s3", "u1");
+    registerVoiceLiveSocket(wrongSocket, { deps });
+    assert.deepEqual(await start(wrongSocket, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }) }), { ok: false, code: "bad_ticket" }, "nor another socket of the same person");
+    assert.deepEqual(await start(mine, { ticket: "nope" }), { ok: false, code: "bad_ticket" });
+    assert.deepEqual(await start(mine, {}), { ok: false, code: "bad_ticket" });
+    assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "mr-IN" }), { ok: false, code: "language" });
+    mine.fire("disconnect");
+});
