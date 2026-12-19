@@ -14,24 +14,25 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], formats: [], dailyTaken: 0 };
-const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null };
+const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], formats: [], agent: [], dailyTaken: 0 };
+const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [] };
+const kept = new Map(); // what the turn keeps in Redis (the mark of a cut answer)
 const reads = { tokens: 0, input: 0, plan: 0, history: 0, session: 0 }; // how many times each check was read
-const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats"]) log[k] = []; log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
+const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats", "agent"]) log[k] = []; kept.clear(); log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [] }); for (const k of Object.keys(reads)) reads[k] = 0; };
 
 const named = (path, namedExports, defaultExport) => mock.module(path, { namedExports, ...(defaultExport !== undefined ? { defaultExport } : {}) });
 const model = { updateOne: () => ({ catch() {} }), findById: () => ({ select: () => ({ lean: () => ({ catch: async () => null }) }) }), create: async () => ({}) };
 named("../src/models/User.js", {}, model);
 named("../src/models/AiUsageLog.js", {}, { create: async () => ({}) });
 named("../src/models/SystemLog.js", {}, { create: async () => ({}) });
-named("../src/config/redis.js", {}, { incr: async () => 1, expire: async () => 1, get: async () => null, set: async () => "OK", multi: () => ({ get() { return this; }, del() { return this; }, exec: async () => [[null, null], [null, 0]] }) });
+named("../src/config/redis.js", {}, { incr: async () => 1, expire: async () => 1, get: async (k) => kept.get(k) ?? null, set: async (k, v) => { kept.set(k, v); return "OK"; }, del: async (k) => (kept.delete(k) ? 1 : 0), multi: () => ({ get() { return this; }, del() { return this; }, exec: async () => [[null, null], [null, 0]] }) });
 named("../src/services/ai-chat.service.js", {
     createSession: async () => ({ id: "chat-new" }),
     saveMessage: async (sessionId, role, content) => { log.saved.push({ sessionId, role, content }); return { id: `m${log.saved.length}` }; },
     getSessionById: async () => { reads.session++; return knobs.session; },
     memoryText: () => "",
 });
-named("../src/services/ai-chat-history.service.js", { getHistory: async () => { reads.history++; return []; }, appendToHistory: async (sessionId, role, content) => { log.history.push({ sessionId, role, content }); } });
+named("../src/services/ai-chat-history.service.js", { getHistory: async () => { reads.history++; return knobs.chat; }, appendToHistory: async (sessionId, role, content) => { log.history.push({ sessionId, role, content }); } });
 named("../src/services/ai-chat-grid.service.js", { canAccessSession: async () => true, gridLabelMap: async () => null });
 named("../src/services/ai-credits.service.js", {
     hasEnoughTokens: async () => { reads.tokens++; return knobs.tokensOk ? { allowed: true, source: "weekly_free" } : { allowed: false, reason: "Insufficient tokens." }; },
@@ -52,14 +53,25 @@ named("../src/services/voice-choices.js", { voiceIdFor: () => "voice-1", speaker
 named("../src/controllers/ai-speak.controller.js", { spokenText: (s) => String(s || "").trim(), voiceReplyGate: async () => ({ allowed: true, maxChars: 4000 }), countVoiceReply: () => {}, chargeSpeech: () => {} });
 named("../src/controllers/ai-chat.controller.js", { generateSessionTitle: async () => {}, touchChat: () => {}, TITLE_REFRESH_EVERY: 5, CF_PICKER_MODELS: new Map(), MODEL_DISPLAY_NAMES: {} });
 const voiceAnswer = async ({ system, messages, onSentence, onText, signal }) => {
-    log.asked.push({ system, messages });
+    log.asked.push({ system, messages: [...messages] }); // (as they were when the model was asked: the turn adds to them)
     if (knobs.modelDelayMs) await new Promise((resolve, reject) => { const t = setTimeout(resolve, knobs.modelDelayMs); signal?.addEventListener("abort", () => { clearTimeout(t); reject(Object.assign(new Error("aborted"), { name: "AbortError" })); }); });
+    // (the AI asks the Classgrid Agent first, then says what came back)
+    if (knobs.askAgent && !messages.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "tool_result"))) {
+        onText?.("Let me check that.");
+        await onSentence?.("Let me check that.");
+        return { model: "test-model", content: [{ type: "text", text: "Let me check that." }, { type: "tool_use", id: "t1", name: "ask_classgrid", input: { request: knobs.askAgent } }], text: "Let me check that.", tools: [{ id: "t1", name: "ask_classgrid", input: { request: knobs.askAgent } }], cutOff: false, usage: { prompt_tokens: 100, completion_tokens: 8 }, aborted: false };
+    }
     const text = "Tokyo is the capital of Japan.";
     onText?.(text);
     await onSentence?.(text);
     return { model: "test-model", content: [{ type: "text", text }], text, tools: [], cutOff: false, usage: { prompt_tokens: 100, completion_tokens: 8 }, aborted: false };
 };
-named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: voiceAnswer, claudeVoiceAnswer: voiceAnswer, geminiVoiceAnswer: voiceAnswer, runAgentTask: async () => ({ answer: "" }), ASK_CLASSGRID_TOOL: { name: "ask_classgrid", input_schema: { properties: { request: { type: "string" } } } }, FALLBACK_MODEL: "@cf/test-auto" });
+named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: voiceAnswer, claudeVoiceAnswer: voiceAnswer, geminiVoiceAnswer: voiceAnswer, runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
+    log.agent.push(question);
+    // (work that goes on until the talk stops it)
+    if (knobs.agentHangs) return new Promise((resolve) => { if (signal?.aborted) resolve({ aborted: true }); else signal?.addEventListener("abort", () => resolve({ aborted: true })); });
+    return { answer: "Three new emails today." };
+}, ASK_CLASSGRID_TOOL: { name: "ask_classgrid", input_schema: { properties: { request: { type: "string" } } } }, FALLBACK_MODEL: "@cf/test-auto" });
 named("../src/services/gemini.service.js", { isGeminiModel: () => false });
 named("../src/services/google-deepseek.service.js", { isGoogleDeepseekModel: () => false, pickedDeepseek: (m) => m });
 named("../src/services/cf-neuron-cap.service.js", { isCfNeuronCapError: () => false });
@@ -376,4 +388,61 @@ test("a posted turn that carries the person's own sound and asks for the voice c
     await answerVoiceTurn({ user, io, body: { audio: Buffer.alloc(32000).toString("base64"), sampleRate: 16000, speak: true, voiceAudio: "mp3" } }, out.line, input());
     assert.deepEqual(log.formats, ["mp3_24000_48"], JSON.stringify(out.events.map((e) => e.type)));
     assert.equal(out.events.find((e) => e.type === "audio")?.encoding, "mp3");
+});
+
+test("the user speaks over an answer that was working: the next turn is told it was no request to cancel, and the work is sent again", async () => {
+    reset();
+    knobs.session = { id: "chat-9", user_email: user.email, ended: false };
+    Object.assign(knobs, { askAgent: "Check the user's Gmail for new emails", agentHangs: true });
+    const body = { sessionId: "chat-9", language: "en-IN", speak: true, model: "" };
+    // The Agent is at work when the user speaks: the live line closes the turn
+    let out = liveLine();
+    const first = answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "check my gmail" } }, out.line, input());
+    await sleep(60);
+    assert.equal(log.agent.length, 1);
+    assert.doesNotMatch(log.agent[0], /cut off/);
+    out.closeFn();
+    await first;
+    const cutAnswer = JSON.parse(log.saved.find((m) => m.role === "assistant").content);
+    assert.match(cutAnswer.content, /^Let me check that\.\n\n_\(Stopped\.\)_$/);
+    assert.deepEqual(cutAnswer.steps.map((s) => [s.tool, s.status, s.result]), [["ask_classgrid", "error", "Stopped."]]);
+    // What they said over it is the next turn: the AI gets the note in front of their words, and the Agent is told too
+    knobs.agentHangs = false;
+    knobs.chat = [{ role: "user", content: "check my gmail" }, { role: "assistant", content: cutAnswer.content }, { role: "system", content: "[SYSTEM NOTE: the user stopped (interrupted) this answer of yours before it finished. Whatever it did before that is done.]" }];
+    out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "hello are you there" } }, out.line, input());
+    // (what the model was given when the turn of these words first asked it)
+    const askedWith = (words) => log.asked.map((a) => a.messages.at(-1).content).find((c) => typeof c === "string" && c.includes(words));
+    const asked = askedWith("hello are you there");
+    assert.match(asked, /voice mode\. Your last answer was cut short only because the user began to speak over it/);
+    assert.match(asked, /never ask whether to try again/);
+    assert.match(asked, /did not finish \("Check the user's Gmail for new emails"\)\. Send it again now with ask_classgrid/);
+    assert.ok(asked.indexOf("the user stopped (interrupted)") < asked.indexOf("voice mode. Your last answer") && asked.indexOf("voice mode. Your last answer") < asked.indexOf("hello are you there"), "after the chat's own notes, in front of the user's words");
+    assert.equal(log.agent.length, 2);
+    assert.match(log.agent[1], /Your last try at this was cut off only because the user spoke over it in the talk: that was not a request to cancel it\. Do it now/);
+    assert.deepEqual(out.events.map((e) => e.type).filter((t) => t !== "audio"), ["session", "heard", "text", "tool", "tool", "text", "done"]);
+    // The note is for that one turn: the turn after it is an ordinary one
+    out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "thank you" } }, out.line, input());
+    assert.doesNotMatch(askedWith("thank you"), /cut short/);
+    assert.equal(log.agent.length, 3);
+    assert.doesNotMatch(log.agent.at(-1), /cut off/);
+});
+
+test("an answer that was not cut, and one cut before it wrote anything, leave no note", async () => {
+    reset();
+    knobs.session = { id: "chat-10", user_email: user.email, ended: false };
+    const body = { sessionId: "chat-10", language: "en-IN", speak: true, model: "" };
+    let out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "what is the capital of japan" } }, out.line, input());
+    knobs.modelDelayMs = 200;
+    out = liveLine();
+    const cut = answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "and of china" } }, out.line, input());
+    await sleep(40);
+    out.closeFn();
+    await cut;
+    knobs.modelDelayMs = 0;
+    out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "hello" } }, out.line, input());
+    assert.doesNotMatch(log.asked.at(-1).messages.at(-1).content, /cut short/);
 });

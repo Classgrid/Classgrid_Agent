@@ -105,6 +105,7 @@ import SystemLog from "../models/SystemLog.js";
 const VOICE_MODEL = FALLBACK_MODEL; // "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
 import { runVoiceTurn, toVoiceMessages, VOICE_AUDIO } from "../services/voice-turn.service.js";
 import { streamAudioFor } from "../services/speak-pieces.service.js";
+import { noteVoiceCut, takeVoiceCut, voiceCutNote, AGENT_AGAIN_NOTE } from "../services/voice-cut.service.js";
 
 const MAX_HEARD_CHARS = 4000; // one spoken turn (the recogniser gives a sentence or two)
 // One spoken turn sent as sound: at most a minute, at least a fifth of a second (shorter is a click, not a word)
@@ -554,7 +555,10 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // model and no switch: if it fails, the turn ends with model_failed and the user says it again or picks another.
     // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
     const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || "") });
-    const messages = toVoiceMessages(trimHistory(history), said);
+    // The answer before this one was cut because the user spoke over it: the AI is told that this is no request to
+    // cancel, and that work which did not finish is done again without asking (services/voice-cut.service.js)
+    const cut = isNew ? null : await takeVoiceCut(sessionId);
+    const messages = toVoiceMessages(cut ? [...trimHistory(history), { role: "system", content: voiceCutNote(cut) }] : trimHistory(history), said);
     // (which model answers today, and the switches for its stand-ins: answerRoute above)
     const route = await (early?.route ?? answerRoute(picked || VOICE_MODEL, offModels));
     let answerModel = route.answerModel;
@@ -736,7 +740,8 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
             if (!request) return { content: "No request was given.", is_error: true };
             // Asked in this same chat, so the Agent knows what was said and its work is kept here. The note is a
             // "[SYSTEM: ...]" message: for the AI only, the app does not show it as something the user wrote.
-            const question = `[SYSTEM: Live question from this chat's voice mode in the Classgrid phone app. The user is waiting and your answer is read out to them, so keep it short and spoken; no tables or links.]\n${request}`;
+            // (work that the user's own speaking cut a moment ago and that is sent again: the Agent is told so too)
+            const question = `[SYSTEM: Live question from this chat's voice mode in the Classgrid phone app. The user is waiting and your answer is read out to them, so keep it short and spoken; no tables or links.${cut?.unfinished ? ` ${AGENT_AGAIN_NOTE}` : ""}]\n${request}`;
             // The Agent's work never outlives the talk: it stops when the turn stops (the user talked over it, closed
             // voice mode or left the app), and when it takes longer than the talk can wait. Nothing goes on in the
             // background from voice mode.
@@ -771,6 +776,8 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
         await userSaved.catch(() => {});
         const note = failed ? FAILED_NOTE : turn.aborted ? STOPPED_NOTE : "";
         let messageId = null;
+        // (cut by the user speaking over it: the chat's next voice turn is told what that was)
+        if (!failed) await noteVoiceCut(sessionId, turn);
         if (turn.text || turn.steps.length) {
             const content = note ? `${turn.text}${turn.text ? "\n\n" : ""}${note}` : turn.text;
             // (with the tools it used, the chat screen shows them as steps, as for any answer)
