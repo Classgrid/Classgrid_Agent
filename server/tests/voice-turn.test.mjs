@@ -358,3 +358,23 @@ test("the voice in pieces: a sentence with no sound keeps its place, and nothing
     });
     assert.deepEqual(sent.filter((e) => e.type === "audio").map((e) => e.part), [0], "the piece made after the person spoke is not sent");
 });
+
+test("a compressed voice: the turn's events say what they carry, every byte of the file goes out", async () => {
+    const events = [];
+    const { askModel } = stubModel([{ pieces: ["One short line."] }]);
+    const mp3 = { format: "mp3_24000_48", sampleRate: 24000, encoding: "mp3" };
+    await runVoiceTurn({
+        messages: [{ role: "user", content: "hi" }], askModel, runTool: async () => ({ content: "" }),
+        speak: async () => Buffer.from([1, 2, 3]), audio: mp3, send: (e) => events.push(e),
+    });
+    const audio = events.filter((e) => e.type === "audio");
+    assert.equal(audio.length, 1);
+    assert.deepEqual([audio[0].format, audio[0].encoding, audio[0].sampleRate, audio[0].part], ["mp3_24000_48", "mp3", 24000, undefined]);
+    assert.equal(Buffer.from(audio[0].data, "base64").length, 3, "an odd number of bytes is a whole file, nothing is cut off");
+    // Nothing asked: raw sound, the events as they always were
+    const raw = [];
+    const again = stubModel([{ pieces: ["One short line."] }]);
+    await runVoiceTurn({ messages: [{ role: "user", content: "hi" }], askModel: again.askModel, runTool: async () => ({ content: "" }), speak: async () => Buffer.alloc(4), send: (e) => raw.push(e) });
+    const rawAudio = raw.find((e) => e.type === "audio");
+    assert.deepEqual([rawAudio.format, rawAudio.encoding], [VOICE_AUDIO.format, undefined]);
+});

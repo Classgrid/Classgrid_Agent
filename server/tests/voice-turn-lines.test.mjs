@@ -14,10 +14,10 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], dailyTaken: 0 };
+const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], formats: [], dailyTaken: 0 };
 const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null };
 const reads = { tokens: 0, input: 0, plan: 0, history: 0, session: 0 }; // how many times each check was read
-const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken"]) log[k] = []; log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
+const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats"]) log[k] = []; log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
 
 const named = (path, namedExports, defaultExport) => mock.module(path, { namedExports, ...(defaultExport !== undefined ? { defaultExport } : {}) });
 const model = { updateOne: () => ({ catch() {} }), findById: () => ({ select: () => ({ lean: () => ({ catch: async () => null }) }) }), create: async () => ({}) };
@@ -43,7 +43,7 @@ named("../src/services/ai-credits.service.js", {
 named("../src/services/ai-token-pricing.js", { chargeableTokens: () => 10 });
 named("../src/services/plan-limits.service.js", { planOf: async () => { reads.plan++; return null; }, newChatAllowed: async () => ({ ok: true }) });
 named("../src/services/elevenlabs.service.js", {
-    textToSpeech: async (words) => { log.spoken.push(words); return Buffer.alloc(4800); },
+    textToSpeech: async (words, options) => { log.spoken.push(words); log.formats.push(options?.outputFormat); return Buffer.alloc(options?.outputFormat === "mp3_24000_48" ? 6001 : 4800); },
     // (ElevenLabs' stream: uneven pieces, one of them an odd number of bytes)
     textToSpeechStream: async (words) => { log.spoken.push(`stream:${words}`); return (async function* pieces() { yield Buffer.alloc(1001); yield Buffer.alloc(4000); yield Buffer.alloc(6000); yield Buffer.alloc(9000); yield Buffer.alloc(301); })(); },
     elevenLabsEnabled: () => true, TTS_MODEL: "eleven_v4_turbo",
@@ -347,4 +347,33 @@ test("a live turn for a phone that plays pieces: the sentence's voice goes out a
     await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "hello", speak: true } }, whole.line, input());
     assert.deepEqual(whole.events.filter((e) => e.type === "audio").map((e) => e.part), [undefined]);
     assert.deepEqual(log.spoken, ["Tokyo is the capital of Japan."]);
+});
+
+test("a phone that asks for the voice compressed gets one whole mp3 a sentence, in a live turn and in a posted one", async () => {
+    reset();
+    const out = liveLine();
+    // (it wins over the pieces: a compressed sentence is one file)
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, pieces: true, body: { text: "what is the capital of japan", speak: true, voiceAudio: "mp3" } }, out.line, input());
+    assert.deepEqual(log.spoken, ["Tokyo is the capital of Japan."], "the whole sentence is asked for, not ElevenLabs' stream of raw sound");
+    assert.deepEqual(log.formats, ["mp3_24000_48"]);
+    const audio = out.events.filter((e) => e.type === "audio");
+    assert.equal(audio.length, 1);
+    assert.deepEqual([audio[0].encoding, audio[0].format, audio[0].part], ["mp3", "mp3_24000_48", undefined]);
+    assert.equal(Buffer.from(audio[0].data, "base64").length, 6001, "every byte of the file, an odd count too");
+    // The day's voice minutes count the second it plays (6001 bytes at 48 thousand bits a second), not its bytes as raw sound
+    assert.ok(log.counted.every((seconds) => seconds < 4), JSON.stringify(log.counted));
+    // An app that asks for nothing: raw sound, as before
+    reset();
+    const raw = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "hello", speak: true } }, raw.line, input());
+    assert.deepEqual(log.formats, ["pcm_24000"]);
+    assert.equal(raw.events.find((e) => e.type === "audio").encoding, undefined);
+});
+
+test("a posted turn that carries the person's own sound and asks for the voice compressed: both are read, each from its own field", async () => {
+    reset();
+    const out = liveLine();
+    await answerVoiceTurn({ user, io, body: { audio: Buffer.alloc(32000).toString("base64"), sampleRate: 16000, speak: true, voiceAudio: "mp3" } }, out.line, input());
+    assert.deepEqual(log.formats, ["mp3_24000_48"], JSON.stringify(out.events.map((e) => e.type)));
+    assert.equal(out.events.find((e) => e.type === "audio")?.encoding, "mp3");
 });

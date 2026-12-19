@@ -13,8 +13,10 @@
 // turn's request passes, and each turn is checked again (the person's row, a blocked account, maintenance).
 //
 // The socket's events
-//   phone → server   voice:start { ticket, sessionId?, model?, voice?, language?, speak?, pieces? }   ack { ok, code? }
-//                                 (pieces: this app plays a sentence's voice in pieces as it is made)
+//   phone → server   voice:start { ticket, sessionId?, model?, voice?, language?, speak?, pieces?, voiceAudio? }   ack { ok, code? }
+//                                 (pieces: this app plays a sentence's raw voice in pieces as it is made;
+//                                  voiceAudio: "mp3": this app decodes, so each sentence comes as one compressed file,
+//                                  an eighth of the raw sound, which a phone's line carries in time)
 //                    voice:audio  base64 (or bytes) of 16 kHz 16-bit mono sound, about 100 ms a piece
 //                    voice:set    { sessionId?, model?, voice?, language?, speak? }   a choice changed in the talk
 //                    voice:barge  the person stopped the answer by hand
@@ -103,6 +105,7 @@ const cleanChoices = (o, before = {}) => {
         }
         if (typeof o.speak === "boolean") next.speak = o.speak;
         if (typeof o.pieces === "boolean") next.pieces = o.pieces;
+        if (o.voiceAudio === "mp3" || o.voiceAudio === "pcm") next.voiceAudio = o.voiceAudio; // (the sound the phone can play: compressed or raw)
     }
     return next;
 };
@@ -177,7 +180,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + NO_HOLD_MS; }
         }
     };
-    const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "" });
+    const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "", ...(set.voiceAudio ? { voiceAudio: set.voiceAudio } : {}) });
     // The turn that is coming: the person's row, a blocked account, and the turn's own checks are read now
     const prepare = () => {
         if (closed || !deps.prepareTurn) return;
@@ -318,9 +321,12 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (ended || closed) return;
                 if (event.type === "session" && event.sessionId) set.sessionId = String(event.sessionId);
                 if (event.type === "text" && typeof event.delta === "string") lastSaid += event.delta;
-                // (16-bit sound as base64: how long it plays, after what was sent before it)
+                // (the sound as base64: how long it plays, after what was sent before it. Raw 16-bit sound by its
+                // samples, a compressed sentence by its bit rate: "mp3_24000_48" is 48 thousand bits a second)
                 if (event.type === "audio" && typeof event.data === "string" && event.data) {
-                    playingUntil = Math.max(Date.now(), playingUntil) + (event.data.length * 0.75 / 2 / (Number(event.sampleRate) || 24000)) * 1000;
+                    const bytes = event.data.length * 0.75;
+                    const seconds = event.encoding === "mp3" ? (bytes * 8) / ((Number(String(event.format || "").split("_")[2]) || 48) * 1000) : bytes / 2 / (Number(event.sampleRate) || 24000);
+                    playingUntil = Math.max(Date.now(), playingUntil) + seconds * 1000;
                 }
                 emit({ ...event, turn: no });
             },

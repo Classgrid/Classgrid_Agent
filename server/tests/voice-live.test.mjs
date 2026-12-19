@@ -437,3 +437,28 @@ test("a phone that plays the voice in pieces: the turn is told", async () => {
     t.talk.close();
     old.talk.close();
 });
+
+test("a phone that asks for the voice compressed: the turn's request says so, and its playing time is the file's, not raw sound's", async () => {
+    // One second of voice as a compressed file: 6000 bytes at 48 thousand bits a second (as raw sound it would be an eighth of a second)
+    const second = Buffer.alloc(6000).toString("base64");
+    const t = talkWith({
+        choices: { language: "en-IN", voiceAudio: "mp3" },
+        answer: async (mine) => {
+            mine.line.write({ type: "audio", index: 0, text: "Hello there.", format: "mp3_24000_48", sampleRate: 24000, encoding: "mp3", data: second });
+            mine.line.write({ type: "done", text: "Hello there." });
+            return {};
+        },
+    });
+    t.ears().onHeard("hello");
+    await sleep(20);
+    assert.equal(t.turns[0].turn.body.voiceAudio, "mp3");
+    await sleep(400); // (raw sound of that size would be over by now; the file still plays)
+    t.ears().onSpeechStart();
+    assert.equal(t.types().at(-1), "hold", "the answer is still being heard, so a sound over it pauses it");
+    t.talk.close();
+    const old = talkWith();
+    old.ears().onHeard("hello");
+    await sleep(20);
+    assert.equal("voiceAudio" in old.turns[0].turn.body, false, "an app that did not ask gets raw sound, as before");
+    old.talk.close();
+});

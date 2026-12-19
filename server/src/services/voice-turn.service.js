@@ -29,6 +29,12 @@
 // - On the wire it is 48 KB a second of speech (64 KB as base64): a three-second sentence is about 190 KB, which a
 //   phone's connection carries in well under the time the sentence takes to say.
 export const VOICE_AUDIO = { format: "pcm_24000", sampleRate: 24000 };
+// What the line really carried (measured 2026-12-19 on the owner's phone, mobile data in India to the server in
+// Stockholm, about 190 ms each way): the raw sound came slower than it plays. The phone's speaker ran dry for 28 of
+// 62 seconds of answers, the voice was heard cut again and again, and a raw first sentence had already taken read
+// aloud 4 to 5 seconds to download. So a phone that can decode asks for the voice compressed (`voiceAudio: "mp3"`,
+// speak-pieces.service.js streamAudioFor: one whole mp3 a sentence, an eighth of the size) and the turn's `audio`
+// says what its events carry: { format, sampleRate, encoding }. Raw PCM stays for a caller that does not ask.
 
 /**
  * The chat's earlier messages, as the conversation the call model takes: only user and assistant turns, taking
@@ -64,7 +70,7 @@ export function toVoiceMessages(history, heard, { maxChars = 4000 } = {}) {
  * samples) and every piece goes out the moment it is there, as an audio event with its `part`. The pieces of a
  * sentence whose turn has not come yet (the one before it is still going out) are kept and sent when it has.
  */
-export function createSpeaker({ speak, speakStream = null, send, isClosed = () => false, maxChars = Infinity }) {
+export function createSpeaker({ speak, speakStream = null, send, isClosed = () => false, maxChars = Infinity, audio: sound = VOICE_AUDIO }) {
     let chain = Promise.resolve();
     let next = 0;
     const state = { sentences: 0, characters: 0, failed: 0, cut: false };
@@ -81,7 +87,7 @@ export function createSpeaker({ speak, speakStream = null, send, isClosed = () =
                 let live = false, part = 0;
                 const out = (bytes) => {
                     if (isClosed() || !bytes?.length) return;
-                    send({ type: "audio", index, text, ...VOICE_AUDIO, data: Buffer.from(bytes).toString("base64"), part: part++ });
+                    send({ type: "audio", index, text, ...sound, data: Buffer.from(bytes).toString("base64"), part: part++ });
                 };
                 const made = Promise.resolve()
                     .then(() => speakStream(text, (bytes) => { if (live) out(bytes); else waiting.push(bytes); }))
@@ -94,7 +100,7 @@ export function createSpeaker({ speak, speakStream = null, send, isClosed = () =
                     if (isClosed()) return;
                     if (part > 0) { state.sentences++; return; }
                     state.failed++;
-                    send({ type: "audio", index, text, ...VOICE_AUDIO, data: "", failed: true });
+                    send({ type: "audio", index, text, ...sound, data: "", failed: true });
                 });
                 return;
             }
@@ -104,7 +110,7 @@ export function createSpeaker({ speak, speakStream = null, send, isClosed = () =
                 if (isClosed()) return;
                 const ok = !!pcm && pcm.length > 0;
                 if (ok) state.sentences++; else state.failed++;
-                send({ type: "audio", index, text, ...VOICE_AUDIO, data: ok ? Buffer.from(pcm).toString("base64") : "", ...(ok ? {} : { failed: true }) });
+                send({ type: "audio", index, text, ...sound, data: ok ? Buffer.from(pcm).toString("base64") : "", ...(ok ? {} : { failed: true }) });
             });
         },
         done: () => chain,
@@ -128,8 +134,8 @@ export function createSpeaker({ speak, speakStream = null, send, isClosed = () =
  * Returns { text, rounds: [{ model, usage }], steps: [{ tool, args, result, error }], spoken, aborted }.
  * A turn the phone left is `aborted`: it stops the model, asks for no more voice, sends nothing more.
  */
-export async function runVoiceTurn({ messages, askModel, runTool, speak = null, speakStream = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity }) {
-    const speaker = createSpeaker({ speak, speakStream, send, isClosed, maxChars: maxSpeakChars });
+export async function runVoiceTurn({ messages, askModel, runTool, speak = null, speakStream = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity, audio = VOICE_AUDIO }) {
+    const speaker = createSpeaker({ speak, speakStream, send, isClosed, maxChars: maxSpeakChars, audio });
     const rounds = [];
     const steps = [];
     let aborted = false;

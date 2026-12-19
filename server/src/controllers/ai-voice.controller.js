@@ -104,6 +104,7 @@ import SystemLog from "../models/SystemLog.js";
 // (owner, 2026-11-15)
 const VOICE_MODEL = FALLBACK_MODEL; // "@cf/deepseek-ai/deepseek-v4.1-flash-1017"
 import { runVoiceTurn, toVoiceMessages, VOICE_AUDIO } from "../services/voice-turn.service.js";
+import { streamAudioFor } from "../services/speak-pieces.service.js";
 
 const MAX_HEARD_CHARS = 4000; // one spoken turn (the recogniser gives a sentence or two)
 // One spoken turn sent as sound: at most a minute, at least a fifth of a second (shorter is a click, not a word)
@@ -652,10 +653,16 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // How long the AI spoke in this turn: it counts on the day's voice minutes with the time the user spoke (owner,
     // 2026-11-15: "I talked 30 minutes and it still shows the full 300 minutes"), so the minutes are the talk
     let spokenSeconds = 0;
+    // The sound the phone asked for (`voiceAudio: "mp3"`: a whole compressed sentence, an eighth of the raw size, because
+    // the raw sound came down a phone's line slower than it plays; voice-turn.service.js VOICE_AUDIO says what was
+    // measured). Nothing asked: raw PCM, as before.
+    const sound = streamAudioFor(body.voiceAudio);
+    const compressed = sound.encoding !== "pcm";
+    const soundSeconds = (bytes) => (compressed ? (bytes * 8) / ((Number(sound.format.split("_")[2]) || 48) * 1000) : bytes / 2 / sound.sampleRate);
     const speak = async (sentence) => {
         const words = spokenText(sentence);
         if (!words) return null;
-        const make = (id) => textToSpeech(words, { voiceId: id, outputFormat: VOICE_AUDIO.format, timeoutMs: 20000 });
+        const make = (id) => textToSpeech(words, { voiceId: id, outputFormat: sound.format, timeoutMs: 20000 });
         let pcm;
         try {
             try {
@@ -670,9 +677,9 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
             voiceError = String(e.message).slice(0, 500);
             throw e;
         }
-        // (16-bit samples: a whole number of them)
-        const whole = pcm.length % 2 ? pcm.subarray(0, pcm.length - 1) : pcm;
-        spokenSeconds += whole.length / 2 / VOICE_AUDIO.sampleRate;
+        // (16-bit samples: a whole number of them; a compressed sentence is one whole file, every byte of it)
+        const whole = !compressed && pcm.length % 2 ? pcm.subarray(0, pcm.length - 1) : pcm;
+        spokenSeconds += soundSeconds(whole.length);
         return whole;
     };
 
@@ -756,6 +763,8 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
 
     // ── When the turn is over (finished, stopped or failed): the answer is saved in the chat like any answer, and
     // a turn that was read aloud counts as one voice reply of the day ──
+    // (what the log line says of this turn: `finish` is handed the answer's own record under the same name)
+    const logged = { live: !!turn.live, pieces: !!turn.pieces && !compressed, heardAt: turn.heardAt };
     const finish = async (turn, failed = false) => {
         await setup.catch(() => {});
         if (!sessionId) return {};
@@ -796,7 +805,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                 metadata: { characters: turn.spoken.characters, sentences: turn.spoken.sentences, failed: turn.spoken.failed, cut: turn.spoken.cut, voiceTurn: true, messageId: String(messageId || "") },
             }).catch(() => {});
         }
-        console.log(`[voice turn] ${used.model || "no model"} for ${userEmail || userId}: ${pcm ? `heard ${audioSeconds.toFixed(1)} s of sound in ${heardMs ?? "-"} ms, ` : ""}${turn.live ? `live${early ? ", checks read ahead" : ""}${turn.pieces ? ", voice in pieces" : ""}, began ${typeof turn.heardAt === "number" ? startedAt - turn.heardAt : "-"} ms after the words, ` : ""}model asked +${marks.asked ?? "-"} ms, first text +${marks.text ?? "-"} ms, first voice +${marks.audio ?? "-"} ms, ${turn.spoken.sentences} sentence(s), ${turn.steps.length} tool(s), ${used.credits} credits, ${Date.now() - startedAt} ms${turn.aborted ? " (stopped)" : failed ? " (failed)" : ""}`);
+        console.log(`[voice turn] ${used.model || "no model"} for ${userEmail || userId}: ${pcm ? `heard ${audioSeconds.toFixed(1)} s of sound in ${heardMs ?? "-"} ms, ` : ""}${logged.live ? `live${early ? ", checks read ahead" : ""}${logged.pieces ? ", voice in pieces" : ""}, began ${typeof logged.heardAt === "number" ? startedAt - logged.heardAt : "-"} ms after the words, ` : ""}${compressed ? "voice compressed, " : ""}model asked +${marks.asked ?? "-"} ms, first text +${marks.text ?? "-"} ms, first voice +${marks.audio ?? "-"} ms, ${turn.spoken.sentences} sentence(s), ${turn.steps.length} tool(s), ${used.credits} credits, ${Date.now() - startedAt} ms${turn.aborted ? " (stopped)" : failed ? " (failed)" : ""}`);
         return {
             sessionId, messageId,
             usage: { model: used.model, inputTokens: used.input, outputTokens: used.output, credits: used.credits, rounds: turn.rounds.length, spokenSentences: turn.spoken.sentences, spokenCharacters: turn.spoken.characters, voiceReply: spoke, ms: Date.now() - startedAt },
@@ -806,7 +815,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
 
     try {
         await Promise.all([
-            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn && !turn.pieces ? speak : null, speakStream: voiceOn && turn.pieces ? speakPieces : null, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000 }),
+            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn && (compressed || !turn.pieces) ? speak : null, speakStream: voiceOn && turn.pieces && !compressed ? speakPieces : null, audio: compressed ? sound : VOICE_AUDIO, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000 }),
             setup,
         ]);
     } catch (err) {
