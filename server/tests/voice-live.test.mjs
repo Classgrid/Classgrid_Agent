@@ -462,3 +462,104 @@ test("a phone that asks for the voice compressed: the turn's request says so, an
     assert.equal("voiceAudio" in old.turns[0].turn.body, false, "an app that did not ask gets raw sound, as before");
     old.talk.close();
 });
+
+// A stand-in for the live hearing of the words so far (services/live-words.service.js)
+function liveWordsStub({ fails = false } = {}) {
+    const opened = [];
+    const openLiveWords = ({ language, onWords, onClosed }) => {
+        const mine = { language, got: [], cuts: 0, closed: false, alive: true, onWords, onClosed };
+        opened.push(mine);
+        if (fails) { mine.alive = false; onClosed("failed"); }
+        return { audio: (c) => mine.got.push(c), cut: () => { mine.cuts++; }, close: () => { mine.closed = true; mine.alive = false; }, alive: () => mine.alive, seconds: () => mine.got.length * 0.1 };
+    };
+    return { opened, openLiveWords };
+}
+const mic = (fill = 0) => Buffer.alloc(3200, fill).toString("base64");
+
+test("the words while they are said: shown from the first word, the sound from just before the person began with them", async () => {
+    const words = liveWordsStub();
+    const wordsLogged = [];
+    const t = talkWith({ more: { openLiveWords: words.openLiveWords, logWords: (row) => wordsLogged.push(row), wordsSoFar: async () => { throw new Error("the slower way is not asked while the live words are heard"); } } });
+    assert.equal(words.opened.length, 1, "opened when the talk starts, so the first thing said needs no connection");
+    assert.equal(words.opened[0].language, "en-IN");
+    const live = words.opened[0];
+    // Sound before anyone speaks is not given to it (only its last moment is kept)
+    for (let n = 1; n <= 10; n++) t.talk.audio(mic(n));
+    assert.equal(live.got.length, 0);
+    t.ears().onSpeechStart();
+    assert.equal(live.got.length, 6, "the 0.6 s from just before Sonic said the person began: the first word is in it");
+    assert.equal(live.got[0][0], 5);
+    for (let n = 0; n < 6; n++) t.talk.audio(mic(11));
+    assert.equal(live.got.length, 12);
+    live.onWords("how does");
+    live.onWords("how does the  internet");
+    assert.deepEqual(t.events.filter((e) => e.type === "partial").map((e) => e.text), ["how does", "how does the internet"]);
+    // Sonic has the words: the live words start from nothing, and the turn is answered from Sonic's words
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("how does the internet work");
+    assert.equal(live.cuts, 1);
+    await sleep(20);
+    assert.equal(t.turns[0].turn.body.text, "how does the internet work");
+    assert.equal(t.events.filter((e) => e.type === "partial").at(-1).text, "how does the internet work");
+    t.talk.close();
+    assert.equal(live.closed, true);
+    assert.equal(wordsLogged.length, 1, "one line in the usage log for the hearing");
+    assert.ok(wordsLogged[0].seconds > 0);
+});
+
+test("the live words are never the answer's own voice, and a sound with no words in it ends them", async () => {
+    const words = liveWordsStub();
+    const t = talkWith({ more: { openLiveWords: words.openLiveWords } });
+    const live = words.opened[0];
+    t.ears().onSpeechStart();
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(30); // (the answer's 100 ms of voice is on its way to the phone)
+    const before = t.events.filter((e) => e.type === "partial").length;
+    // The phone hears its own speaker while the answer plays and nobody is speaking: nothing is shown
+    live.onWords("the capital of Japan is Tokyo");
+    assert.equal(t.events.filter((e) => e.type === "partial").length, before);
+    await sleep(450);
+    // A sound, Sonic says someone began, then quiet and no words: after a while the sound no longer goes to the hearing
+    t.ears().onSpeechStart();
+    t.talk.audio(mic());
+    const given = live.got.length;
+    assert.ok(given >= 1);
+    t.ears().onSpeechEnd();
+    await sleep(3100);
+    const cuts = live.cuts;
+    t.talk.audio(mic());
+    assert.equal(live.got.length, given, "quiet for three seconds: it was only a sound");
+    assert.equal(live.cuts, cuts + 1, "... and what the hearing made of it is ended");
+    live.onWords("late words of that sound");
+    assert.equal(t.events.filter((e) => e.type === "partial").at(-1).text.includes("late words"), false);
+    t.talk.close();
+});
+
+test("the live words cannot be had: the words so far come the slower way; ended by ElevenLabs: opened again; a new language: heard in it", async () => {
+    const dead = liveWordsStub({ fails: true });
+    let asked = 0;
+    const t = talkWith({ more: { openLiveWords: dead.openLiveWords, wordsSoFar: async () => { asked++; return "the slower words"; } } });
+    t.ears().onSpeechStart();
+    for (let n = 0; n < 12; n++) t.talk.audio(mic());
+    await sleep(2100);
+    assert.equal(asked, 1, "the two-second way still works");
+    assert.equal(dead.opened.length, 1, "it is not tried again in this talk");
+    t.talk.close();
+
+    const words = liveWordsStub();
+    const again = talkWith({ more: { openLiveWords: words.openLiveWords } });
+    words.opened[0].alive = false; // (ElevenLabs ended it)
+    again.ears().onSpeechStart();
+    assert.equal(words.opened.length, 2);
+    again.talk.audio(mic());
+    assert.equal(words.opened[1].got.length, 1);
+    // An old hearing's late words are not shown
+    words.opened[0].onWords("old words");
+    assert.equal(again.events.filter((e) => e.type === "partial").length, 0);
+    again.talk.set({ language: "hi-IN" });
+    assert.equal(words.opened[1].closed, true);
+    again.ears().onSpeechStart();
+    assert.equal(words.opened[2].language, "hi-IN");
+    again.talk.close();
+});

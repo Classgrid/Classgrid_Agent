@@ -24,9 +24,10 @@
 //   server → phone   voice:event  one object, `type`:
 //                      the turn's own (as the POST's stream: session, heard, notice, text, audio, tool, done, error),
 //                      each with `turn` (the turn's number in this talk), then { type: "end", turn }
-//                      partial   { text }   the words so far of what is being said (about every two seconds while
-//                                           the person speaks), then all of them the moment they are heard, before
-//                                           the turn's own events
+//                      partial   { text }   the words so far of what is being said (about three times a second
+//                                           while the person speaks: live-words.service.js; about every two
+//                                           seconds when that hearing cannot be opened), then all of them the
+//                                           moment they are heard, before the turn's own events
 //                      hold      the person began to speak while an answer may be playing: the phone pauses it
 //                      resume    ... and it was nothing (a cough, the answer's own echo): the phone plays on
 //                      interrupt the person said something: whatever is playing or being written is dropped
@@ -40,8 +41,10 @@
 //   - the words go to the phone the moment Sonic has them, before any check of the turn;
 //   - the turn's checks are read while the person is still speaking (ai-voice.controller.js prepareVoiceTurn), so the
 //     model is asked as soon as the last word is heard;
-//   - while the person speaks, their words so far are shown about every two seconds (Sonic gives words only when a
-//     sentence is over; the phone's own turn-by-turn hearing showed them this way since 2026-12-14);
+//   - while the person speaks, their words so far are shown from the first word on (Sonic gives words only when a
+//     sentence is over, so ElevenLabs' live hearing listens beside it: live-words.service.js. Owner, 2026-12-20:
+//     "ChatGPT shows it as soon as I speak the first word". Sonic still says when the person began and stopped and
+//     gives the words the answer is made from. Without that hearing: about every two seconds, as before);
 //   - a phone that can (`pieces`) gets each sentence's voice as it is made, not when the whole sentence is ready.
 import crypto from "node:crypto";
 import redis from "../config/redis.js";
@@ -111,7 +114,7 @@ const cleanChoices = (o, before = {}) => {
 };
 
 async function realDeps() {
-    const [ears, auth, input, controller, { default: User }, spend, { default: AiUsageLog }, eleven, heardWords] = await Promise.all([
+    const [ears, auth, input, controller, { default: User }, spend, { default: AiUsageLog }, eleven, heardWords, words] = await Promise.all([
         import("./sonic-ears.service.js"),
         import("../middleware/auth.middleware.js"),
         import("./voice-input-limit.service.js"),
@@ -121,6 +124,7 @@ async function realDeps() {
         import("../models/AiUsageLog.js"),
         import("./elevenlabs.service.js"),
         import("./voice-heard.js"),
+        import("./live-words.service.js"),
     ]);
     return {
         openEars: ears.openEars,
@@ -136,6 +140,12 @@ async function realDeps() {
         wordsSoFar: eleven.elevenLabsEnabled()
             ? async (pcm) => heardWords.spokenWords((await eleven.speechToText(input.pcmToWav(pcm, 16000), { mimeType: "audio/wav", tagAudioEvents: false, timeoutMs: SOFAR_WAIT_MS }))?.text, "elevenlabs")
             : null,
+        // The words while they are said (ElevenLabs' live hearing beside Sonic), and one line in the usage log for it
+        openLiveWords: words.liveWordsEnabled() ? words.openLiveWords : null,
+        logWords: ({ user, seconds }) => AiUsageLog.create({
+            organization_id: user?.organization_id || null, userId: user?._id, provider: "elevenlabs", model: "scribe_live", feature: "chat_ai", success: true,
+            metadata: { poolTokens: 0, voiceLive: true, liveWords: true, seconds: Math.round(seconds) },
+        }).catch((e) => console.error("[voice live] live words usage log:", e.message)),
         // Sonic's cost: on the month's Amazon count as it is used, and one line in the usage log when the talk ends
         countUsd: (tokens) => spend.countBedrockUsd(ears.sonicUsd(tokens)).catch(() => 0),
         logUse: ({ user, tokens, seconds, turns }) => AiUsageLog.create({
@@ -164,6 +174,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // The sound of what is being said now (for its words so far), and the last moment of sound before it
     let sound = [], soundBytes = 0, before = [], beforeBytes = 0, speaking = false, quietAt = 0;
     let sofarTimer = null, sofarBusy = false, sofarCount = 0, saying = 0;
+    // The live hearing of the words so far: `wordsOn` while what is being said is given to it
+    let liveWords = null, wordsOff = !deps.openLiveWords, wordsOn = false, wordsSeconds = 0;
     const playing = (slack = 0) => Date.now() < playingUntil + slack;
     let chain = Promise.resolve();
     const openedAt = Date.now();
@@ -197,6 +209,42 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         for (const read of [mine.user, mine.block, mine.reads]) read.catch(() => {});
         early = mine;
     };
+    // The words so far, live: never of the answer's own voice (a phone that hears its speaker)
+    const showWords = (text) => {
+        if (closed || !wordsOn) return;
+        const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
+        if (!soFar || NO_WORDS.test(soFar)) return;
+        if (playing(300) && !held) return;
+        if (playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid)) return;
+        send({ type: "partial", text: [...pending.map((p) => p.heard), soFar].join(" ").slice(0, MAX_HEARD_CHARS) });
+    };
+    const endWords = () => {
+        if (!liveWords) return;
+        wordsSeconds += liveWords.seconds();
+        try { liveWords.close(); } catch { /* already closed */ }
+        liveWords = null;
+    };
+    // The live hearing, opened when there is none (ElevenLabs ended the last one); null when it cannot be had
+    const wordsNow = () => {
+        if (wordsOff || closed) return null;
+        if (liveWords?.alive()) return liveWords;
+        endWords();
+        let mine = null;
+        try {
+            mine = deps.openLiveWords({
+                language: set.language,
+                onWords: (text) => { if (mine && liveWords === mine) showWords(text); },
+                // (no key or model could open it: the words so far come the slower way for the rest of this talk)
+                onClosed: (reason) => { if (reason === "failed") wordsOff = true; },
+            });
+        } catch (e) {
+            console.warn("[voice live] the live words could not be opened:", String(e?.message || e).slice(0, 160));
+            wordsOff = true;
+            return null;
+        }
+        liveWords = mine;
+        return mine?.alive() ? mine : null;
+    };
     const stopSoFar = () => { clearInterval(sofarTimer); sofarTimer = null; };
     const dropSound = () => { sound = []; soundBytes = 0; sofarCount = 0; saying++; };
     // The words so far: never of the answer's own voice (a phone that hears its speaker), never after the words came
@@ -229,7 +277,13 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (!speechStartedAt) speechStartedAt = Date.now();
             clearTimeout(resumeTimer); resumeTimer = null;
             prepare();
-            if (deps.wordsSoFar) {
+            const live = wordsNow();
+            if (live) {
+                // (the moment of sound from just before Sonic said the person began: the first word is in it)
+                if (!wordsOn) { for (const bytes of before) live.audio(bytes); wordsOn = true; }
+                before = []; beforeBytes = 0;
+                speaking = true;
+            } else if (deps.wordsSoFar) {
                 // (sound that was followed by no words, a while ago: it is not part of this)
                 if (sound.length && !speaking && Date.now() - quietAt > SOUND_STALE_MS) dropSound();
                 if (!sound.length) { sound = before; soundBytes = beforeBytes; before = []; beforeBytes = 0; }
@@ -260,6 +314,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             speaking = false;
             stopSoFar();
             dropSound();
+            // (the live words start from nothing: what comes next is new. The sound still goes to them for a moment,
+            // so a person who talks on sees those words too)
+            if (wordsOn) { liveWords?.cut(); quietAt = Date.now(); }
             // Nothing said, or the answer's own voice came back through the microphone: the answer plays on
             if (!heard || NO_WORDS.test(heard) || (playing(ECHO_AFTER_MS) && isEcho(heard, lastSaid))) { resume(); return; }
             clearTimeout(resumeTimer); resumeTimer = null;
@@ -301,6 +358,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         onError() { close("hearing_failed"); },
     });
     idle();
+    // (made now, so the first thing said is heard from its first word)
+    wordsNow();
 
     async function runTurn(no, heard, heardSeconds, heardAt) {
         if (closed) return;
@@ -363,6 +422,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         clearTimeout(resumeTimer); clearTimeout(holdTimer); clearTimeout(idleTimer);
         stopSoFar();
         sound = []; before = [];
+        endWords();
+        if (wordsSeconds >= 1) deps.logWords?.({ user: lastUser || { _id: userId }, seconds: wordsSeconds });
         if (running) running.stop();
         try { ears.close(); } catch { /* already closed */ }
         if (Object.values(used).some((n) => n > 0)) deps.logUse?.({ user: lastUser || { _id: userId }, tokens: { ...used }, seconds: (Date.now() - openedAt) / 1000, turns: turnNo });
@@ -380,9 +441,14 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             rate.bytes += size;
             if (rate.bytes > MAX_BYTES_A_SECOND) return;
             ears.audio(chunk);
-            if (!deps.wordsSoFar) return;
+            if (!deps.wordsSoFar && wordsOff) return;
             // The same sound is kept while it is being said (for its words so far), and a moment of it before that
             const bytes = typeof chunk === "string" ? Buffer.from(chunk, "base64") : chunk;
+            if (wordsOn) {
+                // (quiet for a while with no words: it was only a sound, and the live words start from nothing)
+                if (!speaking && Date.now() - quietAt > SOUND_STALE_MS) { wordsOn = false; liveWords?.cut(); }
+                else { liveWords?.audio(bytes); return; }
+            }
             // (sound that was followed by no words: dropped once it has been quiet a while)
             if (!speaking && sound.length && Date.now() - quietAt > SOUND_STALE_MS) dropSound();
             if (speaking || sound.length) {
@@ -394,7 +460,10 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         },
         set(next) {
             if (closed) return;
+            const spoke = set.language;
             set = cleanChoices(next, set);
+            // (another language was picked: the live words are heard in it from the next thing said)
+            if (set.language !== spoke) { endWords(); wordsOn = false; }
             // A language Sonic does not hear was picked in the middle of the talk: the phone hears it its own way
             if (!deps.sonicHears(set.language)) close("language");
         },
