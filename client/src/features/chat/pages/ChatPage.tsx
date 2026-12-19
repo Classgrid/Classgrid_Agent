@@ -95,7 +95,7 @@ import {
 } from "../services/chatApi";
 import { getCachedMessages, setCachedMessages } from "../services/chatCache";
 import { useUserChannel, useThreadChannel, useOrgChannel } from "../hooks/useRealtimeChat";
-import { useOnlineUsers } from "../context/PresenceContext";
+import { useOnlineUsers, usePresenceLeft } from "../context/PresenceContext";
 import { useChatBlocks } from "../hooks/useChatBlocks";
 import { BlockedContactsView } from "../components/BlockedContactsView";
 
@@ -208,7 +208,7 @@ function ChatPageInner() {
   const [showBlocked, setShowBlocked] = useState(false);
   const { blocked, blockedIds, hiddenIds, block, unblock } = useChatBlocks(currentUserId, (e) => {
     // Someone blocked/unblocked me: reload so their profile details are masked/unmasked at once
-    if (e.by === "them") { loadOrgUsers(); loadThreads(); }
+    if (e.by === "them") { leftAtRef.current.delete(e.userId); loadOrgUsers(); loadThreads(); }
   });
   // Nobody on either side of a block sees the other online
   const visibleOnlineUsers = useMemo(
@@ -217,16 +217,31 @@ function ChatPageInner() {
   );
   // A person who was online and has just left: their "Last seen" is now. The contacts list was loaded earlier and
   // still has the time they left the time before, so a profile opened right after they went would show that old time.
-  const wasOnlineRef = useRef<Set<string>>(new Set());
-  useEffect(() => {
-    const left = [...wasOnlineRef.current].filter((id) => !visibleOnlineUsers.has(id) && !hiddenIds.has(id));
-    wasOnlineRef.current = new Set(visibleOnlineUsers);
+  // Only a leaving seen as it happened is "now": people found gone after this page's own connection came back
+  // (network drop, PC asleep) left at a time nobody here saw, so their real time is asked from the server.
+  // (leftAtRef: a contacts list loaded later never puts a person back behind the time they were seen leaving)
+  const leftAtRef = useRef<Map<string, string>>(new Map());
+  const usersLoadedAtRef = useRef(0);
+  usePresenceLeft((ids, exact) => {
+    const left = ids.filter((id) => !hiddenIds.has(id));
     if (!left.length) return;
+    if (!exact) {
+      if (Date.now() - usersLoadedAtRef.current > 60000) loadOrgUsers(true);
+      return;
+    }
     const now = new Date().toISOString();
+    left.forEach((id) => leftAtRef.current.set(id, now));
     setOrgUsers((prev) => prev.map((u) => (left.includes(u._id) ? { ...u, lastSeenAt: now } : u)));
-  }, [visibleOnlineUsers, hiddenIds]);
+  });
   const activeDmPartnerId = activeThread?.type === "dm" ? activeThread.otherUserId || null : null;
   const isActiveDmBlocked = !!activeDmPartnerId && blockedIds.has(activeDmPartnerId);
+  // The chat on screen is a copy of its row in the list. A person-to-person chat that was opened before the list
+  // knew who the other person is gets their id as soon as the list has it (its header's online dot needs it).
+  useEffect(() => {
+    if (!activeThread || activeThread.type !== "dm" || activeThread.otherUserId) return;
+    const row = threads.find((t) => t.id === activeThread.id);
+    if (row?.otherUserId) setActiveThread((prev) => (prev && prev.id === row.id && !prev.otherUserId ? { ...prev, otherUserId: row.otherUserId } : prev));
+  }, [threads, activeThread]);
 
   // -- Load Initial Data --
   useEffect(() => {
@@ -419,17 +434,28 @@ function ChatPageInner() {
     }
   }, [profileUserId, orgUsers, usersLoading]);
 
-  const loadOrgUsers = async () => {
-    setUsersLoading(true);
+  // (quiet: a refresh of a list already on screen, with no loading state)
+  const loadOrgUsers = async (quiet = false) => {
+    if (!quiet) setUsersLoading(true);
+    usersLoadedAtRef.current = Date.now();
     try {
       const data = await fetchOrgUsers();
-      setOrgUsers(data);
+      setOrgUsers(data.map((u) => {
+        const leftAt = leftAtRef.current.get(u._id);
+        return leftAt && (!u.lastSeenAt || leftAt > u.lastSeenAt) ? { ...u, lastSeenAt: leftAt } : u;
+      }));
     } catch (err) {
       console.error(err);
     } finally {
-      setUsersLoading(false);
+      if (!quiet) setUsersLoading(false);
     }
   };
+
+  // A profile shows the person's "Last seen" from the contacts list, loaded when Grids opened: opened hours later
+  // it showed a time hours old. Opening a profile asks for the list again (not more than twice a minute).
+  useEffect(() => {
+    if (profileUserId && Date.now() - usersLoadedAtRef.current > 30000) loadOrgUsers(true);
+  }, [profileUserId]);
 
   // -- Load Messages when Thread Selected --
   // Which chat the messages on screen belong to. Right after switching chats the screen still has the old chat's
@@ -659,6 +685,8 @@ function ChatPageInner() {
         const otherUser = orgUsers.find(u => u._id === userId);
         target = {
           ...thread,
+          // (the person's id: the online dot, View Profile and Block all look the person up by it)
+          otherUserId: thread.otherUserId || userId,
           name: otherUser?.name || "Loading...",
           avatar: otherUser?.profilePicture,
           unread: 0,

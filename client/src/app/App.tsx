@@ -57,12 +57,16 @@
 import { AppRouter } from "@/app/router";
 import { Toaster } from "@/components/marketing_ui/sonner";
 import { GlobalErrorBoundary } from "@/components/layout/GlobalErrorBoundary";
+import { PresenceProvider } from "@/features/chat/context/PresenceContext";
 
 export function App() {
   return (
     <GlobalErrorBoundary>
       <div className="bg-background text-foreground min-h-screen w-full">
-        <AppRouter />
+        {/* Who is online: a signed-in person counts on every page of Classgrid, and every page can show it */}
+        <PresenceProvider>
+          <AppRouter />
+        </PresenceProvider>
         {/* (none in the desktop app and Classgrid Code: the pop-up messages made the screen flash, and in Studio each one
             hid the browser panel while it showed; owner, 2026-11-04. The website keeps them) */}
         {import.meta.env.VITE_DESKTOP !== "1" && <Toaster />}

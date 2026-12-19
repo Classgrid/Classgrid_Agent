@@ -81,6 +81,7 @@ import { needsChatOnboarding, whatsappStepDone } from "../utils/chat-onboarding.
 import { liftEndedBlock } from "../utils/account-block.js";
 import { isOwnerEmail } from "../utils/owner-emails.js";
 import { sessionState, legacyTokenState, touchSession, noteLegacyUse, nameSessionIfUnnamed, sessionCheckAnswer, DEVICE_TICKET_PURPOSE } from "../services/user-session.service.js";
+import { dueToNote } from "../utils/last-seen.js";
 
 const JWT_SECRET = getJwtSecret();
 
@@ -353,6 +354,12 @@ export const isAuthenticated = async (req, res, next) => {
             // An older sign-in (no sid): listed in Settings > Devices from this request on, even if it never calls /me
             else if (!decoded.impersonatedBy && !decoded.isProvisional && !decoded.purpose && !decoded.internal) {
                 noteLegacyUse({ user, req, token, exp: decoded.exp, deviceOpts: { editor: decoded.client === "editor" } });
+            }
+            // The person is using Classgrid now: their "Last seen" (utils/last-seen.js), written at most once every
+            // 5 minutes and without holding up the answer. Never for support's "log in as" or the server's own token.
+            if (!decoded.impersonatedBy && !decoded.impersonation && !decoded.internal && !decoded.isProvisional && !decoded.purpose && dueToNote(user._id)) {
+                User.updateOne({ _id: user._id }, { $max: { lastSeen: new Date() } }, { timestamps: false })
+                    .catch((e) => console.error("[last seen] not saved:", e.message));
             }
             // Support's "log in as" token (super-admin.controller.js impersonateUser): /api/auth/me hands it back as it
             // is, never as one of the person's own sign-ins

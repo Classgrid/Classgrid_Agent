@@ -59,7 +59,6 @@ import { Navigate, Outlet, useLocation } from "react-router-dom";
 
 import { getLoginPathForPath, getRedirectPath, isInstitutionAdminRole } from "../auth-helpers";
 import { useCurrentUser } from "../queries/useCurrentUser";
-import { PresenceProvider } from "@/features/chat/context/PresenceContext";
 import { apiClient } from "@/lib/apiClient";
 import { OAUTH_CONSENT_PATH, peekOAuthConsentReturn, rememberOAuthConsentReturn } from "@/features/oauth/lib/oauthReturn";
 import { isChatHost } from "@/lib/chatHost";
@@ -232,10 +231,7 @@ export function RequireAuth() {
     }
   }
 
-  return (
-    <PresenceProvider userId={user?._id || null}>
-      <Outlet />
-    </PresenceProvider>
-  );
+  // (who is online is held for every page by the PresenceProvider in app/App.tsx, no longer only behind this check)
+  return <Outlet />;
 }
 

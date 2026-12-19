@@ -83,7 +83,10 @@ export function connectSocket(token: string): Socket {
 
   socket = io(BACKEND_URL, {
     ...(isMainDown() ? { path: RESCUE_SOCKET_PATH } : {}),
-    auth: { token },
+    // The newest sign-in token at every connection attempt (/api/auth/me renews it): with the first token kept, a
+    // page left open longer than that token's life could never connect again after a drop, so it got no live
+    // messages and its person's "Last seen" was never written
+    auth: (cb) => { lastToken = localStorage.getItem("token") || token; cb({ token: lastToken }); },
     transports: ["websocket", "polling"],
     reconnection: true,
     reconnectionAttempts: Infinity,   // NEVER give up reconnecting
@@ -102,6 +105,8 @@ export function connectSocket(token: string): Socket {
   });
   socket.on("connect_error", (err) => {
     console.warn("🔴 Socket.io connection error:", err.message);
+    // The server refused the token: the library stops trying by itself. Connect again once a newer token is there.
+    if (/Authentication error/i.test(err.message || "")) { connectWithNewToken(); return; }
     failedConnects += 1;
     if (failedConnects >= 2 && socket) {
       failedConnects = 0;
@@ -114,9 +119,27 @@ export function connectSocket(token: string): Socket {
 
   socket.on("disconnect", (reason) => {
     console.warn("🔌 Socket.io disconnected:", reason);
+    // Closed by the server: the library does not come back by itself from this one
+    if (reason === "io server disconnect") setTimeout(() => { if (socket && !socket.connected && !socket.active) socket.connect(); }, 5000);
   });
 
   return socket;
+}
+
+// The token of the last connection attempt, and the wait for a newer one after the server refused it
+let lastToken = "";
+let newTokenTimer: ReturnType<typeof setInterval> | null = null;
+function connectWithNewToken() {
+  if (newTokenTimer) return;
+  const refused = lastToken;
+  newTokenTimer = setInterval(() => {
+    const now = localStorage.getItem("token") || "";
+    if (!socket || socket.connected || !now) { clearInterval(newTokenTimer!); newTokenTimer = null; return; }
+    if (now === refused) return;
+    clearInterval(newTokenTimer!);
+    newTokenTimer = null;
+    socket.connect();
+  }, 30000);
 }
 
 /**

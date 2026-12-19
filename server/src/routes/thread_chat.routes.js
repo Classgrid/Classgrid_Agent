@@ -640,7 +640,27 @@ router.get('/', isAuthenticated, async (req, res) => {
         : { data: [] },
     ]);
 
-    const otherMembers = membersResult.data || [];
+    // (a failed read here used to turn every person-to-person chat into "User" with no id: no online dot, no profile.
+    // It is read once more; a list that still cannot name its people is not sent, as with the chats' own read above)
+    let membersRead = membersResult;
+    if (membersRead.error) {
+      membersRead = await sb.from('chat_thread_members').select('thread_id, user_id').in('thread_id', dmThreadIds).neq('user_id', userId);
+    }
+    if (membersRead.error) throw membersRead.error;
+    const otherMembers = membersRead.data || [];
+    // A chat whose other person deleted it on their side has lost that person's member row. Who they are is still
+    // in the chat's messages: without it the chat reads "User" and can never show them online.
+    const orphanDmIds = dmThreadIds.filter(id => !otherMembers.some(m => m.thread_id === id));
+    if (orphanDmIds.length > 0) {
+      const { data: senders } = await sb.from('chat_messages').select('thread_id, sender_id')
+        .in('thread_id', orphanDmIds).neq('sender_id', userId)
+        .order('created_at', { ascending: false }).limit(200);
+      (senders || []).forEach(s => {
+        if (/^[0-9a-fA-F]{24}$/.test(s.sender_id || '') && !otherMembers.some(m => m.thread_id === s.thread_id)) {
+          otherMembers.push({ thread_id: s.thread_id, user_id: s.sender_id });
+        }
+      });
+    }
     let groupInfoMap = {};
     (groupsResult.data || []).forEach(g => { groupInfoMap[g.id] = g; });
 
@@ -1106,7 +1126,9 @@ router.post('/dm/:userId', isAuthenticated, async (req, res) => {
         .eq('type', 'dm');
 
       if (dmThreads && dmThreads.length > 0) {
-        return res.json({ thread: dmThreads[0], isNew: false });
+        // (otherUserId: the chat's online dot and View Profile look the person up by it; the list gives it, and a
+        // chat opened from "New chat" before the list has it must have it too)
+        return res.json({ thread: { ...dmThreads[0], otherUserId: otherId }, isNew: false });
       }
     }
 
@@ -1141,7 +1163,7 @@ router.post('/dm/:userId', isAuthenticated, async (req, res) => {
     broadcastToChannel(`user:${myId}`, 'thread_updated', { threadId: newThread.id, action: 'new_group' });
     if (!dmBlock.blockedMe) broadcastToChannel(`user:${otherId}`, 'thread_updated', { threadId: newThread.id, action: 'new_group' });
 
-    res.status(201).json({ thread: newThread, isreturnDocument: 'after' });
+    res.status(201).json({ thread: { ...newThread, otherUserId: otherId }, isreturnDocument: 'after' });
   } catch (err) {
     console.error('DM create error:', err);
     res.status(500).json({ error: err.message });

@@ -87,6 +87,7 @@ import { primarySupabaseClient } from "../config/supabaseClient.js";
 import { canAccessSession } from "./ai-chat-grid.service.js";
 import { getSessionById } from "./ai-chat.service.js";
 import { sessionState, noteLegacyUse, DEVICE_TICKET_PURPOSE } from "./user-session.service.js";
+import { leftAt } from "../utils/last-seen.js";
 
 // Live Chat Analytics: push fresh numbers to the "superadmin:analytics" room every 20 s,
 // only while at least one super admin has the page open (the loop stops when the room is empty).
@@ -211,6 +212,10 @@ export const initSocket = (server, { path } = {}) => {
         if (socket.userId) {
             io.emit("platform_user_status_changed", { userId: socket.userId, isOnline: true });
         }
+        // When this connection last answered a ping: a connection that died without a goodbye is closed much later,
+        // and "Last seen" must then be the time it went quiet, not the time it was found (utils/last-seen.js leftAt)
+        let lastBeat = Date.now();
+        socket.conn?.on("heartbeat", () => { lastBeat = Date.now(); });
 
         // Ensure consumer group exists (catch if it already exists)
         if (orgId && redisClient) {
@@ -563,11 +568,14 @@ export const initSocket = (server, { path } = {}) => {
             });
             
             if (socket.userId) {
-                const now = new Date();
+                const now = leftAt(lastBeat);
+                // ($max: never back behind a newer time, written while the person went on using another app)
+                const save = () => User.findByIdAndUpdate(socket.userId, { $max: { lastSeen: now } });
                 try {
-                    await User.findByIdAndUpdate(socket.userId, { lastSeen: now });
+                    await save();
                 } catch (e) {
                     console.error("[Socket] Failed to update lastSeen:", e.message);
+                    setTimeout(() => save().catch((err) => console.error("[Socket] Failed to update lastSeen again:", err.message)), 5000);
                 }
                 io.emit("platform_user_status_changed", { userId: socket.userId, isOnline: false, lastSeen: now });
             }

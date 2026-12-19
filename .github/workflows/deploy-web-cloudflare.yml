@@ -70,11 +70,11 @@ jobs:
           SUPABASE_URL="$(get SUPABASE_CHAT_URL)"
           SUPABASE_KEY="$(get SUPABASE_CHAT_KEY)"
           if [ -z "$ACCOUNT" ]; then echo "::error::R2_ACCOUNT_ID (the Cloudflare account) is not in PRODUCTION_ENV."; exit 1; fi
-          if [ -n "$SUPABASE_KEY" ]; then
-            echo "::add-mask::$SUPABASE_KEY"
-            ROLE="$(KEY="$SUPABASE_KEY" node -e 'try { console.log(JSON.parse(Buffer.from(process.env.KEY.split(".")[1], "base64url").toString()).role || "") } catch { console.log("") }')"
-            if [ "$ROLE" != "anon" ]; then echo "::error::SUPABASE_CHAT_KEY is not the public (anon) key: it must never be built into the pages."; exit 1; fi
-          fi
+          # (a missing key stops the run, as in the desktop app's build: the website would go out showing nobody online)
+          if [ -z "$SUPABASE_KEY" ]; then echo "::error::SUPABASE_CHAT_KEY is not in PRODUCTION_ENV: the website could not show who is online."; exit 1; fi
+          echo "::add-mask::$SUPABASE_KEY"
+          ROLE="$(KEY="$SUPABASE_KEY" node -e 'try { console.log(JSON.parse(Buffer.from(process.env.KEY.split(".")[1], "base64url").toString()).role || "") } catch { console.log("") }')"
+          if [ "$ROLE" != "anon" ]; then echo "::error::SUPABASE_CHAT_KEY is not the public (anon) key: it must never be built into the pages."; exit 1; fi
           {
             echo "CLOUDFLARE_ACCOUNT_ID=$ACCOUNT"
             echo "VITE_SUPABASE_CHAT_URL=$SUPABASE_URL"
