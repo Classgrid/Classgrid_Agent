@@ -10,6 +10,9 @@
 //   - a turn stopped while its checks were still running is told at once
 //   - a blocked account, a person who is gone, a language Sonic does not hear, hearing that failed: the line ends
 //   - the ticket: one use, this person's socket only
+//   - as fast as the owner's test page: the words go to the phone the moment they are heard, before the turn; the
+//     turn's checks are read while the person speaks and handed to the turn; the words so far are shown while a long
+//     sentence is said; a phone that plays the voice in pieces is told to the turn
 // Run: node --experimental-test-module-mocks --test tests/voice-live.test.mjs
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
@@ -28,7 +31,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sound = (ms = 100) => Buffer.alloc(Math.round(24000 * 2 * ms / 1000)).toString("base64");
 
 // A talk with stand-ins. `answer(turn, line, api)` plays the voice turn; the default says one sentence with its voice.
-function talkWith({ answer = null, choices = { language: "en-IN", voice: "classgrid", model: "claude-opus-5-5" }, user = { _id: "u1", email: "a@b.c" }, block = null } = {}) {
+function talkWith({ answer = null, choices = { language: "en-IN", voice: "classgrid", model: "claude-opus-5-5" }, user = { _id: "u1", email: "a@b.c" }, block = null, more = {} } = {}) {
     const events = [], turns = [], settled = [], counted = [], logged = [];
     let ears = null, earsClosed = false, closedWith = null;
     const deps = {
@@ -52,6 +55,7 @@ function talkWith({ answer = null, choices = { language: "en-IN", voice: "classg
         },
         countUsd: (t) => counted.push(t),
         logUse: (row) => logged.push(row),
+        ...more,
     };
     const talk = createTalk({ emit: (e) => events.push(e), userId: "u1", issuedAtMs: 1000, website: false, choices, deps, onClosed: (r) => { closedWith = r; } });
     return { talk, events, turns, settled, counted, logged, ears: () => ears, earsClosed: () => earsClosed, closedWith: () => closedWith, types: () => events.map((e) => e.type) };
@@ -70,8 +74,10 @@ test("what was heard is answered by the voice turn, with the server's own words 
     assert.equal(turn.live, true);
     assert.ok(turn.heardSeconds >= 0.5 && turn.heardSeconds < 2, `the seconds are this server's own (${turn.heardSeconds})`);
     assert.equal(turn.user._id, "u1");
-    assert.deepEqual(t.types(), ["session", "heard", "text", "audio", "done", "end"]);
-    assert.ok(t.events.every((e) => e.turn === 1), "every event names its turn");
+    // (the words first, the moment they are heard, then the turn's own events)
+    assert.deepEqual(t.types(), ["partial", "session", "heard", "text", "audio", "done", "end"]);
+    assert.deepEqual(t.events[0], { type: "partial", text: "what is the capital of japan" });
+    assert.ok(t.events.slice(1).every((e) => e.turn === 1), "every event of the turn names its turn");
     assert.deepEqual(t.settled, ["u1"], "the turn's voice input is settled once");
     // The chat the first turn made is the next turn's chat
     t.ears().onHeard("and of france");
@@ -105,7 +111,7 @@ test("the person speaks while the answer plays: paused at once, dropped when the
     assert.equal(t.types().at(-1), "hold", "the phone pauses the answer the moment the person starts");
     t.ears().onSpeechEnd();
     t.ears().onHeard("wait stop");
-    assert.equal(t.types().at(-1), "interrupt");
+    assert.deepEqual(t.types().slice(-2), ["interrupt", "partial"], "the answer is dropped, and the new words are shown at once");
     assert.equal(t.turns[0].closed, true, "the model is stopped");
     assert.equal(t.turns.length, 1, "the new turn waits for the stopped one to be saved");
     await sleep(30);
@@ -115,7 +121,7 @@ test("the person speaks while the answer plays: paused at once, dropped when the
     assert.equal(t.turns.length, 2);
     assert.equal(t.turns[1].turn.body.text, "wait stop");
     assert.ok(t.turns[1].startedAt >= t.turns[0].finishedAt);
-    const after = t.events.slice(t.types().lastIndexOf("interrupt") + 1);
+    const after = t.events.slice(t.types().lastIndexOf("interrupt") + 1).filter((e) => e.type !== "partial");
     assert.ok(after.every((e) => e.turn === 2), "nothing more of the stopped turn reaches the phone");
     assert.deepEqual(t.settled, ["u1", "u1"]);
     t.talk.close();
@@ -156,7 +162,7 @@ test("the answer's own voice comes back through the microphone: not taken for th
     // A short word is never an echo, and so are the person's own words
     t.ears().onSpeechStart();
     t.ears().onHeard("no stop");
-    assert.equal(t.types().at(-1), "interrupt");
+    assert.deepEqual(t.types().slice(-2), ["interrupt", "partial"]);
     await sleep(20);
     assert.equal(t.turns.length, 2);
     t.talk.close();
@@ -275,9 +281,9 @@ test("the line ends: a blocked account, a language Sonic does not hear, hearing 
     blocked.ears().onHeard("hello");
     await sleep(20);
     assert.equal(blocked.turns.length, 0, "no turn for a blocked account");
-    assert.deepEqual(blocked.types(), ["error", "live_ended"]);
-    assert.equal(blocked.events[0].code, "USER_INACTIVE");
-    assert.equal(blocked.events[0].status, 403);
+    assert.deepEqual(blocked.types(), ["partial", "error", "live_ended"]);
+    assert.equal(blocked.events[1].code, "USER_INACTIVE");
+    assert.equal(blocked.events[1].status, 403);
     assert.equal(blocked.earsClosed(), true);
 
     const marathi = talkWith();
@@ -346,4 +352,88 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     assert.deepEqual(await start(mine, {}), { ok: false, code: "bad_ticket" });
     assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "mr-IN" }), { ok: false, code: "language" });
     mine.fire("disconnect");
+});
+
+test("the turn's checks are read while the person speaks, and handed to the turn that answers those words", async () => {
+    const prepared = [];
+    const t = talkWith({ more: { prepareTurn: (user, body) => { const early = { for: body, n: prepared.length + 1 }; prepared.push({ user, body, early }); return early; } } });
+    t.ears().onSpeechStart();
+    await sleep(10);
+    assert.equal(prepared.length, 1, "asked for the moment the person begins, long before the words");
+    assert.deepEqual(prepared[0].body, { sessionId: "", voice: "classgrid", language: "en-IN", speak: true, model: "claude-opus-5-5" });
+    assert.equal(prepared[0].user._id, "u1");
+    t.ears().onSpeechStart(); // (Sonic says "began" again in the same sentence: nothing is read twice)
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    assert.equal(prepared.length, 1);
+    assert.equal(t.turns[0].turn.early, prepared[0].early, "the turn gets what was read ahead");
+    assert.equal(typeof t.turns[0].turn.heardAt, "number");
+    // The first turn made the chat: what is read ahead next is for that chat
+    t.ears().onSpeechStart();
+    await sleep(10);
+    assert.equal(prepared.length, 2);
+    assert.equal(prepared[1].body.sessionId, "chat-1");
+    // ... and when a choice changes before the words come (another model), the turn reads its own
+    t.talk.set({ model: "claude-haiku-5-5" });
+    t.ears().onHeard("and of france");
+    await sleep(20);
+    assert.equal(t.turns[1].turn.early, null, "checks read for another model are not used");
+    assert.equal(t.turns[1].turn.body.model, "claude-haiku-5-5");
+    // Words that come with no "began" before them: the turn reads its own, as before
+    t.ears().onHeard("and of spain");
+    await sleep(20);
+    assert.equal(t.turns[2].turn.early, null);
+    t.talk.close();
+});
+
+test("a check read ahead that fails is the turn's to tell: the line does not break", async () => {
+    const t = talkWith({ more: { prepareTurn: () => { throw new Error("database is away"); } } });
+    t.ears().onSpeechStart();
+    await sleep(10);
+    t.ears().onHeard("hello there");
+    await sleep(20);
+    assert.equal(t.turns.length, 1, "the turn still runs");
+    assert.equal(t.turns[0].turn.early, null, "... and reads its own checks");
+    t.talk.close();
+});
+
+test("while the person speaks, their words so far are shown; never after the words themselves have come", async () => {
+    const asked = [];
+    let release = null;
+    const t = talkWith({ more: { wordsSoFar: async (pcm) => { asked.push(pcm.length); if (asked.length === 2) await new Promise((r) => { release = r; }); return asked.length === 1 ? "what is the capital" : "what is the capital of"; } } });
+    const piece = Buffer.alloc(3200).toString("base64"); // 100 ms of the microphone
+    for (let i = 0; i < 4; i++) t.talk.audio(piece); // (before Sonic says the person began)
+    t.ears().onSpeechStart();
+    for (let i = 0; i < 12; i++) t.talk.audio(piece);
+    await sleep(2100);
+    assert.equal(asked.length, 1, "asked about every two seconds");
+    assert.equal(asked[0], 16 * 3200, "the sound from just before the person began is in it: the first word");
+    assert.deepEqual(t.events.at(-1), { type: "partial", text: "what is the capital" });
+    for (let i = 0; i < 10; i++) t.talk.audio(piece);
+    await sleep(2000);
+    assert.equal(asked.length, 2);
+    // The whole sentence arrives while the second look is still being heard: its older words are not shown over it
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("what is the capital of japan");
+    release();
+    await sleep(30);
+    const partials = t.events.filter((e) => e.type === "partial").map((e) => e.text);
+    assert.deepEqual(partials, ["what is the capital", "what is the capital of japan"]);
+    await sleep(2100);
+    assert.equal(asked.length, 2, "nothing is asked once the person has stopped");
+    t.talk.close();
+});
+
+test("a phone that plays the voice in pieces: the turn is told", async () => {
+    const t = talkWith({ choices: { language: "en-IN", pieces: true } });
+    t.ears().onHeard("hello");
+    await sleep(20);
+    assert.equal(t.turns[0].turn.pieces, true);
+    const old = talkWith();
+    old.ears().onHeard("hello");
+    await sleep(20);
+    assert.equal(old.turns[0].turn.pieces, false, "an app that did not say so gets whole sentences, as before");
+    t.talk.close();
+    old.talk.close();
 });

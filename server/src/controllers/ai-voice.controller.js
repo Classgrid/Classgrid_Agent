@@ -79,7 +79,7 @@ import { canAccessSession, gridLabelMap } from "../services/ai-chat-grid.service
 import { hasEnoughTokens, deductTokens, chargeClaudeOnPlan, creditsAvailable } from "../services/ai-credits.service.js";
 import { chargeableTokens } from "../services/ai-token-pricing.js";
 import { planOf, newChatAllowed } from "../services/plan-limits.service.js";
-import { textToSpeech, elevenLabsEnabled, TTS_MODEL } from "../services/elevenlabs.service.js";
+import { textToSpeech, textToSpeechStream, elevenLabsEnabled, TTS_MODEL } from "../services/elevenlabs.service.js";
 import { voiceIdFor, speakerGenderNote } from "../services/voice-choices.js";
 import { isWebsite } from "../utils/client-app.js";
 import { spokenText, voiceReplyGate, countVoiceReply, chargeSpeech } from "./ai-speak.controller.js";
@@ -117,6 +117,10 @@ const HISTORY_DEPTH = 30; // every message after the chat's summary (it is rewri
 const HISTORY_MAX_CHARS = 60000;
 const LIVE_WAIT_MS = 90 * 1000; // how long the talk waits for ask_classgrid (as on the call)
 const PING_MS = 10 * 1000;
+// The voice sent in pieces (16-bit mono at 24 kHz): a fifth of a second of sound a piece. (ElevenLabs makes sound
+// about six times as fast as it is played, so a piece is full some 30 ms after its first byte; smaller pieces would
+// let the phone's speaker run dry between them on a slow connection.)
+const PIECE_BYTES = 9600;
 // The same notes the chat saves on an answer that did not finish (ai-chat.controller.js keepUnfinishedAnswer); the
 // chat history tells the AI about them on the next turn (ai-chat-history.service.js)
 const STOPPED_NOTE = "_(Stopped.)_";
@@ -212,10 +216,98 @@ function trimHistory(history) {
     return kept;
 }
 
+// The reads a voice turn's checks stand on (each one a database read), all asked for at the same time.
+function turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel }) {
+    const reads = {
+        // Fails closed: if the usage check itself errors, the turn is not run
+        // A turn starts whenever anything is left: no guess of its size refuses it (owner, 2026-11-16: limits
+        // stopped at 93 to 97 percent). The turn is charged its real usage, up to the limit.
+        check: hasEnoughTokens(userId, orgId, 1, { modelId: askedModel || "deepseek-v4-1-flash" }),
+        session: isNew ? null : getSessionById(sessionId).catch(() => null),
+        // The day's voice replies (a count that cannot be read leaves this turn without voice, never without an answer)
+        gate: wantsVoice && elevenLabsEnabled()
+            ? voiceReplyGate(user).catch((e) => { console.error("[voice turn] voice reply check failed:", e.message); return { allowed: false, body: { error: "The voice is not available right now, so this answer is text only.", code: "voice_unavailable" } }; })
+            : null,
+        chatsRefusal: isNew ? newChatRefusal(user, userEmail) : null,
+        grid: isNew ? null : gridLabelMap(sessionId).catch(() => null),
+        offModels: isVoiceModel(askedModel) ? disabledModels().catch(() => []) : [],
+        // (for every turn, not only one with a picked model: the plan's messages a day are checked below)
+        plan: planOf(user).catch(() => null),
+    };
+    // (a read that fails is told to the turn that waits for it; asked for ahead of a turn, it may fail before one does)
+    for (const read of Object.values(reads)) read?.catch?.(() => {});
+    return reads;
+}
+
+// Which model answers a turn of `model` today, and the switches that decide its stand-ins.
+// (the stand-in is never a Claude model the super admin switched off: the Claude feature flag and the Model
+// manager, read here whatever was picked; offModels is read only when a model was picked by name, so on Auto
+// Claude Haiku answered even with Haiku turned off)
+// Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
+// Cloudflare"): on a used-up day a Gemini model answers the turn in place of the Cloudflare model, and Claude Haiku
+// only when Gemini can't be used (claudeWhenCapped answers null while Gemini can). A turn whose picked model is
+// a Gemini model is not moved.
+// The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to
+// GCP DeepSeek, keep the same model"): on a used-up day a turn of Cloudflare's DeepSeek V4.1 Flash is answered by
+// that same model on Google Cloud, and by Gemini only when it can't be used there. A turn whose picked model is
+// one of Google Cloud's DeepSeek models is not on Cloudflare: it is not moved.
+async function answerRoute(model, offModels) {
+    let answerModel = model, claudeByCap = false;
+    const capSwitches = CLAUDE_CHAT_MODELS.has(answerModel) ? null
+        : await import("../services/cap-fallback.service.js").then((m) => m.claudeSwitches()).catch(() => ({ claudeOff: false, disabled: offModels || [] }));
+    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel)) {
+        const capFallback = await import("../services/cap-fallback.service.js");
+        const same = await capFallback.sameModelWhenCapped(answerModel, capSwitches || {}).catch(() => null);
+        const gemini = same ? null : await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
+        if (same) answerModel = same;
+        else if (gemini) answerModel = gemini;
+        else {
+            const stand = await capFallback.claudeWhenCapped("simple", capSwitches).catch(() => null);
+            if (stand) { answerModel = stand; claudeByCap = true; }
+        }
+    }
+    return { answerModel, capSwitches, claudeByCap };
+}
+
+const pickedOf = (askedModel, offModels) => (isVoiceModel(askedModel) && !(offModels || []).includes(askedModel) ? askedModel : "");
+const turnKey = (userId, body) => [String(userId), body?.sessionId ? String(body.sessionId).trim() : "", pickedDeepseek(typeof body?.model === "string" ? body.model.trim() : ""), body?.speak !== false].join("|");
+// How old a turn's prepared reads may be when its words arrive (a long sentence is asked for again while it is said)
+const EARLY_MAX_MS = 20000;
+
+/**
+ * A live turn's checks, asked for while the person is still speaking (owner, 2026-12-19: on the phone the answer
+ * began half a second later than on his test page, which checks nothing: every check was read only after the last
+ * word). The live line calls this when the person begins to speak and hands the result to answerVoiceTurn as
+ * `turn.early`; the turn then waits for nothing but the chat's newest messages and the day's message count. It is
+ * the same reads a turn does itself, as if its request had arrived that much sooner; a turn of another chat, model
+ * or person, or one that comes later than EARLY_MAX_MS, reads its own.
+ */
+export function prepareVoiceTurn(user, body = {}) {
+    const userId = String(user._id);
+    const userEmail = user.email || "";
+    const sessionId = body.sessionId ? String(body.sessionId).trim() : "";
+    const askedModel = pickedDeepseek(typeof body.model === "string" ? body.model.trim() : "");
+    const reads = turnReads({ user, userId, orgId: user.organization_id || null, userEmail, sessionId, isNew: !sessionId, wantsVoice: body.speak !== false, askedModel });
+    const early = {
+        key: turnKey(userId, body), at: Date.now(), reads,
+        inputGate: voiceInputAllowed(user),
+        counters: Promise.all([reads.plan, reads.offModels]).then(([plan, off]) => {
+            const picked = pickedOf(askedModel, off);
+            return picked && plan && CLAUDE_CHAT_MODELS.has(picked) && Number(plan.claude_credits_per_week) > 0 ? weekCounters(userId, user.ai_tokens).catch(() => null) : null;
+        }),
+        access: Promise.resolve(reads.session).then((session) => (session && userEmail ? canAccessSession(session, userEmail) : false)),
+        route: Promise.resolve(reads.offModels).then((off) => answerRoute(pickedOf(askedModel, off) || VOICE_MODEL, off)),
+    };
+    for (const read of [early.inputGate, early.counters, early.access, early.route]) read.catch(() => {});
+    return early;
+}
+
 // One voice turn (voiceTurn below runs it, and the live voice line: services/voice-live.service.js). `voiceInput` is
 // the turn's voice input (voice-input-limit.service.js voiceTurnInput): the seconds are counted here as they become
 // known, and the caller charges them once at the end.
-// `turn`: { user, body, io, website, live?, heardSeconds? }. `line` is where the turn's answer goes (httpLine below
+// `turn`: { user, body, io, website, live?, heardSeconds?, early?, pieces?, heardAt? }. `early`: prepareVoiceTurn's
+// reads; `pieces`: the phone plays a sentence's voice in pieces as it is made; `heardAt`: when the words arrived.
+// `line` is where the turn's answer goes (httpLine below
 // for the phone's POST, the live line's own for a talk held open): refuse(status, body) before anything was sent,
 // open(), write(event), onClose(fn), ended(), end().
 // A live turn (`turn.live`) was heard on the server (Amazon's Sonic): `body.text` and `turn.heardSeconds` are the
@@ -231,6 +323,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const userEmail = user.email || "";
     const cleanHeard = (t) => String(t || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
     let heard = cleanHeard(body.text);
+    const early = turn.live && turn.early && turn.early.key === turnKey(userId, body) && Date.now() - turn.early.at <= EARLY_MAX_MS ? turn.early : null;
     // The turn as sound (no text): its length is known now, its words once the speech to text has answered (it runs
     // at the same time as the checks below, so listening on the server costs the answer no extra wait)
     let pcm = null, audioSeconds = 0, inputGate = null, heardText = null, heardMs = null, heardBy = null;
@@ -268,7 +361,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     } else if (turn.live) {
         audioSeconds = Math.min(MAX_AUDIO_SECONDS, Math.max(0, Number(turn.heardSeconds) || 0));
         try {
-            inputGate = await voiceInputAllowed(user);
+            inputGate = await (early?.inputGate ?? voiceInputAllowed(user));
         } catch (e) {
             console.error("[voice turn] voice input check failed:", e.message);
             inputGate = { allowed: true }; // (a count that cannot be read never blocks)
@@ -291,23 +384,19 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // ── Before the answer: the same checks as a typed message, all at the same time (each is a database read) ──
     let check, session, gate, chatsRefusal, history, grid, offModels, plan;
     try {
+        // (a live turn's were asked for when the person began to speak: prepareVoiceTurn)
+        const reads = early?.reads ?? turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel });
         [check, session, gate, chatsRefusal, history, grid, offModels, plan] = await Promise.all([
-            // Fails closed: if the usage check itself errors, the turn is not run
-            // A turn starts whenever anything is left: no guess of its size refuses it (owner, 2026-11-16: limits
-            // stopped at 93 to 97 percent). The turn is charged its real usage, up to the limit.
-            hasEnoughTokens(userId, orgId, 1, { modelId: askedModel || "deepseek-v4-1-flash" }),
-            isNew ? null : getSessionById(sessionId).catch(() => null),
-            // The day's voice replies (a count that cannot be read leaves this turn without voice, never without an answer)
-            wantsVoice && elevenLabsEnabled()
-                ? voiceReplyGate(user).catch((e) => { console.error("[voice turn] voice reply check failed:", e.message); return { allowed: false, body: { error: "The voice is not available right now, so this answer is text only.", code: "voice_unavailable" } }; })
-                : null,
-            isNew ? newChatRefusal(user, userEmail) : null,
-            // (read while the chat's owner is checked, used only after that check passed)
+            reads.check,
+            reads.session,
+            reads.gate,
+            reads.chatsRefusal,
+            // (read while the chat's owner is checked, used only after that check passed; always read now: the answer
+            // before this turn is in it)
             isNew ? [] : getHistory(sessionId, HISTORY_DEPTH).catch(() => []),
-            isNew ? null : gridLabelMap(sessionId).catch(() => null),
-            isVoiceModel(askedModel) ? disabledModels().catch(() => []) : [],
-            // (for every turn, not only one with a picked model: the plan's messages a day are checked below)
-            planOf(user).catch(() => null),
+            reads.grid,
+            reads.offModels,
+            reads.plan,
         ]);
         // The words of a turn sent as sound (asked for above, while these checks ran)
         if (pcm) {
@@ -328,7 +417,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // Auto's DeepSeek V4.1 Flash (alone, no backup). A Claude model on a plan with Claude counts on the plan's Claude credits
     // (and Fable's share) and on the session window and the week, as in a typed chat (owner, 2026-11-21: the session
     // limit and the weekly limit are for every model; the Claude limit is only a cap inside them).
-    const picked = isVoiceModel(askedModel) && !(offModels || []).includes(askedModel) ? askedModel : "";
+    const picked = pickedOf(askedModel, offModels);
     // Cloudflare's free Neurons of the day are used up (the cap switch is on): Claude Haiku answers in place of a
     // Cloudflare model (services/cap-fallback.service.js). The system's choice, so it is counted on the person's
     // normal limits, never on the plan's weekly Claude credits.
@@ -342,7 +431,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const claudePooled = (model) => !claudeByCap && !claudeCredits && !!plan && CLAUDE_CHAT_MODELS.has(model) && Number(plan.claude_credits_per_week) !== 0 && check?.source === "weekly_free";
     if (picked) {
         const claudeLimited = !!plan && CLAUDE_CHAT_MODELS.has(picked) && Number(plan.claude_credits_per_week) > 0;
-        const counters = claudeLimited ? await weekCounters(userId, user.ai_tokens).catch(() => null) : null;
+        const counters = claudeLimited ? await (early?.counters ?? weekCounters(userId, user.ai_tokens).catch(() => null)) : null;
         const refusedModel = voiceModelRefusal({
             model: picked,
             isClaude: CLAUDE_CHAT_MODELS.has(picked),
@@ -371,7 +460,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const tokenSource = claudeCredits ? claudeCredits.source : check.source;
     if (!isNew) {
         if (!session) return refusal(line, 404, "This chat was not found.", "chat_not_found");
-        if (!userEmail || !(await canAccessSession(session, userEmail))) {
+        if (!userEmail || !(await (early?.access ?? canAccessSession(session, userEmail)))) {
             console.error(`[SECURITY] Unauthorized chat access attempt! User ${userEmail} tried to talk in session ${sessionId} owned by ${session.user_email}`);
             return refusal(line, 403, "You do not have permission to use this chat.", "not_your_chat");
         }
@@ -465,34 +554,15 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
     const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || "") });
     const messages = toVoiceMessages(trimHistory(history), said);
-    let answerModel = picked || VOICE_MODEL;
-    // (the stand-in is never a Claude model the super admin switched off: the Claude feature flag and the Model
-    // manager, read here whatever was picked; offModels above is read only when a model was picked by name, so on Auto
-    // Claude Haiku answered even with Haiku turned off)
-    const capSwitches = CLAUDE_CHAT_MODELS.has(answerModel) ? null
-        : await import("../services/cap-fallback.service.js").then((m) => m.claudeSwitches()).catch(() => ({ claudeOff: false, disabled: offModels || [] }));
-    // Gemini first (owner, 2026-12-03: "fix all fallbacks now to Gemini over Claude, chain Gemini - Claude -
-    // Cloudflare"): on a used-up day a Gemini model answers the turn in place of the Cloudflare model, and Claude Haiku
-    // only when Gemini can't be used (claudeWhenCapped answers null while Gemini can). A turn whose picked model is
-    // a Gemini model is not moved.
-    // The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to
-    // GCP DeepSeek, keep the same model"): on a used-up day a turn of Cloudflare's DeepSeek V4.1 Flash is answered by
-    // that same model on Google Cloud, and by Gemini only when it can't be used there. A turn whose picked model is
-    // one of Google Cloud's DeepSeek models is not on Cloudflare: it is not moved.
-    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel)) {
-        const capFallback = await import("../services/cap-fallback.service.js");
-        const same = await capFallback.sameModelWhenCapped(answerModel, capSwitches || {}).catch(() => null);
-        const gemini = same ? null : await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
-        if (same) answerModel = same;
-        else if (gemini) answerModel = gemini;
-        else {
-            const stand = await capFallback.claudeWhenCapped("simple", capSwitches).catch(() => null);
-            if (stand) { answerModel = stand; claudeByCap = true; }
-        }
-    }
+    // (which model answers today, and the switches for its stand-ins: answerRoute above)
+    const route = await (early?.route ?? answerRoute(picked || VOICE_MODEL, offModels));
+    let answerModel = route.answerModel;
+    const capSwitches = route.capSwitches;
+    if (route.claudeByCap) claudeByCap = true;
     let modelFailed = false; // the model could not answer (the turn ends with model_failed)
     const askModel = async ({ messages: conversation, noTools, onSentence, onText }) => {
         const ask = { system, tools: VOICE_TOOLS, messages: conversation, noTools, onSentence, onText, signal: abort.signal };
+        if (marks.asked === undefined) marks.asked = Date.now() - startedAt;
         try {
             try {
                 return CLAUDE_CHAT_MODELS.has(answerModel)
@@ -606,6 +676,47 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
         return whole;
     };
 
+    // The same voice, sent as it is made (a phone that plays a sentence's sound in pieces: `turn.pieces`): the first
+    // words are heard while ElevenLabs is still making the rest of the sentence (owner, 2026-12-19: his test page
+    // played ElevenLabs' stream and "felt like a chat"; the phone waited for each whole sentence). A piece is whole
+    // 16-bit samples, PIECE_BYTES of them at a time; what is left at the sentence's end goes out as the last piece.
+    const speakPieces = async (sentence, onPiece) => {
+        const words = spokenText(sentence);
+        if (!words) return;
+        let sent = false, kept = Buffer.alloc(0);
+        const give = (all) => {
+            const whole = kept.length - (kept.length % 2);
+            if (!whole || (!all && whole < PIECE_BYTES)) return;
+            const out = kept.subarray(0, whole);
+            kept = kept.subarray(whole);
+            sent = true;
+            spokenSeconds += out.length / 2 / VOICE_AUDIO.sampleRate;
+            onPiece(out);
+        };
+        const read = async (id) => {
+            for await (const piece of await textToSpeechStream(words, { voiceId: id, outputFormat: VOICE_AUDIO.format, timeoutMs: 20000, signal: abort.signal })) {
+                kept = kept.length ? Buffer.concat([kept, piece]) : piece;
+                give(false);
+            }
+        };
+        try {
+            try {
+                await read(voiceId);
+            } catch (voiceErr) {
+                // (a sentence already being heard is not started again in another voice)
+                if (sent || voiceId === classgridVoice || abort.signal.aborted) throw voiceErr;
+                console.error(`[voice turn] voice ${body.voice} failed, using Classgrid's voice:`, voiceErr.message);
+                voiceId = classgridVoice; // (the sentences after this one too)
+                kept = Buffer.alloc(0);
+                await read(classgridVoice);
+            }
+        } catch (e) {
+            if (!abort.signal.aborted) voiceError = String(e.message).slice(0, 500);
+            throw e;
+        }
+        give(true);
+    };
+
     // ── The tools: the full Agent, as this user, through the normal chat route (its own checks, credits and saved
     // chat), as on the call ──
     const runTool = async (tool, { cutOff }) => {
@@ -685,7 +796,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                 metadata: { characters: turn.spoken.characters, sentences: turn.spoken.sentences, failed: turn.spoken.failed, cut: turn.spoken.cut, voiceTurn: true, messageId: String(messageId || "") },
             }).catch(() => {});
         }
-        console.log(`[voice turn] ${used.model || "no model"} for ${userEmail || userId}: ${pcm ? `heard ${audioSeconds.toFixed(1)} s of sound in ${heardMs ?? "-"} ms, ` : ""}first text +${marks.text ?? "-"} ms, first voice +${marks.audio ?? "-"} ms, ${turn.spoken.sentences} sentence(s), ${turn.steps.length} tool(s), ${used.credits} credits, ${Date.now() - startedAt} ms${turn.aborted ? " (stopped)" : failed ? " (failed)" : ""}`);
+        console.log(`[voice turn] ${used.model || "no model"} for ${userEmail || userId}: ${pcm ? `heard ${audioSeconds.toFixed(1)} s of sound in ${heardMs ?? "-"} ms, ` : ""}${turn.live ? `live${early ? ", checks read ahead" : ""}${turn.pieces ? ", voice in pieces" : ""}, began ${typeof turn.heardAt === "number" ? startedAt - turn.heardAt : "-"} ms after the words, ` : ""}model asked +${marks.asked ?? "-"} ms, first text +${marks.text ?? "-"} ms, first voice +${marks.audio ?? "-"} ms, ${turn.spoken.sentences} sentence(s), ${turn.steps.length} tool(s), ${used.credits} credits, ${Date.now() - startedAt} ms${turn.aborted ? " (stopped)" : failed ? " (failed)" : ""}`);
         return {
             sessionId, messageId,
             usage: { model: used.model, inputTokens: used.input, outputTokens: used.output, credits: used.credits, rounds: turn.rounds.length, spokenSentences: turn.spoken.sentences, spokenCharacters: turn.spoken.characters, voiceReply: spoke, ms: Date.now() - startedAt },
@@ -695,7 +806,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
 
     try {
         await Promise.all([
-            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn ? speak : null, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000 }),
+            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn && !turn.pieces ? speak : null, speakStream: voiceOn && turn.pieces ? speakPieces : null, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000 }),
             setup,
         ]);
     } catch (err) {

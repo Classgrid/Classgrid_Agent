@@ -315,3 +315,46 @@ test("a model failure is passed on with what was already said", async () => {
     );
     assert.equal(events.some((e) => e.type === "done"), false);
 });
+
+test("the voice in pieces: each piece goes out as it is made, a later sentence's pieces wait for the one before it", async () => {
+    const events = [];
+    const { askModel } = stubModel([{ pieces: ["First one here. ", "Second one here."] }]);
+    const turn = await runVoiceTurn({
+        messages: [{ role: "user", content: "say two things" }], askModel, runTool: async () => ({ content: "" }),
+        // The second sentence's voice is ready long before the first one's last piece
+        speakStream: async (sentence, onPiece) => {
+            if (sentence.startsWith("First")) { await sleep(20); onPiece(Buffer.from("f1")); await sleep(60); onPiece(Buffer.from("f2")); }
+            else { await sleep(5); onPiece(Buffer.from("s1")); await sleep(5); onPiece(Buffer.from("s2")); }
+        },
+        send: (e) => events.push({ ...e, at: Date.now() }),
+    });
+    const audio = events.filter((e) => e.type === "audio");
+    assert.deepEqual(audio.map((e) => [e.index, e.part, Buffer.from(e.data, "base64").toString()]), [[0, 0, "f1"], [0, 1, "f2"], [1, 0, "s1"], [1, 1, "s2"]]);
+    assert.ok(audio[1].at - audio[0].at >= 40, "the first piece did not wait for the sentence to be whole");
+    assert.deepEqual(audio.map((e) => e.text), ["First one here.", "First one here.", "Second one here.", "Second one here."]);
+    assert.equal(turn.spoken.sentences, 2);
+    assert.equal(events.at(-1).type, "done");
+});
+
+test("the voice in pieces: a sentence with no sound keeps its place, and nothing is sent once the phone has left", async () => {
+    const events = [];
+    const { askModel } = stubModel([{ pieces: ["Broken one. ", "Good one."] }]);
+    const turn = await runVoiceTurn({
+        messages: [{ role: "user", content: "hi" }], askModel, runTool: async () => ({ content: "" }),
+        speakStream: async (sentence, onPiece) => { if (sentence.startsWith("Broken")) throw new Error("voice failed"); onPiece(Buffer.from("ok")); },
+        send: (e) => events.push(e),
+    });
+    const audio = events.filter((e) => e.type === "audio");
+    assert.deepEqual(audio.map((e) => [e.index, e.failed === true, e.part]), [[0, true, undefined], [1, false, 0]]);
+    assert.deepEqual([turn.spoken.sentences, turn.spoken.failed], [1, 1]);
+
+    let closed = false;
+    const sent = [];
+    const gone = stubModel([{ pieces: ["One sentence here."] }]);
+    await runVoiceTurn({
+        messages: [{ role: "user", content: "hi" }], askModel: gone.askModel, runTool: async () => ({ content: "" }), isClosed: () => closed,
+        speakStream: async (_s, onPiece) => { onPiece(Buffer.from("a1")); await sleep(20); closed = true; onPiece(Buffer.from("a2")); },
+        send: (e) => sent.push(e),
+    });
+    assert.deepEqual(sent.filter((e) => e.type === "audio").map((e) => e.part), [0], "the piece made after the person spoke is not sent");
+});

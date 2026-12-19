@@ -16,7 +16,8 @@ import assert from "node:assert/strict";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], dailyTaken: 0 };
 const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null };
-const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken"]) log[k] = []; log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null }); };
+const reads = { tokens: 0, input: 0, plan: 0, history: 0, session: 0 }; // how many times each check was read
+const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken"]) log[k] = []; log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
 
 const named = (path, namedExports, defaultExport) => mock.module(path, { namedExports, ...(defaultExport !== undefined ? { defaultExport } : {}) });
 const model = { updateOne: () => ({ catch() {} }), findById: () => ({ select: () => ({ lean: () => ({ catch: async () => null }) }) }), create: async () => ({}) };
@@ -27,21 +28,26 @@ named("../src/config/redis.js", {}, { incr: async () => 1, expire: async () => 1
 named("../src/services/ai-chat.service.js", {
     createSession: async () => ({ id: "chat-new" }),
     saveMessage: async (sessionId, role, content) => { log.saved.push({ sessionId, role, content }); return { id: `m${log.saved.length}` }; },
-    getSessionById: async () => knobs.session,
+    getSessionById: async () => { reads.session++; return knobs.session; },
     memoryText: () => "",
 });
-named("../src/services/ai-chat-history.service.js", { getHistory: async () => [], appendToHistory: async (sessionId, role, content) => { log.history.push({ sessionId, role, content }); } });
+named("../src/services/ai-chat-history.service.js", { getHistory: async () => { reads.history++; return []; }, appendToHistory: async (sessionId, role, content) => { log.history.push({ sessionId, role, content }); } });
 named("../src/services/ai-chat-grid.service.js", { canAccessSession: async () => true, gridLabelMap: async () => null });
 named("../src/services/ai-credits.service.js", {
-    hasEnoughTokens: async () => (knobs.tokensOk ? { allowed: true, source: "weekly_free" } : { allowed: false, reason: "Insufficient tokens." }),
+    hasEnoughTokens: async () => { reads.tokens++; return knobs.tokensOk ? { allowed: true, source: "weekly_free" } : { allowed: false, reason: "Insufficient tokens." }; },
     deductTokens: async () => ({ success: true, remaining: 1, type: "weekly_free" }),
     chargeClaudeOnPlan: async () => ({ success: true }),
     creditsAvailable: async () => null,
     weekCounters: async () => null,
 });
 named("../src/services/ai-token-pricing.js", { chargeableTokens: () => 10 });
-named("../src/services/plan-limits.service.js", { planOf: async () => null, newChatAllowed: async () => ({ ok: true }) });
-named("../src/services/elevenlabs.service.js", { textToSpeech: async (words) => { log.spoken.push(words); return Buffer.alloc(4800); }, elevenLabsEnabled: () => true, TTS_MODEL: "eleven_v4_turbo" });
+named("../src/services/plan-limits.service.js", { planOf: async () => { reads.plan++; return null; }, newChatAllowed: async () => ({ ok: true }) });
+named("../src/services/elevenlabs.service.js", {
+    textToSpeech: async (words) => { log.spoken.push(words); return Buffer.alloc(4800); },
+    // (ElevenLabs' stream: uneven pieces, one of them an odd number of bytes)
+    textToSpeechStream: async (words) => { log.spoken.push(`stream:${words}`); return (async function* pieces() { yield Buffer.alloc(1001); yield Buffer.alloc(4000); yield Buffer.alloc(6000); yield Buffer.alloc(9000); yield Buffer.alloc(301); })(); },
+    elevenLabsEnabled: () => true, TTS_MODEL: "eleven_v4_turbo",
+});
 named("../src/services/voice-choices.js", { voiceIdFor: () => "voice-1", speakerGenderNote: () => "" });
 named("../src/controllers/ai-speak.controller.js", { spokenText: (s) => String(s || "").trim(), voiceReplyGate: async () => ({ allowed: true, maxChars: 4000 }), countVoiceReply: () => {}, chargeSpeech: () => {} });
 named("../src/controllers/ai-chat.controller.js", { generateSessionTitle: async () => {}, touchChat: () => {}, TITLE_REFRESH_EVERY: 5, CF_PICKER_MODELS: new Map(), MODEL_DISPLAY_NAMES: {} });
@@ -60,7 +66,7 @@ named("../src/services/cf-neuron-cap.service.js", { isCfNeuronCapError: () => fa
 named("../src/services/llm-stream-anthropic.js", { CLAUDE_CHAT_MODELS: new Set(["claude-opus-5-5"]) });
 named("../src/services/model-access.service.js", { disabledModels: async () => [], fableAccess: async () => ({ unlocked: false }), isFableModel: () => false, planAllowsModel: () => true });
 named("../src/services/voice-input-limit.service.js", {
-    voiceInputAllowed: async () => (knobs.inputAllowed ? { allowed: true } : { allowed: false, error: "You've used today's voice minutes." }),
+    voiceInputAllowed: async () => { reads.input++; return knobs.inputAllowed ? { allowed: true } : { allowed: false, error: "You've used today's voice minutes." }; },
     voiceTurnInput: () => ({ check: () => {}, count: (s) => log.counted.push(s), settle: () => { log.settled++; } }),
     chargeListening: (_u, _g, seconds) => log.charged.push(seconds),
     pcmToWav: (b) => b,
@@ -75,7 +81,7 @@ named("../src/services/socket.service.js", { getIO: () => null });
 named("../src/services/sonic-ears.service.js", { sonicHears: (c) => !String(c || "").startsWith("mr"), sonicReady: async () => true, sonicUsd: () => 0, SONIC_USAGE_MODEL: "nova-2-sonic", openEars: () => ({ audio() {}, close() {} }) });
 named("../src/services/bedrock-spend.service.js", { bedrockCapReached: async () => false, countBedrockUsd: async () => 0 });
 
-const { voiceTurn, answerVoiceTurn, voiceLiveStart } = await import("../src/controllers/ai-voice.controller.js");
+const { voiceTurn, answerVoiceTurn, voiceLiveStart, prepareVoiceTurn } = await import("../src/controllers/ai-voice.controller.js");
 const { createTalk } = await import("../src/services/voice-live.service.js");
 
 const user = { _id: "u1", email: "nikita@example.com", name: "Nikita", organization_id: null, ai_tokens: {} };
@@ -246,14 +252,19 @@ test("the live line end to end: Sonic's words in, the real turn's events out, an
         accessBlock: async () => null,
         voiceTurnInput: () => input(),
         answerVoiceTurn,
+        prepareTurn: prepareVoiceTurn,
     };
     const talk = createTalk({ emit: (e) => events.push(e), io, userId: "u1", choices: { language: "hi-IN", voice: "classgrid" }, deps });
     ears.onSpeechStart();
+    await sleep(10);
+    assert.deepEqual([reads.tokens, reads.input, reads.plan], [1, 1, 1], "the checks are read when the person begins to speak");
     ears.onSpeechEnd();
     ears.onHeard("जापान की राजधानी क्या है");
     await sleep(60);
-    assert.deepEqual(events.map((e) => e.type), ["session", "heard", "text", "audio", "done", "end"]);
-    assert.ok(events.every((e) => e.turn === 1));
+    assert.deepEqual([reads.tokens, reads.input, reads.plan], [1, 1, 1], "... and the turn reads none of them again");
+    assert.deepEqual(events.map((e) => e.type), ["partial", "session", "heard", "text", "audio", "done", "end"]);
+    assert.deepEqual(events[0], { type: "partial", text: "जापान की राजधानी क्या है" }, "the words are on the phone before the turn");
+    assert.ok(events.slice(1).every((e) => e.turn === 1));
     assert.match(log.asked[0].system, /The user picked Hindi/);
     // The next turn is in the chat the first one made, and is stopped by the person speaking again
     knobs.session = { id: "chat-new", user_email: user.email, ended: false };
@@ -286,4 +297,54 @@ test("the ticket request: live for a language Sonic hears, the phone's own way f
     assert.deepEqual(await ask({ socketId: "abc123", language: "en-IN" }, { isImpersonating: true }), { live: false, reason: "unavailable" });
     knobs.inputAllowed = false;
     assert.deepEqual(await ask({ socketId: "abc123", language: "en-IN" }), { live: false, reason: "unavailable" });
+});
+
+test("a live turn with its checks read ahead: nothing is read twice, the chat's newest messages are read at the turn, and a refusal is still a refusal", async () => {
+    reset();
+    knobs.session = { id: "chat-7", user_email: user.email, ended: false };
+    const body = { sessionId: "chat-7", language: "en-IN", speak: true, model: "" };
+    const early = prepareVoiceTurn(user, body);
+    await sleep(10);
+    assert.deepEqual([reads.tokens, reads.input, reads.plan, reads.session, reads.history], [1, 1, 1, 1, 0]);
+    let out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, early, body: { ...body, text: "hello" } }, out.line, input());
+    assert.deepEqual(out.events.map((e) => e.type), ["session", "heard", "text", "audio", "done"]);
+    assert.deepEqual([reads.tokens, reads.input, reads.plan, reads.session], [1, 1, 1, 1], "read once, ahead");
+    assert.equal(reads.history, 1, "the chat's messages are read when the turn runs: the answer before it is in them");
+    assert.equal(log.dailyTaken, 0, "(no plan: no message of the day is taken)");
+
+    // Checks read for another chat, or a POST's turn: not used
+    reset();
+    knobs.session = { id: "chat-8", user_email: user.email, ended: false };
+    out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, early, body: { ...body, sessionId: "chat-8", text: "hello" } }, out.line, input());
+    assert.deepEqual([reads.tokens, reads.input, reads.plan], [1, 1, 1], "the turn read its own");
+
+    // The usage is used up: the checks read ahead refuse the turn in the same words
+    reset();
+    knobs.tokensOk = false;
+    const refused = prepareVoiceTurn(user, { language: "en-IN" });
+    out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, early: refused, body: { language: "en-IN", text: "hello" } }, out.line, input());
+    assert.equal(out.refused.code, "ai_quota_exceeded");
+    assert.equal(log.asked.length, 0);
+});
+
+test("a live turn for a phone that plays pieces: the sentence's voice goes out as ElevenLabs makes it, in whole samples", async () => {
+    reset();
+    const out = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, pieces: true, body: { text: "what is the capital of japan", speak: true } }, out.line, input());
+    assert.deepEqual(log.spoken, ["stream:Tokyo is the capital of Japan."], "ElevenLabs' stream is read, not the whole sentence");
+    const audio = out.events.filter((e) => e.type === "audio");
+    const sizes = audio.map((e) => Buffer.from(e.data, "base64").length);
+    assert.deepEqual(audio.map((e) => e.part), [0, 1]);
+    assert.deepEqual(sizes, [11000, 9302], "a piece from a fifth of a second of sound on, an odd byte carried to the next piece, the rest at the end");
+    assert.ok(audio.every((e) => e.index === 0 && e.text === "Tokyo is the capital of Japan." && e.sampleRate === 24000));
+    assert.deepEqual(out.events.map((e) => e.type), ["session", "heard", "text", "audio", "audio", "done"]);
+    // An app that does not: one whole sentence, as before
+    reset();
+    const whole = liveLine();
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "hello", speak: true } }, whole.line, input());
+    assert.deepEqual(whole.events.filter((e) => e.type === "audio").map((e) => e.part), [undefined]);
+    assert.deepEqual(log.spoken, ["Tokyo is the capital of Japan."]);
 });

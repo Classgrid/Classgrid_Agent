@@ -94,6 +94,27 @@ export async function textToSpeech(text, { voiceId = classgridVoiceId(), modelId
 }
 
 /**
+ * Speech from text as it is made: the audio's bytes in pieces, the first of them long before the whole sentence is
+ * ready (the phone's live voice plays each piece as it comes: owner, 2026-12-19, "the same behaviour as the test
+ * page", which read ElevenLabs' stream). Same voice, model and formats as textToSpeech. Returns an async iterable of
+ * Buffers; `signal` stops it.
+ */
+export async function textToSpeechStream(text, { voiceId = classgridVoiceId(), modelId = TTS_MODEL, outputFormat = "mp3_44100_128", language, timeoutMs = 30000, signal = null } = {}) {
+    const spoken = String(text || "").trim();
+    if (!spoken) return (async function* nothing() {})();
+    const stop = signal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), signal]) : AbortSignal.timeout(timeoutMs);
+    const res = await withKeys("text to speech", (key) => fetch(`${BASE}/text-to-speech/${encodeURIComponent(voiceId)}/stream?output_format=${encodeURIComponent(outputFormat)}`, {
+        method: "POST",
+        headers: { "xi-api-key": key, "Content-Type": "application/json" },
+        body: JSON.stringify({ text: spoken, model_id: modelId, ...(language ? { language_code: language } : {}) }),
+        signal: stop,
+    }));
+    return (async function* pieces() {
+        for await (const piece of res.body) yield Buffer.from(piece);
+    })();
+}
+
+/**
  * Text from audio (any common audio or video format; `mimeType` and `fileName` only help the upload). `language` is an
  * ISO 639-1/639-3 code; without it the language is detected. Returns { text, languageCode, seconds }.
  */

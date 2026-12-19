@@ -13,7 +13,8 @@
 // turn's request passes, and each turn is checked again (the person's row, a blocked account, maintenance).
 //
 // The socket's events
-//   phone → server   voice:start { ticket, sessionId?, model?, voice?, language?, speak? }   ack { ok, code? }
+//   phone → server   voice:start { ticket, sessionId?, model?, voice?, language?, speak?, pieces? }   ack { ok, code? }
+//                                 (pieces: this app plays a sentence's voice in pieces as it is made)
 //                    voice:audio  base64 (or bytes) of 16 kHz 16-bit mono sound, about 100 ms a piece
 //                    voice:set    { sessionId?, model?, voice?, language?, speak? }   a choice changed in the talk
 //                    voice:barge  the person stopped the answer by hand
@@ -21,7 +22,9 @@
 //   server → phone   voice:event  one object, `type`:
 //                      the turn's own (as the POST's stream: session, heard, notice, text, audio, tool, done, error),
 //                      each with `turn` (the turn's number in this talk), then { type: "end", turn }
-//                      partial   { text }   the words so far of a long sentence that is still being said
+//                      partial   { text }   the words so far of what is being said (about every two seconds while
+//                                           the person speaks), then all of them the moment they are heard, before
+//                                           the turn's own events
 //                      hold      the person began to speak while an answer may be playing: the phone pauses it
 //                      resume    ... and it was nothing (a cough, the answer's own echo): the phone plays on
 //                      interrupt the person said something: whatever is playing or being written is dropped
@@ -29,6 +32,15 @@
 //
 // Interrupting, like a person does (the owner's test page, the same day): the answer is paused the moment the person
 // starts to speak and dropped when their words arrive; a sound with no words in it costs the answer nothing.
+//
+// As fast as his test page (owner, the same night: "you must do the same behaviour"; on the phone the words showed
+// late and the answer began later than on the page, which checks nothing and reads no chat):
+//   - the words go to the phone the moment Sonic has them, before any check of the turn;
+//   - the turn's checks are read while the person is still speaking (ai-voice.controller.js prepareVoiceTurn), so the
+//     model is asked as soon as the last word is heard;
+//   - while the person speaks, their words so far are shown about every two seconds (Sonic gives words only when a
+//     sentence is over; the phone's own turn-by-turn hearing showed them this way since 2026-12-14);
+//   - a phone that can (`pieces`) gets each sentence's voice as it is made, not when the whole sentence is ready.
 import crypto from "node:crypto";
 import redis from "../config/redis.js";
 
@@ -45,6 +57,15 @@ const IDLE_END_MS = 10 * 60 * 1000; // nothing said for this long: the line is c
 const MAX_HEARD_CHARS = 4000;
 const NO_WORDS = /^[\s.,!?…\-]*$/;
 const HEARD_SECONDS_MAX = 60;
+const EARLY_AGAIN_MS = 8000; // a turn's checks read ahead are read again when they are this old and the person still speaks
+const EARLY_MAX_MS = 20000; // ... and are not used when they are older than this
+const SOFAR_EVERY_MS = 2000; // the words so far, while the person speaks
+const SOFAR_MIN_BYTES = 32000; // (from a second of sound on)
+const SOFAR_MAX = 15; // at most this many times for one turn
+const SOFAR_WAIT_MS = 6000;
+const BEFORE_BYTES = 19200; // the sound kept from just before Sonic says the person began (0.6 s): the first word is in it
+const SOUND_MAX_BYTES = 32000 * HEARD_SECONDS_MAX;
+const SOUND_STALE_MS = 3000; // sound that was never followed by words is dropped when the person speaks again this much later
 
 /** A ticket for one socket to open one live talk. Kept in Redis: the request and the socket can be on two processes. */
 export async function makeLiveTicket({ userId, socketId, issuedAtMs = null, website = false }) {
@@ -81,12 +102,13 @@ const cleanChoices = (o, before = {}) => {
             if (v !== undefined) next[key] = v;
         }
         if (typeof o.speak === "boolean") next.speak = o.speak;
+        if (typeof o.pieces === "boolean") next.pieces = o.pieces;
     }
     return next;
 };
 
 async function realDeps() {
-    const [ears, auth, input, controller, { default: User }, spend, { default: AiUsageLog }] = await Promise.all([
+    const [ears, auth, input, controller, { default: User }, spend, { default: AiUsageLog }, eleven, heardWords] = await Promise.all([
         import("./sonic-ears.service.js"),
         import("../middleware/auth.middleware.js"),
         import("./voice-input-limit.service.js"),
@@ -94,6 +116,8 @@ async function realDeps() {
         import("../models/User.js"),
         import("./bedrock-spend.service.js"),
         import("../models/AiUsageLog.js"),
+        import("./elevenlabs.service.js"),
+        import("./voice-heard.js"),
     ]);
     return {
         openEars: ears.openEars,
@@ -103,6 +127,12 @@ async function realDeps() {
         accessBlock: async (user, issuedAtMs) => auth.getUserAccessBlock(user, { ...(typeof issuedAtMs === "number" ? { issuedAtMs } : {}), settings: await auth.keptSettings() }),
         voiceTurnInput: input.voiceTurnInput,
         answerVoiceTurn: controller.answerVoiceTurn,
+        prepareTurn: controller.prepareVoiceTurn,
+        // The words so far of sound that is still being said (16 kHz 16-bit mono): spoken words only, "" for none.
+        // ElevenLabs alone: these words are only shown, so no second service is asked when it cannot
+        wordsSoFar: eleven.elevenLabsEnabled()
+            ? async (pcm) => heardWords.spokenWords((await eleven.speechToText(input.pcmToWav(pcm, 16000), { mimeType: "audio/wav", tagAudioEvents: false, timeoutMs: SOFAR_WAIT_MS }))?.text, "elevenlabs")
+            : null,
         // Sonic's cost: on the month's Amazon count as it is used, and one line in the usage log when the talk ends
         countUsd: (tokens) => spend.countBedrockUsd(ears.sonicUsd(tokens)).catch(() => 0),
         logUse: ({ user, tokens, seconds, turns }) => AiUsageLog.create({
@@ -126,7 +156,11 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     let held = false, resumeTimer = null, holdTimer = null, idleTimer = null;
     let falseHolds = 0, noHoldUntil = 0;
     let speechStartedAt = 0, lastUser = null;
-    let pending = []; // what was heard and not yet given to a turn: { heard, seconds }
+    let pending = []; // what was heard and not yet given to a turn: { heard, seconds, at }
+    let early = null; // the next turn's checks, read while the person speaks: { key, at, user, block, reads }
+    // The sound of what is being said now (for its words so far), and the last moment of sound before it
+    let sound = [], soundBytes = 0, before = [], beforeBytes = 0, speaking = false, quietAt = 0;
+    let sofarTimer = null, sofarBusy = false, sofarCount = 0, saying = 0;
     const playing = (slack = 0) => Date.now() < playingUntil + slack;
     let chain = Promise.resolve();
     const openedAt = Date.now();
@@ -143,6 +177,43 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + NO_HOLD_MS; }
         }
     };
+    const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "" });
+    // The turn that is coming: the person's row, a blocked account, and the turn's own checks are read now
+    const prepare = () => {
+        if (closed || !deps.prepareTurn) return;
+        const body = bodyNow();
+        const key = JSON.stringify(body);
+        if (early && early.key === key && Date.now() - early.at < EARLY_AGAIN_MS) return;
+        const user = Promise.resolve().then(() => deps.loadUser(userId));
+        const mine = {
+            key, at: Date.now(), user,
+            block: user.then((u) => (u ? deps.accessBlock(u, issuedAtMs) : null)),
+            reads: user.then((u) => (u ? deps.prepareTurn(u, body) : null)),
+        };
+        // (one that fails is told to the turn that waits for it)
+        for (const read of [mine.user, mine.block, mine.reads]) read.catch(() => {});
+        early = mine;
+    };
+    const stopSoFar = () => { clearInterval(sofarTimer); sofarTimer = null; };
+    const dropSound = () => { sound = []; soundBytes = 0; sofarCount = 0; saying++; };
+    // The words so far: never of the answer's own voice (a phone that hears its speaker), never after the words came
+    const soFar = async () => {
+        if (closed || !speaking || sofarBusy || sofarCount >= SOFAR_MAX || soundBytes < SOFAR_MIN_BYTES || soundBytes >= SOUND_MAX_BYTES) return;
+        if (playing(300) && !held) return;
+        const mine = saying;
+        sofarBusy = true;
+        sofarCount++;
+        try {
+            const text = String(await deps.wordsSoFar(Buffer.concat(sound)) || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
+            if (closed || mine !== saying || !text || NO_WORDS.test(text)) return;
+            if (playing(ECHO_AFTER_MS) && isEcho(text, lastSaid)) return;
+            send({ type: "partial", text });
+        } catch (e) {
+            console.warn("[voice live] the words so far were not heard:", String(e?.message || e).slice(0, 160));
+        } finally {
+            sofarBusy = false;
+        }
+    };
     const idle = () => {
         clearTimeout(idleTimer);
         idleTimer = setTimeout(() => close("idle"), IDLE_END_MS);
@@ -154,6 +225,14 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (closed) return;
             if (!speechStartedAt) speechStartedAt = Date.now();
             clearTimeout(resumeTimer); resumeTimer = null;
+            prepare();
+            if (deps.wordsSoFar) {
+                // (sound that was followed by no words, a while ago: it is not part of this)
+                if (sound.length && !speaking && Date.now() - quietAt > SOUND_STALE_MS) dropSound();
+                if (!sound.length) { sound = before; soundBytes = beforeBytes; before = []; beforeBytes = 0; }
+                speaking = true;
+                if (!sofarTimer) { sofarTimer = setInterval(() => { prepare(); soFar(); }, SOFAR_EVERY_MS); sofarTimer.unref?.(); }
+            }
             // An answer's voice is playing: the phone pauses it until it is known whether words were said
             if (playing(300) && !held && Date.now() >= noHoldUntil) {
                 held = true;
@@ -163,6 +242,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             }
         },
         onSpeechEnd() {
+            speaking = false;
+            quietAt = Date.now();
+            stopSoFar();
             if (closed || !held) return;
             clearTimeout(resumeTimer);
             resumeTimer = setTimeout(resume, HOLD_WAIT_MS);
@@ -172,6 +254,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             const heard = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             const startedAt = speechStartedAt;
             speechStartedAt = 0;
+            speaking = false;
+            stopSoFar();
+            dropSound();
             // Nothing said, or the answer's own voice came back through the microphone: the answer plays on
             if (!heard || NO_WORDS.test(heard) || (playing(ECHO_AFTER_MS) && isEcho(heard, lastSaid))) { resume(); return; }
             clearTimeout(resumeTimer); resumeTimer = null;
@@ -189,14 +274,16 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (running || wasHeld || playing(ECHO_AFTER_MS)) send({ type: "interrupt" });
             lastSaid = "";
             playingUntil = 0;
-            pending.push({ heard, seconds });
+            pending.push({ heard, seconds, at: Date.now() });
+            // The words are on the phone's screen now, before anything of the turn is checked or read
+            send({ type: "partial", text: pending.map((p) => p.heard).join(" ").slice(0, MAX_HEARD_CHARS) });
             // (one after another: a stopped answer is saved in the chat before the next turn reads the chat. Words
             // said while that is done are answered together, as one turn.)
             chain = chain.then(() => {
                 if (closed || !pending.length) return null;
                 const said = pending;
                 pending = [];
-                return runTurn(++turnNo, said.map((p) => p.heard).join(" ").slice(0, MAX_HEARD_CHARS), Math.min(HEARD_SECONDS_MAX, said.reduce((n, p) => n + p.seconds, 0)));
+                return runTurn(++turnNo, said.map((p) => p.heard).join(" ").slice(0, MAX_HEARD_CHARS), Math.min(HEARD_SECONDS_MAX, said.reduce((n, p) => n + p.seconds, 0)), said[said.length - 1].at);
             }).catch((e) => console.error("[voice live] turn failed:", e));
         },
         onPartial(text) {
@@ -212,8 +299,12 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     });
     idle();
 
-    async function runTurn(no, heard, heardSeconds) {
+    async function runTurn(no, heard, heardSeconds, heardAt) {
         if (closed) return;
+        // (the checks read while these words were said, when they are of this chat, model and voice, and new enough)
+        const body = bodyNow();
+        const ahead = early && early.key === JSON.stringify(body) && Date.now() - early.at <= EARLY_MAX_MS ? early : null;
+        early = null;
         let ended = false, onLineClose = null;
         const me = { no, stop() { if (ended) return; ended = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
         running = me;
@@ -237,16 +328,17 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         };
         let voiceInput = null;
         try {
-            const user = await deps.loadUser(userId);
+            const user = await (ahead ? ahead.user : deps.loadUser(userId));
             if (!user) { line.refuse(401, { error: "Please sign in to use Classgrid AI.", message: "Please sign in to use Classgrid AI.", code: "not_signed_in" }); close("signed_out"); return; }
             lastUser = user;
-            const block = await deps.accessBlock(user, issuedAtMs);
+            const block = await (ahead ? ahead.block : deps.accessBlock(user, issuedAtMs));
             if (block) { line.refuse(block.status, { ...block.body, error: block.body?.message, code: block.body?.code || "not_allowed" }); close("not_allowed"); return; }
             if (ended || closed) return;
             voiceInput = deps.voiceTurnInput(user);
+            const prepared = ahead ? await ahead.reads.catch(() => null) : null;
             await deps.answerVoiceTurn({
-                user, io, website, live: true, heardSeconds,
-                body: { text: heard, sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "" },
+                user, io, website, live: true, heardSeconds, heardAt, pieces: set.pieces === true, early: prepared,
+                body: { ...body, text: heard },
             }, line, voiceInput);
         } catch (e) {
             console.error("[voice live] turn error:", e);
@@ -263,6 +355,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         if (reason !== "stopped" && reason !== "disconnected") { try { emit({ type: "live_ended", reason }); } catch { /* the phone has gone */ } }
         closed = true;
         clearTimeout(resumeTimer); clearTimeout(holdTimer); clearTimeout(idleTimer);
+        stopSoFar();
+        sound = []; before = [];
         if (running) running.stop();
         try { ears.close(); } catch { /* already closed */ }
         if (Object.values(used).some((n) => n > 0)) deps.logUse?.({ user: lastUser || { _id: userId }, tokens: { ...used }, seconds: (Date.now() - openedAt) / 1000, turns: turnNo });
@@ -280,6 +374,17 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             rate.bytes += size;
             if (rate.bytes > MAX_BYTES_A_SECOND) return;
             ears.audio(chunk);
+            if (!deps.wordsSoFar) return;
+            // The same sound is kept while it is being said (for its words so far), and a moment of it before that
+            const bytes = typeof chunk === "string" ? Buffer.from(chunk, "base64") : chunk;
+            // (sound that was followed by no words: dropped once it has been quiet a while)
+            if (!speaking && sound.length && Date.now() - quietAt > SOUND_STALE_MS) dropSound();
+            if (speaking || sound.length) {
+                if (soundBytes < SOUND_MAX_BYTES) { sound.push(bytes); soundBytes += bytes.length; }
+            } else {
+                before.push(bytes); beforeBytes += bytes.length;
+                while (before.length > 1 && beforeBytes - before[0].length >= BEFORE_BYTES) beforeBytes -= before.shift().length;
+            }
         },
         set(next) {
             if (closed) return;

@@ -10,6 +10,11 @@
 //   { type: "audio", index, text, format, sampleRate, data }       one per sentence, as soon as its voice is ready;
 //                                                                   sentences are voiced at the same time and sent
 //                                                                   strictly in the order they were written
+//   { type: "audio", ..., part }                                    (a talk that takes a sentence's voice in pieces:
+//                                                                   the live voice line) the sentence's sound as it is
+//                                                                   made, `part` 0, 1, 2...: each piece is played
+//                                                                   after the one before it, so the first words are
+//                                                                   heard while the rest is still being made
 //   { type: "tool", name, status: "start" | "done" | "error" }     when the model uses a tool
 //   { type: "done", text, usage, ... }                              the turn is over
 // (the controller sends { type: "session" } before them and { type: "error" } when the turn fails)
@@ -54,8 +59,12 @@ export function toVoiceMessages(history, heard, { maxChars = 4000 } = {}) {
  * numbers have no gap and the phone can show its words. Once the listener is gone (`isClosed`), nothing more is
  * asked for or sent. `maxChars`: no more than this many characters are read in one turn (the super admin's
  * voice_reply_max_chars); what comes after is text only.
+ *
+ * `speakStream(sentence, onPiece)` in place of `speak`: the sentence's sound comes in pieces (`onPiece(bytes)`, whole
+ * samples) and every piece goes out the moment it is there, as an audio event with its `part`. The pieces of a
+ * sentence whose turn has not come yet (the one before it is still going out) are kept and sent when it has.
  */
-export function createSpeaker({ speak, send, isClosed = () => false, maxChars = Infinity }) {
+export function createSpeaker({ speak, speakStream = null, send, isClosed = () => false, maxChars = Infinity }) {
     let chain = Promise.resolve();
     let next = 0;
     const state = { sentences: 0, characters: 0, failed: 0, cut: false };
@@ -63,10 +72,32 @@ export function createSpeaker({ speak, send, isClosed = () => false, maxChars = 
         state,
         say(sentence) {
             const text = String(sentence || "").trim();
-            if (!speak || !text || isClosed()) return;
+            if ((!speak && !speakStream) || !text || isClosed()) return;
             if (state.characters + text.length > maxChars) { state.cut = true; return; }
             state.characters += text.length;
             const index = next++;
+            if (speakStream) {
+                const waiting = [];
+                let live = false, part = 0;
+                const out = (bytes) => {
+                    if (isClosed() || !bytes?.length) return;
+                    send({ type: "audio", index, text, ...VOICE_AUDIO, data: Buffer.from(bytes).toString("base64"), part: part++ });
+                };
+                const made = Promise.resolve()
+                    .then(() => speakStream(text, (bytes) => { if (live) out(bytes); else waiting.push(bytes); }))
+                    .catch((e) => { if (!isClosed()) console.error("[voice turn] a sentence could not be voiced:", e?.message || e); });
+                chain = chain.then(async () => {
+                    if (isClosed()) return;
+                    live = true;
+                    for (const bytes of waiting.splice(0)) out(bytes);
+                    await made;
+                    if (isClosed()) return;
+                    if (part > 0) { state.sentences++; return; }
+                    state.failed++;
+                    send({ type: "audio", index, text, ...VOICE_AUDIO, data: "", failed: true });
+                });
+                return;
+            }
             const audio = Promise.resolve().then(() => speak(text)).catch((e) => { console.error("[voice turn] a sentence could not be voiced:", e?.message || e); return null; });
             chain = chain.then(async () => {
                 const pcm = await audio;
@@ -88,6 +119,7 @@ export function createSpeaker({ speak, send, isClosed = () => false, maxChars = 
  *   (claudeVoiceAnswer / fallbackVoiceAnswer of the call service)
  * - runTool(tool, { cutOff }) -> { content, is_error?, event? } (`event`: extra fields for the tool's "done" event)
  * - speak(sentence) -> the sentence's PCM bytes (Buffer), or null; leave `speak` out for a turn with no voice
+ * - speakStream(sentence, onPiece): in place of `speak`, the sentence's sound in pieces as it is made (createSpeaker)
  * - send(event): one event to the phone
  * - isClosed(): the phone has gone (it hung up, or the user talked over the answer)
  * - onRound(model, usage): each model answer's real usage, the moment it is known (it is charged there)
@@ -96,8 +128,8 @@ export function createSpeaker({ speak, send, isClosed = () => false, maxChars = 
  * Returns { text, rounds: [{ model, usage }], steps: [{ tool, args, result, error }], spoken, aborted }.
  * A turn the phone left is `aborted`: it stops the model, asks for no more voice, sends nothing more.
  */
-export async function runVoiceTurn({ messages, askModel, runTool, speak = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity }) {
-    const speaker = createSpeaker({ speak, send, isClosed, maxChars: maxSpeakChars });
+export async function runVoiceTurn({ messages, askModel, runTool, speak = null, speakStream = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity }) {
+    const speaker = createSpeaker({ speak, speakStream, send, isClosed, maxChars: maxSpeakChars });
     const rounds = [];
     const steps = [];
     let aborted = false;
