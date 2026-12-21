@@ -1106,6 +1106,7 @@ export function StudioModePage() {
                         <SharePageView
                           id={t.docId}
                           inStudio
+                          front={isActive}
                           onGone={() => closeTab(t.id)}
                           onTitle={(title) => setTabs((all) => all.map((x) => (x.id === t.id && x.title !== title ? { ...x, title } : x)))}
                         />

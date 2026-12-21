@@ -2,6 +2,8 @@
 // The page runs in a sandboxed iframe with no access to the app; it only sends postMessage requests and the
 // parent page checks them and calls the API.
 
+import { IMAGE_CLIPBOARD_SCRIPT } from "./imageClipboard";
+
 export const DATA_KEY_RE = /^[A-Za-z0-9_\-:]{1,100}$/;
 export const DATA_VALUE_MAX_BYTES = 500 * 1024;
 
@@ -117,7 +119,7 @@ setInterval(function(){if(marks.length)soon();},1500);
 
 /** The page HTML with both scripts (saved data, and comments at the spot) as the first things in <head>. */
 export function withPageScripts(html: string) {
-  return withBridge(withScript(html, COMMENTS));
+  return withBridge(withScript(withScript(html, COMMENTS), IMAGE_CLIPBOARD_SCRIPT));
 }
 function withScript(html: string, script: string) {
   const tag = `<script>${script}</script>`;

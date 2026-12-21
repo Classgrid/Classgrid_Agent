@@ -37,6 +37,7 @@ import { readBridgeRequest, readPageNote, withPageScripts, type PageMark } from 
 import { VideoArtifactView } from "./VideoArtifactView";
 import { FileArtifactView, FileCommentBox, downloadSharedFile } from "./FileArtifactView";
 import { downloadVideo } from "./videoTools";
+import { COPY_TIMEOUT_MS, readClipboardImage } from "./imageClipboard";
 
 const POLL_MS = 10000;
 const MAX_PENDING = 20;
@@ -47,6 +48,9 @@ const COMMENTS_ON = "bg-sky-500/15 text-sky-600 hover:bg-sky-500/20 hover:text-s
 // (the desktop app has no page of its own for a published page: there it is always beside the chat)
 const ON_WEBSITE = import.meta.env.VITE_DESKTOP !== "1";
 type Notice = { text: string; bad: boolean; n: number };
+// One copy request from the page, kept whole and never changed in place: a new request replaces it, and an
+// answer that comes late for an old one is dropped (its token no longer matches).
+type CopyRequest = { id: number; token: number; blob: Blob; source: Window; timer: ReturnType<typeof setTimeout> };
 
 export function SharePageView({ id, inStudio = false, front = true, onGone, onTitle }: {
   id: string;
@@ -87,6 +91,57 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
   const pending = useRef(0);
   const noticeCount = useRef(0);
   pageRef.current = page;
+
+  // ── Copying an artifact's PNG image ──
+  // The page is opaque, so it cannot write the clipboard itself: it asks, and the person clicks "Copy image" in
+  // our own UI. Only that real click, in the host, touches the clipboard. One request at a time, matched by
+  // token, and dropped when the page it came from is no longer the one on screen (a new frame, a new page, a
+  // hidden tab, a window that lost focus).
+  const copyRef = useRef<CopyRequest | null>(null);
+  const copyToken = useRef(0);
+  const copyBusy = useRef(false);
+  const [copyWorking, setCopyWorking] = useState(false);
+  const [copyPrompt, setCopyPrompt] = useState<{ token: number } | null>(null);
+
+  const answerCopy = useCallback((source: Window, id: number, ok: boolean, error?: string) => {
+    try { source.postMessage({ __cg: "copy-png-result", id, ok, error }, "*"); } catch { /* the page is gone */ }
+  }, []);
+
+  // Ends the request in hand, if it is still the one in hand, and tells the page how it went
+  const settleCopy = useCallback((token: number, ok: boolean, error?: string) => {
+    const request = copyRef.current;
+    if (!request || request.token !== token) return; // a late answer for a request already dropped
+    copyRef.current = null;
+    copyBusy.current = false;
+    setCopyWorking(false);
+    clearTimeout(request.timer);
+    setCopyPrompt(null);
+    answerCopy(request.source, request.id, ok, error);
+  }, [answerCopy]);
+
+  const dropCopy = useCallback((error: string) => {
+    // (a native write is under way: it answers for itself, and the browser's own permission box can take the
+    // window's focus for a moment, which must not turn a copy that worked into a failure)
+    if (copyBusy.current) return;
+    const request = copyRef.current;
+    if (request) settleCopy(request.token, false, error);
+  }, [settleCopy]);
+
+  const takeCopy = useCallback((image: { id: number; blob: Blob }, source: Window) => {
+    // (a native write is under way: nothing new may start until it answers)
+    if (copyBusy.current || copyRef.current) { answerCopy(source, image.id, false, "A copy is already in progress."); return; }
+    const token = ++copyToken.current;
+    const timer = setTimeout(() => settleCopy(token, false, "Copy request expired."), COPY_TIMEOUT_MS);
+    copyRef.current = { ...image, token, source, timer };
+    setCopyPrompt({ token });
+  }, [answerCopy, settleCopy]);
+
+  // (leaving the screen: the timer goes, and nothing is sent to a frame that is no longer there)
+  useEffect(() => () => {
+    const request = copyRef.current;
+    if (request) clearTimeout(request.timer);
+    copyRef.current = null;
+  }, []);
 
   const say = useCallback((text: string, bad = false) => setNotice({ text, bad, n: ++noticeCount.current }), []);
   useEffect(() => {
@@ -157,6 +212,10 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
   const srcDoc = useMemo(() => (html ? withPageScripts(html) : ""), [html]);
   const canComment = !!page?.can.comment;
 
+  // A copy request belongs to the page and the frame it came from: a new page, a new frame, or a Studio tab that
+  // is no longer in front drops it (the person is not looking at that page any more)
+  useEffect(() => { dropCopy("The page changed."); }, [id, srcDoc, front, dropCopy]);
+
   // The page is told whether comments are on and which words the open comments are on
   const openMarks = useMemo(() => (page?.comments || []).filter((c) => !c.resolved && c.quote).map((c) => ({ id: c.id, quote: c.quote })), [page?.comments]);
   const tellFrame = useCallback(() => {
@@ -180,6 +239,16 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     const onMessage = async (e: MessageEvent) => {
       const frame = frameRef.current?.contentWindow;
       if (!frame || e.source !== frame) return;
+      const image = readClipboardImage(e.data);
+      if (image) {
+        if (!front || document.hidden || !frameRef.current?.getClientRects().length) {
+          answerCopy(frame, image.id, false, "The page is not in front.");
+          return;
+        }
+        // A message is not proof of a gesture. The request is only kept; a fresh click in our own UI copies it.
+        takeCopy(image, frame);
+        return;
+      }
       const note = readPageNote(e.data);
       if (note) {
         const rect = frameRef.current!.getBoundingClientRect();
@@ -227,7 +296,16 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [id]);
+  }, [id, takeCopy, front, answerCopy]);
+
+  // (a tab in the background, or a window that lost focus, is not where the person is looking)
+  useEffect(() => {
+    const hidden = () => { if (document.hidden) dropCopy("The page is not in front."); };
+    const away = () => dropCopy("The window is not in front.");
+    document.addEventListener("visibilitychange", hidden);
+    window.addEventListener("blur", away);
+    return () => { document.removeEventListener("visibilitychange", hidden); window.removeEventListener("blur", away); };
+  }, [dropCopy]);
 
   // The comment box closes on a click outside it (a click on the page itself is told by the page, above)
   useEffect(() => {
@@ -649,10 +727,45 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
             ref={frameRef}
             title={page.title}
             srcDoc={srcDoc}
-            onLoad={tellFrame}
-            sandbox="allow-scripts allow-forms allow-popups allow-modals"
+            onLoad={() => { dropCopy("The page reloaded."); tellFrame(); }}
+            sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"
             className="h-full w-full border-0 bg-white"
           />
+          {copyPrompt && copyRef.current?.token === copyPrompt.token && (
+            <div role="dialog" aria-label="Copy artifact image" className="absolute bottom-4 left-4 right-4 z-30 flex items-center gap-3 rounded-xl border bg-popover p-4 text-popover-foreground shadow-lg">
+              <span className="flex-1 text-sm">{"Copy this artifact's PNG image to your clipboard?"}</span>
+              <button type="button" className={boxBtnPlain} disabled={copyWorking} onClick={() => {
+                const request = copyRef.current;
+                if (!request || request.token !== copyPrompt.token) return;
+                // (the frame was replaced under us: nothing to copy for)
+                if (!front || document.hidden || request.source !== frameRef.current?.contentWindow) { settleCopy(request.token, false, "The page changed."); return; }
+                if (copyBusy.current) return;
+                const token = request.token;
+                const finish = (ok: boolean, error?: string) => {
+                  settleCopy(token, ok, error);
+                  if (ok) say("Image copied.");
+                  else say(error === "Clipboard permission denied." ? "Image could not be copied. Check clipboard permission." : "Image could not be copied.", true);
+                };
+                copyBusy.current = true;
+                setCopyWorking(true);
+                try {
+                  // Called directly in the host click, before any await loses the gesture.
+                  if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error("Image clipboard is unavailable in this app.");
+                  void navigator.clipboard.write([new ClipboardItem({ "image/png": request.blob })]).then(
+                    () => finish(true),
+                    (error) => finish(false, error?.name === "NotAllowedError" ? "Clipboard permission denied." : "Image copy failed."),
+                  );
+                } catch (error) {
+                  finish(false, error instanceof Error ? error.message : "Copy failed.");
+                }
+              }}>{copyWorking ? "Copying…" : "Copy image"}</button>
+              <button type="button" className={boxBtnPlain} disabled={copyWorking} onClick={() => {
+                const request = copyRef.current;
+                if (!request || request.token !== copyPrompt.token) return;
+                settleCopy(request.token, false, "Copy cancelled.");
+              }}>Cancel</button>
+            </div>
+          )}
           {/* Each open comment's writer, pinned where the comment is */}
           <div className="pointer-events-none absolute inset-0 overflow-hidden">
             {shownMarks.map((m) => {
