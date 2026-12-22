@@ -267,6 +267,7 @@ import { usePlanOverview } from "@/features/shared/queries/usePlanOverview";
 const PLAN_FILES_NOT_READ = Number.MAX_SAFE_INTEGER;
 import { fetchWithRescue } from "@/lib/rescue";
 import { commandStarted, commandEnded } from "@/lib/runningCommands";
+import { escapeMoneyDollars } from "@/lib/moneyDollars";
 import { touchChat } from "@/lib/chatOrder";
 import { waitedMessages, partsAtUserNotes, plainFollowUp, sayToAnswer, useFollowUpMode, USER_NOTE_TOOL, type NoteFile, type SentNote } from "@/lib/followUps";
 import { ANSWER_FEEDBACK_ASK, ANSWER_FEEDBACK_SET, answerOfReading, closeReading, getReading, selectionReadingId, startReading, useReadingOf, useReadingOn } from "../reading";
@@ -1410,21 +1411,7 @@ const preprocessLaTeX = (content: string) => {
   return escapeMoneyDollars(processed);
 };
 
-// "$850B) and Anthropic ($380B" was read as inline maths between the two $ signs and drawn letter by letter.
-// A $ that is money ($ + number, optional K/M/B/T/million/billion/crore/lakh, then a space, punctuation or the
-// end) becomes \$ so it shows as a plain dollar sign. Maths such as $2^n$, $2x+1$ or $E=mc^2$ doesn't match
-// (the number is followed by ^, a letter or another $), and code blocks / inline code are left as they are.
-// A "/" after the number is money ("$5/month") unless the word after it closes with a $ ("$1/\sqrt{a}$" is maths).
-// Single, non-nested repeats only (see TAG_OR_CSS_RE below for why).
-const MONEY_DOLLAR_RE = /(^|[\s([{>:;,*_~])\$(?=\d[\d,]*(?:\.\d+)?(?:\s?(?:k|m|b|bn|t|K|M|B|Bn|T|million|billion|trillion|crore|lakh)\b)?(?:$|[\s).,;:!?\]}*_~-]|\/(?![^\s$]*\$)))/g;
-const CODE_SPANS_RE = /(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g;
-function escapeMoneyDollars(text: string): string {
-  if (!text.includes("$")) return text;
-  return text
-    .split(CODE_SPANS_RE)
-    .map((part, i) => (i % 2 === 1 ? part : part.replace(MONEY_DOLLAR_RE, "$1\\$")))
-    .join("");
-}
+// (a "$" that is money is written as "\$" so it is not read as maths: lib/moneyDollars.ts)
 
 // A flashcard slide's answer starts at a line like "Answer:", "**Answer:**" or "💡 **Answer:** ..."
 const FLASHCARD_ANSWER_RE = /^[ \t]*(?:[^\w\s*#>]+[ \t]*)?(?:[*_]{1,2})?A(?:ns)?(?:wer)?(?:[*_]{1,2})?[ \t]*[:：]/im;
@@ -1437,7 +1424,7 @@ const CarouselSlide = ({ slide, components }: { slide: string, components: any }
   const answer = match ? slide.slice(match.index).trim() : "";
   const render = (text: string) => (
     <ReactMarkdown remarkPlugins={[remarkMath, remarkGfm, remarkGithubAlerts]} rehypePlugins={[rehypeKatex]} components={components}>
-      {text}
+      {escapeMoneyDollars(text)}
     </ReactMarkdown>
   );
   if (!match || !question) return <>{render(slide)}</>;
@@ -2828,7 +2815,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           rehypePlugins={memoizedRehypePlugins}
           components={MarkdownComponents}
         >
-          {planText}
+          {escapeMoneyDollars(planText)}
         </ReactMarkdown>
       </div>
     );

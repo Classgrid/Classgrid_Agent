@@ -46,6 +46,7 @@ import { CodeBlockShiki } from "@/components/ai/components/CodeBlockShiki";
 import { Info, Lightbulb, MessageSquareWarning, AlertTriangle, OctagonAlert } from "lucide-react";
 import 'highlight.js/styles/atom-one-dark.css';
 import { fetchWithRescue } from "@/lib/rescue";
+import { escapeMoneyDollars } from "@/lib/moneyDollars";
 
 interface SharedMessage {
   role: "user" | "assistant";
@@ -68,11 +69,12 @@ const preprocessLaTeX = (content: string) => {
   if (!content) return "";
   content = content.replace(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*\|\s*(https?:\/\/[^\]]+)\]/g, '![$1]($2)');
   content = content.replace(/\[IMAGE_GENERATION_COMPLETE:\s*([\s\S]*?)\s*:\s*(https?:\/\/[^\]]+)\]/g, '![$1]($2)');
-  return content
+  // (a "$" that is a price is not maths: lib/moneyDollars.ts)
+  return escapeMoneyDollars(content
     .replace(/\\\[/g, () => '$$')
     .replace(/\\\]/g, () => '$$')
     .replace(/\\\(/g, () => '$')
-    .replace(/\\\)/g, () => '$');
+    .replace(/\\\)/g, () => '$'));
 };
 
 const formatApprovalCard = (content: string) => {

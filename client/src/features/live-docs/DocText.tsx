@@ -8,6 +8,7 @@ import remarkMath from "remark-math";
 import remarkGithubAlerts from "remark-github-alerts";
 import rehypeKatex from "rehype-katex";
 import { MarkdownComponents, USER_MD_COMPONENTS } from "@/components/ai/components/AskAiPanel";
+import { escapeMoneyDollars } from "@/lib/moneyDollars";
 
 const remarkPlugins = [remarkMath, remarkGfm, remarkGithubAlerts];
 const rehypePlugins = [rehypeKatex];
@@ -17,7 +18,7 @@ export const DocMarkdown = memo(function DocMarkdown({ text }: { text: string })
   return (
     <article className="prose dark:prose-invert max-w-none break-words prose-headings:font-semibold prose-img:rounded-xl prose-code:before:content-none prose-code:after:content-none">
       <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={MarkdownComponents}>
-        {text || "*This doc is empty.*"}
+        {escapeMoneyDollars(text) || "*This doc is empty.*"}
       </ReactMarkdown>
     </article>
   );
