@@ -46,7 +46,14 @@ const tellJobs = (ev) => { for (const fn of jobListeners) { try { fn(ev); } catc
 // (PowerShell commands arrive with the server's own first words in front: the list shows the command itself)
 const shownCommand = (command) => String(command || "").replace(/^\$ProgressPreference\s*=\s*'SilentlyContinue';\s*/, "");
 const jobRunning = (job) => job.exitCode === null || job.exitCode === undefined;
-const jobFacts = (job, outputChars = LIST_OUTPUT_CHARS) => ({
+// An ended command (finished, failed or stopped) stays on the list for 5 minutes after its end, then leaves it by
+// itself (owner, 2026-12-22: "don't keep saving months of background in one tab", first "only show for an hour",
+// then "don't keep one hour, after 5 minutes only remove it, when it finished or failed or stopped ... don't keep
+// saving hundreds of them in one place"). A running one stays as long as it runs.
+const ENDED_LISTED_MS = 5 * 60 * 1000;
+const jobListed = (job, now = Date.now()) =>
+  !job.hidden && (jobRunning(job) || now - (job.endedAt || job.movedAt || job.startedAt) < ENDED_LISTED_MS);
+const jobFacts =(job, outputChars = LIST_OUTPUT_CHARS) => ({
   id: job.id,
   command: shownCommand(job.command).slice(0, 8000),
   title: job.title || "",
@@ -1284,7 +1291,8 @@ function shellSpawn(command, cwd, shell = "powershell") {
   return spawn("powershell.exe", ["-NoLogo", "-ExecutionPolicy", "Bypass", "-Command", `[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $OutputEncoding=[Text.UTF8Encoding]::new($false); ${command}`], { cwd, windowsHide: true });
 }
 
-// A background job finished: the server wakes the chat that started it (unless it was stopped on purpose). It is told
+// A background job finished: the server wakes the chat that started it (unless the AI stopped it itself; one the
+// person stopped in the Background work list wakes it like any other end). It is told
 // over HTTP, like every other step result (POST /api/ai/local-job-done); the socket only when that fails (older server)
 function jobDone(job) {
   if (!job.chat || job.stopped) return;
@@ -1903,30 +1911,38 @@ module.exports = {
   // False when it has already ended (or is not a command of this app).
   backgroundCommand(callId) { const move = foreground.get(String(callId || "")); return move ? move() === true : false; },
   // The "Background work" tab: every background command of this app, the newest first, running ones on top
+  // (an ended one is listed for 5 minutes after its end: jobListed. One the AI stopped is kept only for this list,
+  // so after its 5 minutes it is dropped altogether.)
   listJobs() {
+    const now = Date.now();
+    for (const [id, job] of stoppedJobs) if (!jobListed(job, now)) stoppedJobs.delete(id);
     return [...jobs.values(), ...stoppedJobs.values()]
-      .filter((j) => !j.hidden)
+      .filter((j) => jobListed(j, now))
       .sort((a, b) => Number(jobRunning(b)) - Number(jobRunning(a)) || (b.movedAt || b.startedAt) - (a.movedAt || a.startedAt))
       .map((j) => jobFacts(j));
   },
   // One of them with all the output that is kept (the newest 200,000 characters), or null
-  readJob(id) { const job = jobs.get(String(id || "")) || stoppedJobs.get(String(id || "")); return job && !job.hidden ? jobFacts(job, 200000) : null; },
-  // Stop in the list. The command stays known to the AI (its next check says the user stopped it); its chat is not
-  // woken, as with every command stopped on purpose. False: no such command, or it had already ended.
+  readJob(id) { const job = jobs.get(String(id || "")) || stoppedJobs.get(String(id || "")); return job && jobListed(job) ? jobFacts(job, 200000) : null; },
+  // Stop in the list. The chat that started the command is told, the same way it is told when a command finishes
+  // (jobDone: the chat is woken; owner, 2026-12-22: "when the user stops it by hand, the agent is notified too, in
+  // the same way as when it finishes"), and the AI's check of it says the user stopped it. A command the AI stops
+  // itself still wakes nobody. False: no such command, or it had already ended.
   stopJob(id) {
     const job = jobs.get(String(id || ""));
     if (!job || !jobRunning(job)) return false;
-    job.stopped = true;
-    job.stoppedBy = "user";
+    job.stoppedBy = "user"; // (not `stopped`: that one is the AI's own stop, which wakes nobody)
     killTree(job.proc);
     jobChanged(job);
     return true;
   },
-  // "Clear ended": the ended ones leave the list (the AI can still check them)
-  clearEndedJobs() {
+  // "Clear ended": the ended ones leave the list (the AI can still check them). With a chat named, only that chat's:
+  // the tab shows one chat's commands, and its button clears what it shows.
+  clearEndedJobs(chat) {
+    const only = chat ? String(chat) : "";
+    const mine = (job) => !only || job.chat === only;
     let n = 0;
-    for (const job of jobs.values()) if (!jobRunning(job) && !job.hidden) { job.hidden = true; n++; }
-    for (const [id, job] of stoppedJobs) if (!jobRunning(job)) { stoppedJobs.delete(id); n++; }
+    for (const job of jobs.values()) if (!jobRunning(job) && !job.hidden && mine(job)) { job.hidden = true; n++; }
+    for (const [id, job] of stoppedJobs) if (!jobRunning(job) && mine(job)) { stoppedJobs.delete(id); n++; }
     if (n) tellJobs({ type: "list" });
     return n;
   },

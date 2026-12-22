@@ -472,7 +472,7 @@ ipcMain.handle("cg:listCheckpoints", (e, chat) => (fromOurScreens(e) ? runner.li
 ipcMain.handle("cg:listJobs", (e) => (fromOurScreens(e) ? runner.listJobs() : []));
 ipcMain.handle("cg:readJob", (e, id) => (fromOurScreens(e) ? runner.readJob(String(id || "")) : null));
 ipcMain.handle("cg:stopJob", (e, id) => (fromOurScreens(e) ? runner.stopJob(String(id || "")) : false));
-ipcMain.handle("cg:clearEndedJobs", (e) => (fromOurScreens(e) ? runner.clearEndedJobs() : 0));
+ipcMain.handle("cg:clearEndedJobs", (e, chat) => (fromOurScreens(e) ? runner.clearEndedJobs(typeof chat === "string" ? chat : "") : 0));
 runner.onJobEvent((ev) => {
   try {
     if (!win || win.isDestroyed()) return;

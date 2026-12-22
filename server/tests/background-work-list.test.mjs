@@ -9,7 +9,10 @@
 //   - a command moved with "Run in background" is listed as started by the user
 //   - Stop from the list ends the command, the list says the user stopped it, and so does the AI's next check
 //   - a command the AI stops stays in the list as stopped by the AI, and the AI's own check is as it always was
-//   - "Clear ended" takes the ended ones out of the list and leaves the running ones
+//   - "Clear ended" takes the ended ones out of the list and leaves the running ones; with a chat named, that chat's
+//   - the chat that started a command is told when it finishes, and the same way when the person stops it in the
+//     list ("when the user stops it by hand, the agent is notified too"); a command the AI stops tells nobody
+//   - an ended command leaves the list by itself 5 minutes after its end; a running one stays
 // The runner is loaded as the editor extension loads it (no Electron); its connection is a stand-in.
 // Run: node --test tests/background-work-list.test.mjs
 import test from "node:test";
@@ -37,6 +40,15 @@ const T = { timeout: 90000 };
 const root = os.tmpdir();
 const idIn = (text) => (String(text).match(/job_id:? (job\d+-[a-z0-9]+)/i) || [])[1];
 const listed = (id) => runner.listJobs().find((j) => j.id === id);
+// What the app tells the server when a command ends (POST /api/ai/local-job-done wakes the chat): kept here, and
+// nothing leaves this computer
+const told = [];
+globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith("/api/ai/local-job-done")) told.push(JSON.parse(init.body));
+    return { ok: true, status: 200, json: async () => ({}), text: async () => "" };
+};
+runner.setToken("a-test-sign-in");
+const toldOf = (id) => told.find((n) => n.jobId === id);
 
 test.after(() => runner.stopAll());
 
@@ -84,6 +96,11 @@ test("a command started in the background is listed with its times, and its news
     }
     assert.equal(text, runner.readJob(id).output);
     assert.equal(seen, runner.readJob(id).printed);
+    // Its chat is told that it ended
+    const note = await until(() => toldOf(id), 5000);
+    assert.ok(note, "the chat is told");
+    assert.equal(note.chat, "chat-list");
+    assert.equal(note.exitCode, 0);
 });
 
 test("a command moved with Run in background is listed as started by the user", T, async () => {
@@ -117,6 +134,19 @@ test("Stop from the list ends the command, and the AI's next check says the user
     assert.match(check, /finished \(exit code -?\d+\), stopped by the user in the app's Background work list/);
 });
 
+test("the chat is told when the person stops its command, the same way as when one finishes", T, async () => {
+    const id = idIn(runner.tools.start_background_command(root, { command: slow(40, "never-printed"), __chat: "chat-told" }));
+    await sleep(800);
+    assert.equal(toldOf(id), undefined, "nothing is told while it runs");
+    assert.equal(runner.stopJob(id), true);
+    const note = await until(() => toldOf(id));
+    assert.ok(note, "the chat that started it is told");
+    assert.equal(note.chat, "chat-told");
+    assert.equal(note.jobId, id);
+    assert.ok(!note.stopped, "told as an end the chat is woken for");
+    assert.equal(told.filter((n) => n.jobId === id).length, 1, "told once");
+});
+
 test("a command the AI stops stays in the list as stopped by the AI", T, async () => {
     const id = idIn(runner.tools.start_background_command(root, { command: slow(40, "never-printed"), __chat: "chat-ai-stop" }));
     await sleep(800);
@@ -126,6 +156,10 @@ test("a command the AI stops stays in the list as stopped by the AI", T, async (
     assert.equal(job.stoppedBy, "ai");
     // (for the AI nothing changed: a command it stopped is gone)
     assert.match(await runner.tools.check_background_command(root, { job_id: id }), /^Error: no background command/);
+    // (and its own stop wakes nobody)
+    assert.ok(job.endedAt, "it has ended");
+    await sleep(500);
+    assert.equal(toldOf(id), undefined);
 });
 
 test("Clear ended takes the ended ones out of the list and leaves the running ones", T, async () => {
@@ -133,6 +167,11 @@ test("Clear ended takes the ended ones out of the list and leaves the running on
     assert.ok(runner.listJobs().some((j) => !j.running), "there are ended commands from the tests above");
     const news = [];
     const off = runner.onJobEvent((ev) => news.push(ev));
+    // With a chat named, only that chat's ended ones go
+    assert.ok(runner.listJobs().some((j) => !j.running && j.chat === "chat-list"));
+    assert.ok(runner.clearEndedJobs("chat-list") > 0);
+    assert.ok(!runner.listJobs().some((j) => j.chat === "chat-list"), "that chat's ended commands are gone");
+    assert.ok(runner.listJobs().some((j) => !j.running && j.chat === "chat-moved"), "another chat's are still there");
     assert.ok(runner.clearEndedJobs() > 0);
     off();
     assert.ok(news.some((ev) => ev.type === "list"), "the screen is told the list changed");
@@ -142,4 +181,25 @@ test("Clear ended takes the ended ones out of the list and leaves the running on
     // (the AI can still check a cleared command that it did not stop)
     assert.equal(runner.readJob(id).id, id);
     runner.stopJob(id);
+});
+
+test("an ended command leaves the list by itself 5 minutes after its end, and a running one stays", T, async () => {
+    const id = idIn(runner.tools.start_background_command(root, { command: slow(1, "hour-done"), __chat: "chat-hour" }));
+    const ended = await until(() => { const j = listed(id); return j && !j.running ? j : null; });
+    assert.ok(ended, "it ended");
+    const going = idIn(runner.tools.start_background_command(root, { command: slow(30, "hour-going"), __chat: "chat-hour" }));
+    const realNow = Date.now;
+    try {
+        Date.now = () => ended.endedAt + 4 * 60 * 1000;
+        assert.ok(listed(id), "4 minutes after its end it is still listed");
+        Date.now = () => ended.endedAt + 5 * 60 * 1000 + 1000;
+        assert.equal(listed(id), undefined, "after 5 minutes it has left the list");
+        assert.equal(runner.readJob(id), null);
+        assert.equal(listed(going)?.running, true, "a running command stays, however long it runs");
+    } finally {
+        Date.now = realNow;
+    }
+    // (the AI can still check a command the list no longer shows)
+    assert.match(await runner.tools.check_background_command(root, { job_id: id }), /finished \(exit code 0\)/);
+    runner.stopJob(going);
 });

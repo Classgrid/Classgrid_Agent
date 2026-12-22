@@ -75,7 +75,7 @@ contextBridge.exposeInMainWorld("classgridDesktop", {
   listJobs: () => ipcRenderer.invoke("cg:listJobs"),
   readJob: (id) => ipcRenderer.invoke("cg:readJob", id),
   stopJob: (id) => ipcRenderer.invoke("cg:stopJob", id),
-  clearEndedJobs: () => ipcRenderer.invoke("cg:clearEndedJobs"),
+  clearEndedJobs: (chat) => ipcRenderer.invoke("cg:clearEndedJobs", chat), // (chat: only that chat's ended ones)
   onJobEvent: (cb) => { const f = (_e, m) => cb(m); ipcRenderer.on("cg:jobEvent", f); return () => ipcRenderer.removeListener("cg:jobEvent", f); },
   // Studio's Review tab for a folder on this computer: an answer's changes (null for a cloud project's answer), and
   // its files put back, one or all (runner.js reviewCheckpoint / rejectCheckpoint)
