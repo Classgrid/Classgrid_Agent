@@ -1,6 +1,7 @@
 // A message sent while the AI is still working (owner, 2026-11-24, with recordings of two other apps and ours:
 // "while it is working I send a message and it takes it in and goes on; ours queues 12 messages and answers them
-// one by one"). Desktop app, Classgrid Code and the extension only; the website keeps the queue.
+// one by one"). Desktop app, Classgrid Code and the extension; and the website too since 2026-12-22 (owner: "like
+// the desktop app, on web also add send immediately instead of queue").
 //
 // Settings → General → Input box → Queued messages:
 //   Queue             as before: the message waits in the "N queued" box and is sent when the answer has ended.
@@ -21,14 +22,17 @@ export type FollowUpMode = "queue" | "now";
 const KEY = "classgrid:followUpMode";
 const CHANGED = "classgrid:followUpMode";
 
-/** The app can post to a running answer (it drives the answer's steps: desktop app, Classgrid Code, the extension) */
-export const canSendWhileWorking = (): boolean => typeof (window as any)?.classgridDesktop?.runTool === "function";
+/**
+ * The app can post to a running answer. The desktop app, Classgrid Code and the extension drive the answer's steps
+ * and post to its turn; the website's answer gives an id for this alone (the stream's say_ready, with sayId).
+ */
+export const canSendWhileWorking = (): boolean => typeof window !== "undefined";
 
 const saved = (): FollowUpMode => {
   try { return localStorage.getItem(KEY) === "now" ? "now" : "queue"; } catch { return "queue"; }
 };
 
-/** What happens to a message sent while the AI works. Always "queue" where the app cannot post to a running answer. */
+/** What happens to a message sent while the AI works: the person's choice, "queue" until they pick the other. */
 export const followUpMode = (): FollowUpMode => (canSendWhileWorking() ? saved() : "queue");
 
 export function setFollowUpMode(mode: FollowUpMode): void {

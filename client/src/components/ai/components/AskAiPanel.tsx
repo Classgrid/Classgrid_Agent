@@ -4543,6 +4543,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // Desktop app and Classgrid Code: the answer being driven by this app right now (turn_info), so Stop can tell the
   // server at once and tool rounds can be driven (local loop)
   const activeTurnIdRef = useRef<string | null>(null);
+  /** The website: the running answer's id for a message sent while it works (the stream's say_ready) */
+  const activeSayIdRef = useRef<string | null>(null);
 
   const isGenerating = submitting || thinking || (messages[messages.length - 1]?.typing === true);
   // Studio's Browser tab is locked while the agent works in it
@@ -4636,6 +4638,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   function handleStop() {
     // 0. Desktop app / Classgrid Code: tell the server to stop this answer now (an answer there outlives a dropped
     // connection, so closing the request alone would let it run on for a few minutes)
+    // (the website: nothing more is posted to the stopped answer; what was not read goes out as the next message)
+    activeSayIdRef.current = null;
     const turnId = activeTurnIdRef.current;
     if (turnId) {
       activeTurnIdRef.current = null;
@@ -5573,6 +5577,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     // Desktop app / Classgrid Code: this answer's id on the server (turn_info) and the tool steps this app is waiting
     // on while it drives the loop (both cleared when the answer ends, see finally)
     let myTurnId: string | null = null;
+    let mySayId: string | null = null; // (the website: this answer's id for a message sent while it works)
     const toolDoneWaiters = new Map<string, () => void>();
     try {
       const endpoint = typeof import.meta !== "undefined" && import.meta.env
@@ -5690,6 +5695,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           // The app runs the AI's steps on this computer itself (see runPcToolCall above) and drives the loop
           pcTools: canRunPcTools ? true : undefined,
           localLoop: canRunPcTools ? true : undefined,
+          // The website: this answer takes a message sent while it works too ("Send immediately", lib/followUps.ts);
+          // the server answers with say_ready and the id to post such a message to
+          sayWhileWorking: canRunPcTools ? undefined : true,
           localCheckpoint,
           editorContext,
           memoryPack,
@@ -5886,6 +5894,12 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 activeTurnIdRef.current = turnId;
                 // (messages sent while this answer was starting: posted now; the server takes each id once)
                 for (const waitingNote of sentNotesRef.current) void sayToAnswer(apiBase, String(event.turnId), waitingNote);
+              } else if (event.type === "say_ready" && event.sayId) {
+                // The website: where a message sent while this answer works is posted (the ones sent while it was
+                // starting go now; the server takes each id once)
+                mySayId = String(event.sayId);
+                activeSayIdRef.current = mySayId;
+                for (const waitingNote of sentNotesRef.current) void sayToAnswer(apiBase, mySayId, waitingNote);
               } else if (event.type === "round_end") {
                 // The model asked for tools: this app drives the round (which run, in what order)
                 void driveRound(event);
@@ -6288,6 +6302,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     } finally {
       // This answer is over on this side: no more commands for it, and nothing waits on its tool steps
       if (myTurnId && activeTurnIdRef.current === myTurnId) activeTurnIdRef.current = null;
+      if (mySayId && activeSayIdRef.current === mySayId) activeSayIdRef.current = null;
       for (const wake of toolDoneWaiters.values()) wake();
       toolDoneWaiters.clear();
       if (replySession && runningRepliesRef.current.get(replySession)?.controller === controller) runningRepliesRef.current.delete(replySession);
@@ -6349,8 +6364,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         noteFiles.forEach((f) => { if (f.url.startsWith("data:image/")) void keepLocalImage(f.url); });
         const note: SentNote = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, text: finalInput.trim(), ...(noteFiles.length ? { files: noteFiles } : {}), ...(pastedTexts.length ? { pasted: [...pastedTexts] } : {}) };
         setSentNotes((prev) => [...prev, note]);
-        const turnId = activeTurnIdRef.current;
-        // (no answer id yet: it is posted the moment the id arrives, see turn_info)
+        const turnId = activeTurnIdRef.current || activeSayIdRef.current;
+        // (no answer id yet: it is posted the moment the id arrives, see turn_info and say_ready)
         if (turnId) void sayToAnswer(apiBaseForSay(), turnId, note);
       } else
       // Linear Approach: Queue the message instead of sending immediately to prevent stream collisions

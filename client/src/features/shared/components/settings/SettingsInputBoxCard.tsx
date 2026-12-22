@@ -1,7 +1,6 @@
-// Settings → General → Input box (the Classgrid app, Classgrid Code and the extension; owner, 2026-11-24). What
-// happens to a message sent while the AI is still working: it waits in the queue until the answer has ended, or it is
-// sent at once and the AI takes it in with its next step (lib/followUps.ts). The website has no such choice (it
-// cannot post to a running answer), so the card is not drawn there.
+// Settings → General → Input box (the Classgrid app, Classgrid Code and the extension; owner, 2026-11-24; the website
+// too since 2026-12-22). What happens to a message sent while the AI is still working: it waits in the queue until
+// the answer has ended, or it is sent at once and the AI takes it in with its next step (lib/followUps.ts).
 import { canSendWhileWorking, useFollowUpMode, type FollowUpMode } from "@/lib/followUps";
 
 const CHOICES: { id: FollowUpMode; name: string }[] = [
