@@ -57,7 +57,7 @@ const invokeUrl = (model, stream) => `https://bedrock-runtime.${region()}.amazon
 //  - Anthropic's servers failing or overloaded (HTTP 500 and above, 529), in the headers or in the middle of a stream
 //  - the request turned away for the account, not for what it asks: too many requests or the spend limit (429), a
 //    key that is dead or not allowed (401, 403), a request that timed out or collided (408, 409), no credit left (400
-//    "credit balance")
+//    "credit balance"), the account's own month limit reached (400 "usage limits")
 //  - a stream that went quiet (the loop's own watchdog: its error says "stalled")
 // Never: a request Anthropic refused for what is in it (400, 404, 413, 422: Bedrock would refuse it too), and an
 // answer the person stopped.
@@ -74,7 +74,9 @@ export function anthropicDidNotAnswer(err) {
     const said = String(err.message || "");
     if (status) {
         if (status >= 500 || MOVING_STATUS.has(status)) return true;
-        return status === 400 && /credit balance|billing/i.test(said);
+        // (both read in the live server's log on 2026-12-22: "Your credit balance is too low to access the Anthropic
+        // API" and "You have reached your specified API usage limits. You will regain access on ...")
+        return status === 400 && /credit balance|billing|usage limits/i.test(said);
     }
     // (no status: a failure in the middle of a stream. Anthropic's own error event names its kind; anything else is a
     // connection that broke, e.g. "terminated", "socket hang up", ECONNRESET)

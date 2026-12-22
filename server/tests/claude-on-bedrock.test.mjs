@@ -514,3 +514,14 @@ test("at Anthropic's address a declined request is not asked again by the loop (
     assert.equal(sent("anthropic").length, 1);
     assert.equal(sent("bedrock").length, 0);
 });
+
+test("Anthropic's account out of credit, or at its own month limit, moves to Bedrock (the two refusals read in the live log)", async () => {
+    for (const said of ["Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.", "You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."]) {
+        fresh();
+        onAnthropic = async () => refusal(400, "invalid_request_error", said);
+        onBedrock = async () => awsStream(textEvents("Here on Bedrock"));
+        const r = await quiet(() => ask());
+        assert.equal(r.answer, "Here on Bedrock");
+        assert.equal(r.usage.via, "bedrock");
+    }
+});
