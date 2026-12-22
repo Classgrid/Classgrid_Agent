@@ -39,6 +39,7 @@ import { DangerConfirmDialog } from "@/components/marketing_ui/danger-confirm-di
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { toast } from "sonner";
 import { fetchWithRescue } from "@/lib/rescue";
+import { saveStripHidden, stripHiddenSaved } from "@/lib/stripHidden";
 import { desktopUserId } from "@/lib/desktopPageCache";
 import { OFFLINE_CHAT_NOTE, isUnreachable, keepsChatCopies, listChatCopies, listOtherChatCopies, removeChatCopy, type OtherAccountChats } from "@/lib/desktopChats";
 import { getSocket } from "@/lib/socketClient";
@@ -99,7 +100,6 @@ const DESKTOP_APP = import.meta.env.VITE_DESKTOP === "1";
 // (Home, Library, Calls, Project, then the other pages), and the sidebar keeps New Chat and Schedule over the chat
 // list (owner, 2026-12-03). From 768px up; on a phone there is no strip and the sidebar lists every row as before.
 const ICON_STRIP = !IN_EDITOR; // (the desktop app too since 2026-12-03, owner: "add all things to desktop app")
-const STRIP_HIDDEN_KEY = "cg_strip_hidden"; // (the strip dragged away beside the chat, kept on this computer)
 // (a row that lives in the strip: hidden in the sidebar where the strip shows)
 const IN_STRIP = ICON_STRIP ? "md:hidden" : undefined;
 const STUDIO_OPTS_KEY = "cg_studio_list_opts";
@@ -1645,9 +1645,10 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // (its button in the top bar) brings the strip back with it: the list is never shown without the strip, which
   // holds the account's picture and the bell. Kept on this computer. <html> carries data-cg-strip-off meanwhile
   // (chat-dark.css, section 18).
-  const [stripHidden, setStripHidden] = React.useState(() => { try { return localStorage.getItem(STRIP_HIDDEN_KEY) === "1"; } catch { return false; } });
+  // (a refresh keeps it: the page left with the strip away starts with the chat list closed, lib/stripHidden.ts)
+  const [stripHidden, setStripHidden] = React.useState(stripHiddenSaved);
   React.useEffect(() => { if (chatListShown) setStripHidden(false); }, [chatListShown]);
-  React.useEffect(() => { try { localStorage.setItem(STRIP_HIDDEN_KEY, stripHidden ? "1" : "0"); } catch { /* storage blocked */ } }, [stripHidden]);
+  React.useEffect(() => { saveStripHidden(stripHidden); }, [stripHidden]);
   const stripAway = stripOn && stripHidden && !chatListShown && stripSection === "home";
   React.useInsertionEffect(() => {
     const root = document.documentElement;

@@ -61,6 +61,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { SidebarProvider, SidebarInset, SidebarTrigger } from "@/components/marketing_ui/sidebar";
 import { StudioChatCrumb } from "@/features/superadmin/components/StudioChatCrumb";
+import { stripHiddenSaved } from "@/lib/stripHidden";
 import { TooltipProvider } from "@/components/marketing_ui/tooltip";
 import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator, BreadcrumbLink } from "@/components/marketing_ui/breadcrumb";
 import { Separator } from "@/components/marketing_ui/separator";
@@ -229,7 +230,9 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
 
   return (
     <TooltipProvider>
-      <SidebarProvider>
+      {/* (the page left with the icon strip dragged away starts with the chat list closed, so a refresh keeps the
+          strip away: an open chat list brings it back. Every other time the list starts open, as always) */}
+      <SidebarProvider defaultOpen={!stripHiddenSaved()}>
         <AppSidebar role={dashboardRole} user={sidebarUser} />
         <SidebarInset className="bg-background m-0 p-0 flex flex-col h-screen overflow-hidden">
           <div className={`flex-1 min-h-0 flex flex-col overflow-hidden relative ${(isFullBleed || isNoPadding) ? "bg-background border-l border-border" : "bg-card border-l border-border"}`}>

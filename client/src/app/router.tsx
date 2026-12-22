@@ -164,6 +164,7 @@ import { PlatformAnnouncementsPage } from "@/features/superadmin/pages/PlatformA
 import { SharedChatPage } from "@/features/shared/pages/SharedChatPage";
 import { GridJoinPage } from "@/components/ai/components/share-grid/GridJoinPage";
 import { SharePagePage } from "@/features/share-pages/SharePagePage";
+import { VideoOverlayHost } from "@/features/share-pages/videoOverlay";
 import { SharedProfilePage } from "@/features/shared/pages/SharedProfilePage";
 import { AgentProfilePage } from "@/features/public-chat/pages/AgentProfilePage";
 
@@ -306,6 +307,8 @@ export function AppRouter() {
     <>
     {/* Sign-in started from an editor (Classgrid Code, VS Code, Cursor): hands the login back after any sign-in */}
     <EditorSignInWatcher />
+    {/* A video opened from its card in the chat plays over the chat, which stays as it is under it */}
+    <VideoOverlayHost />
     <Routes>
       <Route path="/test-full-login" element={<TestFullScreenLoginPage />} />
       <Route path="/sandbox-profile" element={<SandboxProfilePage />} />

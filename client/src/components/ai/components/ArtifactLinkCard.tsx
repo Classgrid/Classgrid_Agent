@@ -1,13 +1,15 @@
 // A link in the AI's answer to a published page (chat.classgrid.in/p/<id>) whose page is a video the AI made
 // (kind "video") shows as the artifact card: a square tile with the video's first picture on the left, "Title · 45s"
-// and the word "Docs" under it. Clicking it opens the video's viewer inside the app (the /p/<id> page over the
-// chat; its X goes back to the chat). A page of kind "page", one not read yet that is not known to be a video, and
+// and the word "Docs" under it. Clicking it opens the video's viewer over the chat, which stays as it is under it
+// (features/share-pages/videoOverlay.tsx; its X shows the chat again). A page of kind "page", one not read yet that is not known to be a video, and
 // one that can't be read stay the link they are today, so ordinary page links look as before. Built only from <span>s and an <img>, because
 // a link sits inside a paragraph or list item.
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Copy, Play } from "lucide-react";
 import { lengthText, useArtifact } from "@/features/live-docs/pageArtifacts";
+import { useCurrentUser } from "@/features/auth/queries/useCurrentUser";
+import { openVideoOver } from "@/features/share-pages/videoOverlay";
 
 const textOf = (node: React.ReactNode): string =>
   typeof node === "string" ? node : Array.isArray(node) ? node.map(textOf).join("") : React.isValidElement(node) ? textOf((node.props as any)?.children) : "";
@@ -30,14 +32,16 @@ function LoadingCard() {
 
 function VideoArtifactCard({ id, href, title, poster, seconds }: { id: string; href: string; title: string; poster: string; seconds: number }) {
   const navigate = useNavigate();
+  const { data: user } = useCurrentUser();
   const [noPoster, setNoPoster] = useState(false);
   const length = lengthText(seconds);
-  // (a plain click opens the viewer in the app, with the chat left in the history; a click with Ctrl, Cmd, Shift or
-  // the middle button still opens the link the browser's own way)
+  // (a plain click opens the viewer over the chat; a click with Ctrl, Cmd, Shift or the middle button still opens
+  // the link the browser's own way. A person who is not signed in, reading a shared chat, goes to the video's own
+  // page, which asks them to sign in)
   const open = (e: React.MouseEvent<HTMLAnchorElement>) => {
     if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
     e.preventDefault();
-    navigate(`/p/${id}`);
+    if (user) openVideoOver(id); else navigate(`/p/${id}`);
   };
   return (
     <a

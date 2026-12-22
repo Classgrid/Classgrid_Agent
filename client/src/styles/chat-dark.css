@@ -439,20 +439,68 @@ body.cg-incognito-on #cg-icon-strip,
 body.cg-incognito-on .cg-strip-edge {
   display: none;
 }
+/* (the same while a video opened from its card in the chat plays over the app: features/share-pages/videoOverlay.tsx) */
+body.cg-video-over #cg-icon-strip,
+body.cg-video-over .cg-strip-edge {
+  display: none;
+}
 
 /* ── 17. The chat's top bar hidden with its own button (website and desktop app; owner, 2026-12-22) ──────────────── */
 /* Studio's chat has one more button on its top bar, the owner's icon (lib/studioTopBar.tsx, StudioModePage.tsx).
-   Pressed, the bar goes: <html> carries data-cg-topbar="off", and here the bar's parts are taken away: the sidebar
-   button with "project / chat" on the left and the chat's buttons on the right. The page itself leaves out the bar's
-   ground and starts the chat's card at the top. That button and the right pane's stay, floating at the top right
-   corner, and the same button brings the bar back. */
-html[data-cg-topbar="off"] [data-slot="sidebar-inset"] .studio-sidebar-btn,
+   Pressed, the bar goes: <html> carries data-cg-topbar="off", and here the bar's parts are taken away: "project /
+   chat" on the left and the chat's buttons on the right. The page itself leaves out the bar's ground and starts the
+   chat's card at the top. That button and the right pane's stay, floating at the top right corner, and the same
+   button brings the bar back.
+   The left sidebar's button stays where it is (owner, the same day, when the first build took it away with the bar:
+   "why you removed our left sidebar button, it stays as it is"): floating at the top left as the two others float at
+   the top right, on the same line. All three are plain, as on the bar: no edge, no shade, no ground of their own
+   (owner, about the first build's edge and shade: "I do not want those"). */
+/* The bar goes and comes in one smooth motion (owner: "it is not smooth when I hide the top bar, I need smooth"):
+   320ms on Studio's own easing, the same as the page's parts of it (StudioModePage.tsx, topBarMotion). The names and
+   the chat's buttons fade and slide up with the bar's ground; they are taken out of reach only once they are gone,
+   and are back in reach the moment they start to come. */
+html[data-cg-topbar] [data-slot="sidebar-inset"] .studio-sidebar-btn .studio-chat-crumb,
+html[data-cg-topbar] .studio-chat .studio-top-actions {
+  transition: opacity 220ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 0s;
+}
+html[data-cg-topbar="off"] [data-slot="sidebar-inset"] .studio-sidebar-btn .studio-chat-crumb,
 html[data-cg-topbar="off"] .studio-chat .studio-top-actions {
-  display: none !important; /* (beats the bar's own flex classes) */
+  opacity: 0;
+  transform: translateY(-12px);
+  visibility: hidden;
+  pointer-events: none !important; /* (beats the bar's own class for its children) */
+  transition: opacity 180ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0s linear 220ms;
+}
+html[data-cg-topbar]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] .studio-sidebar-btn {
+  transition: opacity 180ms ease, top 320ms cubic-bezier(0.22, 1, 0.36, 1), left 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+html[data-cg-topbar="off"]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] .studio-sidebar-btn {
+  top: 14px;
+  left: 16px;
+}
+/* (in a narrow chat the messages reach the top left corner and the floating button lay over their words; there it
+   is not shown: owner, the same day, "hide your floating left sidebar button so it does not overlap". <html> carries
+   data-cg-chat-tight while the chat is that narrow, StudioModePage.tsx. It is back when the chat is wide again or
+   the top bar is shown) */
+html[data-cg-topbar="off"][data-cg-chat-tight]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-inset"] .studio-sidebar-btn {
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity 180ms ease, visibility 0s linear 180ms, top 320ms cubic-bezier(0.22, 1, 0.36, 1), left 320ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 /* (the messages start at the card's top: no room is kept for the bar) */
+html[data-cg-topbar] .studio-chat .studio-chat-scroll {
+  transition: margin-top 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
 html[data-cg-topbar="off"] .studio-chat .studio-chat-scroll {
   margin-top: 8px;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-cg-topbar] [data-slot="sidebar-inset"] .studio-sidebar-btn,
+  html[data-cg-topbar] [data-slot="sidebar-inset"] .studio-sidebar-btn .studio-chat-crumb,
+  html[data-cg-topbar] .studio-chat .studio-top-actions,
+  html[data-cg-topbar] .studio-chat .studio-chat-scroll {
+    transition: none;
+  }
 }
 
 /* ── 18. The icon strip dragged away (website and desktop app; owner, 2026-12-22) ───────────────────────────────── */

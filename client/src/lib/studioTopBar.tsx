@@ -5,7 +5,8 @@
 //
 // The button is on the bar, beside the chat's buttons (StudioModePage.tsx). While the bar is hidden <html> carries
 // data-cg-topbar="off" and the styles take the bar's parts away (chat-dark.css, section 17); the button and the right
-// pane's button stay, floating at the chat's top right corner. The choice is kept on this computer.
+// pane's button stay, floating at the chat's top right corner, and the left sidebar's button stays at the top left
+// ("why you removed our left sidebar button, it stays as it is"). The choice is kept on this computer.
 //
 // The website and the desktop app (owner, the same day: "build desktop app test app too"); Classgrid Code's panel
 // has its own header and none of this.

@@ -52,8 +52,11 @@ type Notice = { text: string; bad: boolean; n: number };
 // answer that comes late for an old one is dropped (its token no longer matches).
 type CopyRequest = { id: number; token: number; blob: Blob; source: Window; timer: ReturnType<typeof setTimeout> };
 
-export function SharePageView({ id, inStudio = false, front = true, onGone, onTitle }: {
+export function SharePageView({ id, inStudio = false, front = true, onGone, onTitle, onClose }: {
   id: string;
+  /** Shown over the screen it was opened from (a video from its card in the chat: videoOverlay.tsx): closing it,
+   *  and leaving or deleting it, shows that screen again as it was; the window's title stays that screen's. */
+  onClose?: () => void;
   /** Shown in Studio's right pane, beside the chat. */
   inStudio?: boolean;
   /** In Studio: this page's tab is the one in front (the chat is told about the page in front). */
@@ -156,7 +159,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
   const load = useCallback(async () => {
     try {
       const r = await api.getPage(id);
-      if (r.page) { setPage(r.page); setLocked(null); setError(""); if (!inStudio) document.title = `${r.page.title} · Classgrid`; }
+      if (r.page) { setPage(r.page); setLocked(null); setError(""); if (!inStudio && !onClose) document.title = `${r.page.title} · Classgrid`; }
       if (r.reading) setReaders(r.reading);
       return r.page || null;
     } catch (e) {
@@ -358,7 +361,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     if (!page) return;
     const before = page.title;
     setPage((p) => (p ? { ...p, title } : p));
-    if (!inStudio) document.title = `${title} · Classgrid`;
+    if (!inStudio && !onClose) document.title = `${title} · Classgrid`;
     const noun = page.kind === "video" ? "video" : "page";
     api.renamePage(page.id, title).catch((e) => { setPage((p) => (p ? { ...p, title: before } : p)); say(errorText(e, `The ${noun} could not be renamed.`), true); });
   };
@@ -385,7 +388,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
     try {
       await api.deletePage(page.id);
       setDeleting(false);
-      if (inStudio) onGone?.(); else navigate("/agent");
+      if (inStudio) onGone?.(); else if (onClose) onClose(); else navigate("/agent");
     } catch (e) { say(errorText(e, `The ${page.kind === "video" ? "video" : "page"} could not be deleted. Please try again.`), true); }
   };
 
@@ -450,6 +453,8 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
   // link opened from outside has nothing of the app's to go back to, so the chat opens; in Studio its tab closes)
   const closeVideo = () => {
     if (inStudio) { onGone?.(); return; }
+    // (over the chat: the chat under it was never left)
+    if (onClose) { onClose(); return; }
     // (the router's own place in this tab's history: 0 is the first screen of the app in this tab)
     const idx = (window.history.state as { idx?: unknown } | null)?.idx;
     const inApp = location.key !== "default" && (typeof idx !== "number" || idx > 0);
@@ -481,7 +486,7 @@ export function SharePageView({ id, inStudio = false, front = true, onGone, onTi
         onTab={(tab) => setShare({ open: true, tab })}
         onClose={() => setShare((s) => ({ ...s, open: false }))}
         onItem={keep}
-        onLeft={() => { if (inStudio) onGone?.(); else navigate("/agent"); }}
+        onLeft={() => { if (inStudio) onGone?.(); else if (onClose) onClose(); else navigate("/agent"); }}
         say={say}
       />
       <DeleteDocDialog kind={noun} title={page.title} open={deleting} onClose={() => setDeleting(false)} onDelete={remove} />

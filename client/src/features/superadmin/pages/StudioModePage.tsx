@@ -3,7 +3,9 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, Terminal, Upload, Users, X } from "lucide-react";
+import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, SquareActivity, Terminal, Upload, Users, X } from "lucide-react";
+import { BACKGROUND_WORK_HERE } from "@/lib/backgroundJobs";
+import { StudioBackgroundWorkView } from "../components/StudioBackgroundWork";
 import { AskAiPanel } from "@/components/ai/components/AskAiPanel";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useResumeGridInvite } from "@/components/ai/components/share-grid/GridJoinPage";
@@ -45,6 +47,11 @@ type TabKind = "browser" | "review" | "files" | "terminal" | "project" | "shots"
 // PDF, Word, Excel, PowerPoint, picture or video in our own viewer, owner, 2026-11-30), kept across a refresh
 type Tab = { id: string; kind: TabKind; path?: string; docId?: string; title?: string; view?: StudioFileView };
 
+// The "agents" tab (owner, 2026-12-22): in the desktop app it is "Background work", with its own icon, and lists the
+// commands that keep running on this computer. The website has no such tab ("the website has no background work at
+// all, remove it from the web"). Classgrid Code keeps the tab it had.
+const AGENTS_TAB_HERE = BACKGROUND_WORK_HERE || import.meta.env.VITE_EDITOR === "1";
+const tabHere = (kind: TabKind) => kind !== "agents" || AGENTS_TAB_HERE;
 const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   browser: { label: "Browser", Icon: Globe },
   review: { label: "Review", Icon: FileDiff },
@@ -54,7 +61,7 @@ const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   shots: { label: "Screenshots", Icon: Images },
   uploads: { label: "Uploads", Icon: Upload },
   file: { label: "File", Icon: FileText },
-  agents: { label: "Agents", Icon: Bot },
+  agents: BACKGROUND_WORK_HERE ? { label: "Background work", Icon: SquareActivity } : { label: "Agents", Icon: Bot },
   doc: { label: "Doc", Icon: FileText },
   // (a published page, chat.classgrid.in/p/<id>, beside the chat: its id is in docId)
   page: { label: "Page", Icon: AppWindow },
@@ -94,6 +101,7 @@ const UploadsView = memo(StudioUploadsView);
 const LocalFileView = memo(StudioLocalFileView);
 const FileViewTab = memo(StudioFileViewTab);
 const AgentsView = memo(StudioAgentsView);
+const BackgroundWorkView = memo(StudioBackgroundWorkView);
 const ShareGridView = memo(StudioShareGridView);
 const ReviewView = memo(StudioReviewView);
 const LocalBrowserView = memo(StudioLocalBrowserView);
@@ -107,7 +115,7 @@ const keptView = (t: Tab) => t.kind !== "view" || (typeof t.view?.src === "strin
 function readTabs(): { tabs: Tab[]; active: string | null } {
   try {
     const saved = JSON.parse(localStorage.getItem(TABS_KEY) || "null");
-    const tabs = Array.isArray(saved?.tabs) ? (saved.tabs as Tab[]).filter((t) => t && typeof t.id === "string" && TAB_KINDS.has(t.kind) && (t.kind !== "file" || typeof t.path === "string") && ((t.kind !== "doc" && t.kind !== "page") || /^[0-9a-f]{24}$/i.test(String(t.docId || ""))) && keptView(t)) : [];
+    const tabs = Array.isArray(saved?.tabs) ? (saved.tabs as Tab[]).filter((t) => t && typeof t.id === "string" && TAB_KINDS.has(t.kind) && tabHere(t.kind) && (t.kind !== "file" || typeof t.path === "string") && ((t.kind !== "doc" && t.kind !== "page") || /^[0-9a-f]{24}$/i.test(String(t.docId || ""))) && keptView(t)) : [];
     if (tabs.length) return { tabs, active: tabs.some((t) => t.id === saved.active) ? saved.active : tabs[0]!.id };
   } catch { /* storage blocked */ }
   return { tabs: [{ id: "browser-1", kind: "browser" }], active: "browser-1" };
@@ -142,7 +150,9 @@ export function StudioModePage() {
     document.documentElement.setAttribute("data-cg-topbar", barOff ? "off" : "on");
     return () => document.documentElement.removeAttribute("data-cg-topbar");
   }, [barOff]);
-  const toggleTopBar = () => setTopBarHidden((was) => { saveTopBarHidden(!was); return !was; });
+  const toggleTopBar = () => setTopBarHidden((was) => !was);
+  // (written down at every change, so a refresh shows the chat as it was left)
+  useEffect(() => { if (TOP_BAR_HIDES) saveTopBarHidden(topBarHidden); }, [topBarHidden]);
   // (the chat's "project / chat" bar hides while the pane fills the window: the chat isn't shown then)
   useEffect(() => {
     document.documentElement.classList.toggle("studio-pane-max", maximized && pane.open);
@@ -510,6 +520,27 @@ export function StudioModePage() {
     return () => { col.removeEventListener("scroll", onScroll, true); if (timer) clearTimeout(timer); document.documentElement.classList.remove("studio-scrolling"); };
   }, []);
 
+  // With the top bar hidden the left sidebar's button floats over the chat's top left corner. In a wide chat the
+  // messages sit in the middle and pass beside it; in a narrow one (the right pane open) they reach the corner and
+  // the button lay over their words (owner's screenshot, 2026-12-22: "it goes into the text ... hide your floating
+  // left sidebar button so it does not overlap"). <html> says when the chat is that narrow, and the styles take the
+  // button away for as long as it is (chat-dark.css, section 17). The messages are 48rem wide at most, with the
+  // button's 3.25rem needed on each side of them.
+  useEffect(() => {
+    const col = chatColRef.current;
+    if (!col || !TOP_BAR_HIDES) return;
+    const root = document.documentElement;
+    const note = () => {
+      const rem = parseFloat(getComputedStyle(root).fontSize) || 16;
+      const width = col.clientWidth;
+      root.toggleAttribute("data-cg-chat-tight", width > 0 && width < 54.5 * rem);
+    };
+    note();
+    const watch = new ResizeObserver(note);
+    watch.observe(col);
+    return () => { watch.disconnect(); root.removeAttribute("data-cg-chat-tight"); };
+  }, []);
+
   // Website and desktop app: the chat list on the left, the chat and the right pane share the window (owner, 2026-12-03).
   // - The pane keeps the width the user dragged it to. Nothing but the user's own drag changes that width. (Code used
   //   to make it narrower whenever the chat got tight: after every drag it was pushed back, and when the chat list
@@ -663,7 +694,7 @@ export function StudioModePage() {
   useEffect(() => {
     const onOpen = (e: Event) => {
       const kind = (e as CustomEvent<{ kind: TabKind }>).detail?.kind;
-      if (!kind || !(kind in TAB_INFO)) return;
+      if (!kind || !(kind in TAB_INFO) || !tabHere(kind)) return;
       setPane((p) => (p.open ? p : { ...p, open: true }));
       openTab(kind);
     };
@@ -823,7 +854,7 @@ export function StudioModePage() {
       { label: "Select All", keys: "Ctrl+A", run: () => editAction("selectAll") },
     ] },
     { label: "View", items: [
-      ...(["browser", "files", "terminal", "review", "project", "shots", "uploads", "agents"] as TabKind[]).map((kind) => ({ label: TAB_INFO[kind].label, run: () => showTab(kind) })),
+      ...(["browser", "files", "terminal", "review", "project", "shots", "uploads", "agents"] as TabKind[]).filter(tabHere).map((kind) => ({ label: TAB_INFO[kind].label, run: () => showTab(kind) })),
       "-",
       { label: "Show or Hide Sidebar", run: toggleSidebar },
       { label: "Show or Hide Pane", run: () => { setMaximized(false); setPane((p) => ({ ...p, open: !p.open })); } },
@@ -863,9 +894,16 @@ export function StudioModePage() {
   const quick = reduce ? { duration: 0 } : { duration: 0.2, ease: EASE };
   const pill = reduce ? { duration: 0 } : { type: "spring" as const, stiffness: 520, damping: 40 };
   const iconBtn = "flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-[color,background-color,transform] duration-150 active:scale-[0.94]";
-  // (a button left floating over the chat while the top bar is hidden: its own solid ground and a thin edge, so it
-  // reads over the messages that scroll under it)
-  const floatingTopButton = "bg-background border border-black/10 dark:border-white/[0.1] shadow-sm hover:bg-secondary";
+  // The top bar going and coming is Framer Motion's (owner, 2026-12-22: "it is not smooth when I hide the top bar",
+  // "add framer motion"): its ground slides up, the card rises and the buttons glide to their floating places, all
+  // on one clock, 320ms on Studio's easing. The bar's parts drawn by other files ("project / chat" and the chat's
+  // buttons) keep the same time and easing in their styles (chat-dark.css, section 17).
+  const barMove = reduce ? { duration: 0 } : { duration: 0.32, ease: EASE };
+  // (a button left floating over the chat while the bar is hidden is plain, as it is on the bar: no edge, no shade
+  // and no ground of its own; owner, about the first build's: "I do not want those")
+  const topButton = "absolute z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors cursor-pointer";
+  // (their places, in pixels from the chat's top right corner: on the bar, and floating a little further in)
+  const topButtonAt = (fromRight: 0 | 1) => ({ top: barOff ? 16 : 12, right: (barOff ? 20 : 12) + fromRight * 36 });
 
   return (
     <div ref={rowRef} className="flex w-full h-full !bg-sidebar text-foreground overflow-hidden">
@@ -877,12 +915,13 @@ export function StudioModePage() {
         {/* One solid top bar (the sidebar button, "project / chat" and the chat's buttons sit on it): the messages scroll
             under it instead of showing behind them, like Antigravity */}
         {/* (with a line under it, level with the right side's line; owner, 2026-11-30) */}
-        {/* (the top bar hidden with its button: no bar, and the card starts at the top, with the same small gap it has
-            on its right and under it) */}
-        {!barOff && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 bg-sidebar" />}
+        {/* (the top bar hidden with its button: the bar's ground slides up out of the chat and the card rises to the
+            top, with the same small gap it has on its right and under it. One smooth motion, the same easing as the
+            rest of Studio; owner, 2026-12-22: "it is not smooth when I hide the top bar, I need smooth") */}
+        <motion.div aria-hidden initial={false} animate={{ y: barOff ? "-100%" : "0%", opacity: barOff ? 0 : 1 }} transition={barMove} className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 bg-sidebar" />
         {/* The card: it starts under the top bar (the bar sits on the grey, like Antigravity; owner, 2026-12-01). Its rounded
             corners and soft edge are drawn over the chat; the wide ring paints the grey outside the corners */}
-        <div aria-hidden className={`pointer-events-none absolute inset-x-0 ${barOff ? "top-2" : "top-12"} bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]`} />
+        <motion.div aria-hidden initial={false} animate={{ top: barOff ? 8 : 48 }} transition={barMove} className="pointer-events-none absolute inset-x-0 bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]" />
         {!isMobile && !hidden && import.meta.env.VITE_EDITOR === "1" && ( // (no resize edge on the website or in the desktop app: the edge is dragged to hide the chat list, AgentSidebar.tsx)
           <div
             onPointerDown={sidebarState === "expanded" ? startSidebarResize : startStripDrag}
@@ -902,12 +941,12 @@ export function StudioModePage() {
             <motion.button
               key="show-pane"
               onClick={() => setPane((p) => ({ ...p, open: true }))}
-              initial={reduce ? false : { opacity: 0, scale: 0.8 }}
-              animate={{ opacity: 1, scale: 1 }}
+              initial={reduce ? false : { opacity: 0, scale: 0.8, ...topButtonAt(0) }}
+              animate={{ opacity: 1, scale: 1, ...topButtonAt(0) }}
               exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
-              transition={{ ...quick, delay: reduce ? 0 : 0.12 }}
+              transition={{ ...quick, delay: reduce ? 0 : 0.12, top: barMove, right: barMove }}
               whileTap={reduce ? undefined : { scale: 0.92 }}
-              className={`absolute z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground transition-colors ${barOff ? `top-4 right-5 ${floatingTopButton}` : "top-3 right-3 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"}`}
+              className={topButton}
               title="Show pane"
               aria-label="Show pane"
             >
@@ -918,18 +957,20 @@ export function StudioModePage() {
         {/* The top bar's own button, beside the chat's buttons: it hides the bar and, floating with the pane's button
             at the top right corner, brings it back (lib/studioTopBar.tsx) */}
         {TOP_BAR_HIDES && !toolPage && (
-          <button
+          <motion.button
             type="button"
             onClick={toggleTopBar}
             title={barOff ? "Show the top bar" : "Hide the top bar"}
             aria-label={barOff ? "Show the top bar" : "Hide the top bar"}
             aria-pressed={barOff}
-            className={`absolute z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground transition-colors cursor-pointer ${barOff
-              ? `top-4 ${pane.open ? "right-5" : "right-14"} ${floatingTopButton}`
-              : `top-3 ${pane.open ? "right-3" : "right-12"} hover:bg-black/[0.05] dark:hover:bg-white/[0.06]`}`}
+            initial={false}
+            animate={topButtonAt(pane.open ? 0 : 1)}
+            transition={barMove}
+            whileTap={reduce ? undefined : { scale: 0.92 }}
+            className={topButton}
           >
             <TopBarIcon className="size-4" />
-          </button>
+          </motion.button>
         )}
         <AnimatePresence>
           {/* (both notices sit UNDER the chat's top bar, top-14: on it they lay over the "project / chat" names, and the
@@ -1125,7 +1166,7 @@ export function StudioModePage() {
                       {t.kind === "project" && <ProjectView projectId={studioProject} reloadKey={filesReload} />}
                       {t.kind === "shots" && <ShotsView />}
                       {t.kind === "uploads" && <UploadsView />}
-                      {t.kind === "agents" && <AgentsView />}
+                      {t.kind === "agents" && (BACKGROUND_WORK_HERE ? <BackgroundWorkView /> : <AgentsView />)}
                       {t.kind === "share" && <ShareGridView />}
                       {t.kind === "doc" && t.docId && (
                         <LiveDocView
@@ -1198,7 +1239,7 @@ function Launcher({ onOpen }: { onOpen: (kind: TabKind) => void }) {
   const [q, setQ] = useState("");
   const items = useMemo(
     // (not Share Grid either: it is a conversation's tab, opened from the chat's own Share Grid button)
-    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "doc" && k !== "page" && k !== "share" && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
+    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "doc" && k !== "page" && k !== "share" && tabHere(k) && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
     [q],
   );
   return (

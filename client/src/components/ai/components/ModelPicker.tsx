@@ -18,7 +18,7 @@ import { useModelPlans, openPricing } from "./planInfo";
 import { usePlanOverview } from "@/features/shared/queries/usePlanOverview";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/marketing_ui/dialog";
 import React from "react";
-import { Check, ChevronDown, Sparkles, Lock } from "lucide-react";
+import { Check, ChevronDown, Sparkles, Lock, Search } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { apiClient } from "@/lib/apiClient";
 import {
@@ -323,6 +323,83 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
   const mainGroups = visibleGroups.filter((g) => g.label === "Claude");
   const moreGroups = visibleGroups.filter((g) => g.label !== "Claude");
   const moreSelected = moreGroups.flatMap((g) => g.models).find((m) => m.id === value) || null;
+
+  // The search box at the top of the menu (owner, 2026-12-22, with a picture of one: "in the model dropdown add a
+  // search bar to search a model's name"). While something is typed, the menu is the models whose name, maker's
+  // group or id has those letters, from the menu itself and from "More models" alike, in the menu's own order; Effort
+  // and "More models" step aside until the box is empty again. Enter picks the first one, the down arrow goes into
+  // the list, and a letter typed while the mouse is on a row still goes to the box.
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [query, setQuery] = React.useState("");
+  const searchRef = React.useRef<HTMLInputElement>(null);
+  const asked = query.trim().toLowerCase();
+  const searching = asked.length > 0;
+  const searchGroups = searching
+    ? visibleGroups
+        .map((g) => ({ ...g, models: g.models.filter((m) => `${m.name} ${g.label} ${m.id}`.toLowerCase().includes(asked)) }))
+        .filter((g) => g.models.length > 0)
+    : [];
+  const autoShown = !searching || "auto".startsWith(asked);
+  // The menu keeps its size while a search is typed (owner, the same day: "don't compress or shorten the dropdown
+  // when the model list is small or not found, keep it as it is"): its height is read as the first letter goes in,
+  // while the whole menu is still drawn, and held until the menu closes. A few models found, or none, leave the rest
+  // of the box empty; the box never grows or shrinks under the typing.
+  const [keptHeight, setKeptHeight] = React.useState<number | null>(null);
+  const onMenuOpen = (open: boolean) => {
+    setMenuOpen(open);
+    if (!open) {
+      setQuery("");
+      setKeptHeight(null);
+    }
+  };
+  const onSearchText = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (keptHeight === null) {
+      const box = e.currentTarget.closest('[data-slot="dropdown-menu-content"]') as HTMLElement | null;
+      if (box && box.offsetHeight > 0) setKeptHeight(box.offsetHeight);
+    }
+    setQuery(e.target.value);
+  };
+  // (with a mouse the box is ready to type in the moment the menu opens; on a touch screen it is not, so the
+  // keyboard does not cover the menu each time it is opened)
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    let fine = false;
+    try { fine = window.matchMedia("(pointer: fine)").matches; } catch { /* no such question here */ }
+    if (!fine) return;
+    const t = window.setTimeout(() => searchRef.current?.focus(), 60);
+    return () => window.clearTimeout(t);
+  }, [menuOpen]);
+  const pickModel = (model: ChatModelOption) => {
+    const info = modelPlans(model.id);
+    if (!!info?.locked || (isFable(model.id) && fableLocked)) setUpgradeFor({ model: model.name, plan: info?.lowest || "Pro" });
+    else onChange(model.id);
+  };
+  const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // (Escape closes the menu and Tab leaves the box, as the menu does them; every other key is the box's own, or
+    // the menu would take the letters as a jump to a row)
+    if (e.key === "Escape" || e.key === "Tab") return;
+    e.stopPropagation();
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      (e.currentTarget.closest('[data-slot="dropdown-menu-content"]')?.querySelector('[role="menuitem"]') as HTMLElement | null)?.focus();
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (!searching) return;
+      // (the first row shown: Auto when it is among them, else the first model found)
+      const first = searchGroups[0]?.models[0];
+      if (autoShown) onChange(AUTO_MODEL_ID);
+      else if (first) pickModel(first);
+      else return;
+      onMenuOpen(false);
+    }
+  };
+  // (a letter typed while a row has the keyboard, because the mouse went over it, is for the box)
+  const typeIntoSearch = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target === searchRef.current || e.key.length !== 1 || e.key === " " || e.ctrlKey || e.metaKey || e.altKey) return;
+    e.stopPropagation();
+    searchRef.current?.focus();
+  };
+
   const renderGroup = (group: (typeof visibleGroups)[number], i: number, list: typeof visibleGroups) => (
     <React.Fragment key={group.label}>
       {(list === mainGroups || i > 0) && <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />}
@@ -334,7 +411,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
         return (
           <DropdownMenuItem
             key={model.id}
-            onClick={() => (locked ? setUpgradeFor({ model: model.name, plan: info?.lowest || "Pro" }) : onChange(model.id))}
+            onClick={() => pickModel(model)}
             className="gap-2.5 cursor-pointer py-1.5 items-start"
           >
             <ModelLogoImg logo={model.logo} className={cn("mt-0.5", locked && "opacity-50")} />
@@ -355,7 +432,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
         );
       })}
       {/* Under Claude: which plans have Fable */}
-      {group.label === "Claude" && modelPlans(FABLE_ID)?.label && (
+      {group.label === "Claude" && !searching && modelPlans(FABLE_ID)?.label && (
         <div className="px-2 pt-0.5 pb-1.5 text-[11px] leading-4 text-muted-foreground">Fable is included in the {modelPlans(FABLE_ID)!.label.replace(/ or ([^ ]+)$/, " and $1")} plans.</div>
       )}
     </React.Fragment>
@@ -363,7 +440,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
 
   return (
     <>
-    <DropdownMenu>
+    <DropdownMenu open={menuOpen} onOpenChange={(open) => onMenuOpen(open)}>
       <DropdownMenuTrigger asChild>
         {studio ? (
           // (a narrow box drops the thinking level first, then a picked model's name: its logo stays)
@@ -398,11 +475,31 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
         side="top"
         sideOffset={8}
         className="w-[300px] max-h-[min(460px,var(--available-height))] z-[100] bg-white dark:bg-[#202123] border border-slate-200 dark:border-white/10 shadow-xl rounded-xl p-1.5"
+        onKeyDownCapture={typeIntoSearch}
+        style={keptHeight === null ? undefined : { height: keptHeight }}
       >
+        {/* The search box: it stays at the top while the list under it scrolls */}
+        <label className="sticky -top-1.5 z-10 -mx-1.5 -mt-1.5 mb-1 flex h-11 cursor-text items-center gap-2.5 border-b border-slate-100 bg-white px-3.5 dark:border-white/10 dark:bg-[#202123]">
+          <Search className="h-4 w-4 shrink-0 text-muted-foreground" />
+          <input
+            ref={searchRef}
+            data-no-ring
+            type="text"
+            value={query}
+            onChange={onSearchText}
+            onKeyDown={onSearchKey}
+            placeholder="Search models"
+            aria-label="Search models"
+            autoComplete="off"
+            spellCheck={false}
+            className="min-w-0 flex-1 border-0 bg-transparent p-0 text-sm shadow-none outline-none ring-0 placeholder:text-muted-foreground focus:outline-none focus:ring-0 focus-visible:outline-none focus-visible:ring-0"
+          />
+        </label>
         {/* The menu, like Claude's model menu (owner, 2026-12-03, with a picture of it): Auto and the Claude models,
             then "Effort" (the thinking level) and "More models" (Gemini, DeepSeek and the others), each opening its
             own list beside the menu. Until that day the thinking level was a row of three buttons at the top and
             every model was in one long list. */}
+        {autoShown && (
         <DropdownMenuItem onClick={() => onChange(AUTO_MODEL_ID)} className="gap-2.5 cursor-pointer py-2 items-start">
           <div className="flex flex-col flex-1 min-w-0">
             <span className="font-medium">Auto</span>
@@ -410,9 +507,17 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
           </div>
           {value === AUTO_MODEL_ID && <Check className="h-4 w-4 mt-0.5" />}
         </DropdownMenuItem>
+        )}
 
-        {mainGroups.map(renderGroup)}
+        {/* While something is typed in the search box: only the models found, from every group */}
+        {searching && searchGroups.map(renderGroup)}
+        {searching && !autoShown && !searchGroups.length && (
+          <div className="px-2 py-3 text-sm text-muted-foreground">No models found</div>
+        )}
 
+        {!searching && mainGroups.map(renderGroup)}
+
+        {!searching && (<>
         <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
         {/* Effort: how hard the AI thinks */}
         <DropdownMenuSub>
@@ -459,6 +564,7 @@ export function ModelPicker({ value, onChange, disabled, studio = false }: Model
             </DropdownMenuSubContent>
           </DropdownMenuSub>
         )}
+        </>)}
       </DropdownMenuContent>
     </DropdownMenu>
     <Dialog open={!!upgradeFor} onOpenChange={(o) => { if (!o) setUpgradeFor(null); }}>
