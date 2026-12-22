@@ -114,3 +114,14 @@ export function answerWithUserNotes(inner) {
     if (!said.length) return text;
     return `[While you were working on this answer the user also wrote: ${said.map((t) => JSON.stringify(t.slice(0, 4000))).join("; ")}]${text ? `\n\n${text}` : ""}`;
 }
+
+/**
+ * The website's answer takes a message sent while it works too (owner, 2026-12-22: "like the desktop app, on web
+ * also add send immediately instead of queue"). Its answer is not a durable turn (it ends when the page's connection
+ * does), so it has no turn id to post to: it is given an id for its "say" alone. True when this answer is one of
+ * those: the page asked for it (body.sayWhileWorking), a signed-in person's own message, and no durable turn (the
+ * desktop app and the phone post to their turn's id, as before).
+ */
+export function saysWithoutTurn(body, { durable = false, userId = null } = {}) {
+    return !durable && !!userId && body?.sayWhileWorking === true && !body?.taskOrigin && !body?.wakeUp;
+}

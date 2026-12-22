@@ -117,7 +117,7 @@ import { speakerGenderNote } from "../services/voice-choices.js";
 import { takeNotes } from "../utils/helper-notes.js";
 import { setHelperJobSink } from "../utils/helper-jobs.js";
 import { notStartedNote } from "../utils/helper-room.js";
-import { makeUserNotes, earlierMessages, turnWithEarlier } from "../utils/user-notes.js";
+import { makeUserNotes, earlierMessages, turnWithEarlier, saysWithoutTurn } from "../utils/user-notes.js";
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
 import { askedThenShown, inFolderOrOutside } from "../utils/computer-file-steps.js";
@@ -8222,7 +8222,12 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // A message the person sends while this answer works (the app's "say"; utils/user-notes.js). The desktop app
         // sends it with its local loop; the phone app (body.keepRunning) sends it too since 2026-12-06 (owner: "Send
         // now" stopped the first answer, so the first question never got a reply). Both take it the same way.
-        if (durableTurn && (body.localLoop === true || body.keepRunning === true)) {
+        // The website sends it too since 2026-12-22 (owner: "like the desktop app, on web also add send immediately
+        // instead of queue"; body.sayWhileWorking). Its answer is not a durable turn: it ends when the page's
+        // connection does, as before. So it gets an id of its own, only for its "say" (say_ready carries it; never
+        // turn_info, which would make the page try to come back for the answer).
+        const websiteSayId = saysWithoutTurn(body, { durable: !!durableTurn, userId }) ? `say-${crypto.randomUUID()}` : null;
+        if ((durableTurn && (body.localLoop === true || body.keepRunning === true)) || websiteSayId) {
             const { makeLocalLoopDriver } = await import("../services/local-loop.service.js");
             // (the plan's files in one message, for a message sent while this answer works, as for any message)
             const sayFilesMost = await filesPerMessage(req.user).catch(() => null);
@@ -8235,7 +8240,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             const readSayUploadsLeft = () => uploadsLeft(req.user).then((n) => { sayUploadsLeft = n; }, () => {});
             readSayUploadsLeft();
             const loopDriver = makeLocalLoopDriver({
-                turnId: durableTurn.id,
+                turnId: durableTurn ? durableTurn.id : websiteSayId,
                 userId: String(userId),
                 emit: (ev) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(ev)}\n\n`); },
                 onStop: () => { requestAborted = true; streamAbort.abort(); },
@@ -8275,13 +8280,14 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                 // (every other stop aborts streamAbort too: the durable turn's grace running out, a newer message)
                 signal: streamAbort.signal,
             });
-            if (body.localLoop === true) {
+            if (durableTurn && body.localLoop === true) {
                 localLoop = loopDriver;
                 res.write(`data: ${JSON.stringify({ type: "local_loop", on: true })}\n\n`);
             } else {
-                // (the phone never drives rounds: its driver is not given to the model loops, only its "say" is used)
+                // (the phone and the website never drive rounds: the driver is not given to the model loops, only
+                // its "say" is used. The website is told the id to post its messages to.)
                 sayOnly = loopDriver;
-                res.write(`data: ${JSON.stringify({ type: "say_ready" })}\n\n`);
+                res.write(`data: ${JSON.stringify({ type: "say_ready", ...(websiteSayId ? { sayId: websiteSayId } : {}) })}\n\n`);
             }
         }
         if (durableTurn) {
