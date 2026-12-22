@@ -35,9 +35,63 @@ const saved = (): FollowUpMode => {
 /** What happens to a message sent while the AI works: the person's choice, "queue" until they pick the other. */
 export const followUpMode = (): FollowUpMode => (canSendWhileWorking() ? saved() : "queue");
 
-export function setFollowUpMode(mode: FollowUpMode): void {
+// The choice is kept with the ACCOUNT (the server's /api/user/input-settings; owner, 2026-12-22: "send immediately
+// is not saved for good: after an update or a change of account it goes back to queue ... save it to the database,
+// not only locally ... the same on web"). The app's own storage is only the copy that shows at once: signing out
+// empties it and an update of the extension can lose it, and then the account's choice puts it back.
+const apiBase = () => import.meta.env.VITE_API_URL || "https://api.classgrid.in";
+/** A choice made here that the account does not have yet (the save did not get through): it is sent again, and the
+ *  account's older answer never replaces it */
+const UNSAVED = "classgrid:followUpMode:unsaved";
+const unsaved = (): boolean => { try { return localStorage.getItem(UNSAVED) === "1"; } catch { return false; } };
+const markUnsaved = (on: boolean) => { try { on ? localStorage.setItem(UNSAVED, "1") : localStorage.removeItem(UNSAVED); } catch { /* storage blocked */ } };
+
+const keepHere = (mode: FollowUpMode) => {
   try { localStorage.setItem(KEY, mode === "now" ? "now" : "queue"); } catch { /* kept for this window only */ }
   try { window.dispatchEvent(new CustomEvent(CHANGED, { detail: mode })); } catch { /* no window */ }
+};
+
+async function saveToAccount(mode: FollowUpMode): Promise<void> {
+  const r = await fetchWithRescue(`${apiBase()}/api/user/input-settings`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ followUp: mode }),
+  }).catch(() => null);
+  // (a newer choice made meanwhile keeps its own mark)
+  if (r?.ok && saved() === mode) markUnsaved(false);
+}
+
+let changedHere = false; // the person picked one in this window: an answer of the account asked for earlier is older
+let askedAccount: Promise<void> | null = null;
+
+export function setFollowUpMode(mode: FollowUpMode): void {
+  changedHere = true;
+  keepHere(mode);
+  markUnsaved(true);
+  void saveToAccount(mode);
+}
+
+/**
+ * Brings the account's choice to this app, once per start (every chat and the settings page ask for it). The
+ * account's choice wins over what this computer shows; a choice made here that never reached the account is sent to
+ * it; an account that never picked one keeps what this computer has, and "Send immediately" is then saved to it.
+ */
+export function syncFollowUpMode(): Promise<void> {
+  if (!canSendWhileWorking()) return Promise.resolve();
+  if (askedAccount) return askedAccount;
+  askedAccount = (async () => {
+    if (unsaved()) { await saveToAccount(saved()); if (unsaved()) { askedAccount = null; } return; }
+    const r = await fetchWithRescue(`${apiBase()}/api/user/input-settings`, { credentials: "include" }).catch(() => null);
+    // (not signed in yet, or no internet: asked again by the next chat or settings page)
+    if (!r?.ok) { askedAccount = null; return; }
+    const d = await r.json().catch(() => null);
+    if (!d || changedHere || unsaved()) return;
+    const ofAccount: FollowUpMode | null = d.followUp === "now" || d.followUp === "queue" ? d.followUp : null;
+    if (ofAccount) { if (ofAccount !== saved()) keepHere(ofAccount); }
+    else if (saved() === "now") { markUnsaved(true); await saveToAccount("now"); }
+  })();
+  return askedAccount;
 }
 
 /** The setting, kept in step across the settings page, the chat and other windows */
@@ -47,6 +101,7 @@ export function useFollowUpMode(): [FollowUpMode, (mode: FollowUpMode) => void] 
     const read = () => setMode(followUpMode());
     window.addEventListener(CHANGED, read);
     window.addEventListener("storage", read);
+    void syncFollowUpMode();
     return () => { window.removeEventListener(CHANGED, read); window.removeEventListener("storage", read); };
   }, []);
   return [mode, (next) => { setFollowUpMode(next); setMode(canSendWhileWorking() ? next : "queue"); }];
