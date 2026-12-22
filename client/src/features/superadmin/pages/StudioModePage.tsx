@@ -1238,8 +1238,10 @@ function Launcher({ onOpen }: { onOpen: (kind: TabKind) => void }) {
   const reduce = useReducedMotion();
   const [q, setQ] = useState("");
   const items = useMemo(
-    // (not Share Grid either: it is a conversation's tab, opened from the chat's own Share Grid button)
-    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "doc" && k !== "page" && k !== "share" && tabHere(k) && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
+    // (not Share Grid either: it is a conversation's tab, opened from the chat's own Share Grid button. Not "view":
+    // it is the tab of one file clicked in the chat, and opened from here it had no file and stayed blank, owner,
+    // 2026-12-22: "remove it, of no use")
+    () => (Object.keys(TAB_INFO) as TabKind[]).filter((k) => k !== "file" && k !== "view" && k !== "doc" && k !== "page" && k !== "share" && tabHere(k) && TAB_INFO[k].label.toLowerCase().includes(q.trim().toLowerCase())),
     [q],
   );
   return (
