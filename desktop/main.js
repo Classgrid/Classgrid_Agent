@@ -467,6 +467,19 @@ ipcMain.handle("cg:sendToSession", async (e, req) => {
 // Studio's Review tab for a folder on this computer (runner.js keepBefore): an answer's changes, Reject, Undo
 const fromOurScreens = (e) => { try { const from = String(e.sender.getURL() || ""); return from.startsWith(`${APP_URL}/`) || from === APP_URL; } catch { return false; } };
 ipcMain.handle("cg:listCheckpoints", (e, chat) => (fromOurScreens(e) ? runner.listCheckpoints(chat) : []));
+// The "Background work" tab (runner.js listJobs): the commands that keep running on this computer, what each prints
+// as it prints ("cg:jobEvent", to the app's own window only), Stop, and "Clear ended"
+ipcMain.handle("cg:listJobs", (e) => (fromOurScreens(e) ? runner.listJobs() : []));
+ipcMain.handle("cg:readJob", (e, id) => (fromOurScreens(e) ? runner.readJob(String(id || "")) : null));
+ipcMain.handle("cg:stopJob", (e, id) => (fromOurScreens(e) ? runner.stopJob(String(id || "")) : false));
+ipcMain.handle("cg:clearEndedJobs", (e) => (fromOurScreens(e) ? runner.clearEndedJobs() : 0));
+runner.onJobEvent((ev) => {
+  try {
+    if (!win || win.isDestroyed()) return;
+    const at = String(win.webContents.getURL() || "");
+    if (at.startsWith(`${APP_URL}/`) || at === APP_URL) win.webContents.send("cg:jobEvent", ev);
+  } catch { /* the window is closing */ }
+});
 ipcMain.handle("cg:reviewCheckpoint", (e, chat, cp) => (fromOurScreens(e) ? runner.reviewCheckpoint(chat, cp) : null));
 ipcMain.handle("cg:rejectCheckpoint", (e, chat, cp, file) => (fromOurScreens(e) ? runner.rejectCheckpoint(chat, cp, file || null) : null));
 

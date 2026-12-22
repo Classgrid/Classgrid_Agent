@@ -32,6 +32,71 @@ let identity = { deviceId: null, app: null };
 // The person's phone shows it on the computer's dot (owner, 2026-11-18: green open, yellow closed, red not connected).
 let windowOpen = null;
 const jobs = new Map(); // job id -> { proc, command, log, startedAt, exitCode }
+// The app's "Background work" tab (owner, 2026-12-22: "show the background work the AI starts locally, the command
+// that keeps running, like localhost running or a build running ... running time, start time, end time, all of it,
+// started by the AI or by the user's Run in background"). The screen lists every background command of this app
+// (listJobs), gets what each prints as it prints (onJobEvent) and can stop one (stopJob).
+// A command the AI stopped leaves `jobs`, as it always has (its later check still says "no background command");
+// the list keeps it here, so the person still sees that it ran, when, and that it was stopped.
+const stoppedJobs = new Map();
+const STOPPED_KEPT = 30;
+const LIST_OUTPUT_CHARS = 4000; // each row of the list carries the end of the output; readJob gives all that is kept
+const jobListeners = new Set();
+const tellJobs = (ev) => { for (const fn of jobListeners) { try { fn(ev); } catch { /* a screen that has gone */ } } };
+// (PowerShell commands arrive with the server's own first words in front: the list shows the command itself)
+const shownCommand = (command) => String(command || "").replace(/^\$ProgressPreference\s*=\s*'SilentlyContinue';\s*/, "");
+const jobRunning = (job) => job.exitCode === null || job.exitCode === undefined;
+const jobFacts = (job, outputChars = LIST_OUTPUT_CHARS) => ({
+  id: job.id,
+  command: shownCommand(job.command).slice(0, 8000),
+  title: job.title || "",
+  cwd: job.cwd || "",
+  shell: job.shell || "",
+  pid: job.pid ?? null,
+  chat: job.chat || null,
+  startedAt: job.startedAt,
+  movedAt: job.movedAt ?? null,
+  endedAt: job.endedAt ?? null,
+  running: jobRunning(job),
+  exitCode: job.exitCode ?? null,
+  stoppedBy: job.stoppedBy || null, // "user": Stop in the list; "ai": the AI's stop_background_command
+  startedBy: job.startedBy || "ai", // "ai": started in the background; "user": Run in background; "wait": still running after the waiting time
+  waitedSeconds: job.waitedSeconds ?? null,
+  outputChars: job.log.length,
+  // (every character it has printed so far, also those no longer kept: each piece of output sent to the screen says
+  // where it ends in this count, so the screen never shows a piece twice or misses one)
+  printed: job.printed || 0,
+  output: outputChars ? job.log.slice(-outputChars) : "",
+});
+// What a job prints goes to the screen in small batches, not one message per line
+let outputTimer = null;
+const outputWaiting = new Map(); // job id -> { job, text not sent yet }
+const sendOutput = () => {
+  outputTimer = null;
+  for (const [id, w] of outputWaiting) tellJobs({ type: "output", id, chunk: w.text, printed: w.job.printed || 0 });
+  outputWaiting.clear();
+};
+const jobPrinted = (job, text) => {
+  if (!text) return;
+  job.printed = (job.printed || 0) + text.length;
+  if (!job.id || !jobListeners.size) return;
+  const w = outputWaiting.get(job.id);
+  if (w) w.text += text; else outputWaiting.set(job.id, { job, text });
+  if (!outputTimer) outputTimer = setTimeout(sendOutput, 120);
+};
+// (a job's news carries its count as of now: what it printed but is still waiting to be sent goes out first)
+const flushOutput = () => { if (outputTimer) { clearTimeout(outputTimer); sendOutput(); } };
+const jobChanged = (job) => { if (!job.id) return; flushOutput(); tellJobs({ type: "job", job: jobFacts(job) }); };
+const jobEnded = (job) => { if (!job.endedAt) job.endedAt = Date.now(); jobChanged(job); };
+const keepStopped = (job) => {
+  stoppedJobs.set(job.id, job);
+  while (stoppedJobs.size > STOPPED_KEPT) stoppedJobs.delete(stoppedJobs.keys().next().value);
+};
+const shellName = (shell) => {
+  if (process.platform !== "win32") return "bash";
+  const which = String(shell || "powershell").toLowerCase();
+  return which === "bash" || which === "sh" || which === "git-bash" ? "bash" : which === "cmd" ? "cmd" : "powershell";
+};
 // Commands the AI is waiting for right now: the step's id on the answer's stream (__call) -> moves that command to
 // the background at once ("Run in background" in the command's box; owner, 2026-11-24)
 const foreground = new Map();
@@ -746,8 +811,8 @@ const tools = {
     const waitS = Number.isFinite(chosen) && chosen > 0 ? Math.min(600, Math.max(5, Math.round(chosen))) : AUTO_BACKGROUND_S;
     return new Promise((resolve) => {
       const proc = shellSpawn(String(command), root, shell);
-      const job = { proc, command: String(command), log: "", startedAt: Date.now(), exitCode: null };
-      const add = (d) => { job.log += d.toString(); if (job.log.length > 200000) job.log = job.log.slice(-200000); };
+      const job = { proc, command: String(command), log: "", startedAt: Date.now(), exitCode: null, cwd: root, shell: shellName(shell), pid: proc.pid };
+      const add = (d) => { const text = d.toString(); job.log += text; if (job.log.length > 200000) job.log = job.log.slice(-200000); jobPrinted(job, text); };
       proc.stdout.on("data", add);
       proc.stderr.on("data", add);
       let moved = false;
@@ -764,14 +829,18 @@ const tools = {
         const id = `job${jobs.size + 1}-${Date.now().toString(36).slice(-4)}`;
         job.id = id;
         job.chat = arguments[1] && arguments[1].__chat;
+        job.movedAt = Date.now();
+        job.startedBy = byUser ? "user" : "wait";
+        job.waitedSeconds = byUser ? null : waitS;
         jobs.set(id, job);
+        jobChanged(job);
         resolve(`${cap(job.log.trim()) || "(no output yet)"}\n[${byUser ? "The user moved this command to the background while it was still running" : `Still running after ${waitS} seconds`}, so it keeps running in the background as job_id ${id}. Wait for it to finish with check_background_command (job_id "${id}", wait_seconds up to 120), or stop it with stop_background_command.]`);
         return true;
       };
       const toBackground = setTimeout(() => toJob(false), waitS * 1000);
       if (callId) foreground.set(callId, () => toJob(true));
-      proc.on("close", (code) => { job.exitCode = code; clearTimeout(toBackground); if (callId) foreground.delete(callId); if (!moved) resolve(`${cap(job.log.trim()) || "(no output)"}\n[exit code ${code}]`); else jobDone(job); });
-      proc.on("error", (err) => { job.exitCode = -1; clearTimeout(toBackground); if (callId) foreground.delete(callId); if (!moved) resolve(`Error: ${err.message}`); });
+      proc.on("close", (code) => { job.exitCode = code; clearTimeout(toBackground); if (callId) foreground.delete(callId); if (!moved) resolve(`${cap(job.log.trim()) || "(no output)"}\n[exit code ${code}]`); else { jobEnded(job); jobDone(job); } });
+      proc.on("error", (err) => { job.exitCode = -1; clearTimeout(toBackground); if (callId) foreground.delete(callId); if (!moved) resolve(`Error: ${err.message}`); else jobEnded(job); });
     });
   },
 
@@ -781,12 +850,18 @@ const tools = {
     if (blocked) return `Error: this project's hooks block commands containing "${blocked}" (.classgrid/hooks.json), so it didn't run.`;
     const id = `job${jobs.size + 1}-${Date.now().toString(36).slice(-4)}`;
     const proc = shellSpawn(String(command), root, shell);
-    const job = { id, proc, command: String(command), log: "", startedAt: Date.now(), exitCode: null, chat: arguments[1] && arguments[1].__chat };
-    const add = (d) => { job.log += d.toString(); if (job.log.length > 200000) job.log = job.log.slice(-200000); };
+    const job = {
+      id, proc, command: String(command), log: "", startedAt: Date.now(), exitCode: null, chat: arguments[1] && arguments[1].__chat,
+      cwd: root, shell: shellName(shell), pid: proc.pid, startedBy: "ai", title: String((arguments[1] && arguments[1].description) || "").trim().slice(0, 200),
+    };
+    const add = (d) => { const text = d.toString(); job.log += text; if (job.log.length > 200000) job.log = job.log.slice(-200000); jobPrinted(job, text); };
     proc.stdout.on("data", add);
     proc.stderr.on("data", add);
-    proc.on("close", (code) => { job.exitCode = code; jobDone(job); });
+    proc.on("close", (code) => { job.exitCode = code; jobEnded(job); jobDone(job); });
+    // (a command that could not start at all: it is over, not "running" for ever in the list)
+    proc.on("error", (err) => { if (!jobRunning(job)) return; job.exitCode = -1; add(`${err.message}\n`); jobEnded(job); });
     jobs.set(id, job);
+    jobChanged(job);
     return `Started in the background on the user's computer. job_id: ${id}. Check it with check_background_command.`;
   },
 
@@ -798,7 +873,7 @@ const tools = {
     job.watching = (job.watching || 0) + 1; // (the AI is waiting on it here: its end isn't also sent as a wake-up)
     try { while (job.exitCode === null && Date.now() < until) await wait(500); } finally { job.watching--; }
     if (job.exitCode !== null) job.reported = true;
-    const state = job.exitCode === null ? "still running" : `finished (exit code ${job.exitCode})`;
+    const state = job.exitCode === null ? "still running" : `finished (exit code ${job.exitCode})${job.stoppedBy === "user" ? ", stopped by the user in the app's Background work list" : ""}`;
     return `${job.command}\n${state}, started ${Math.round((Date.now() - job.startedAt) / 1000)}s ago. Last output:\n${cap(job.log.slice(-8000).trim()) || "(no output yet)"}`;
   },
 
@@ -817,8 +892,11 @@ const tools = {
     const job = jobs.get(String(job_id));
     if (!job) return `Error: no background command ${job_id}.`;
     job.stopped = true; // stopped on purpose: its chat isn't woken
+    if (!job.stoppedBy) job.stoppedBy = "ai";
     if (job.exitCode === null) killTree(job.proc);
     jobs.delete(String(job_id));
+    keepStopped(job); // (the app's list still shows it, as stopped)
+    jobChanged(job);
     return `Stopped ${job_id}.`;
   },
 };
@@ -1824,6 +1902,37 @@ module.exports = {
   // "Run in background": the running command of that step goes on as a background job, and the step answers at once.
   // False when it has already ended (or is not a command of this app).
   backgroundCommand(callId) { const move = foreground.get(String(callId || "")); return move ? move() === true : false; },
+  // The "Background work" tab: every background command of this app, the newest first, running ones on top
+  listJobs() {
+    return [...jobs.values(), ...stoppedJobs.values()]
+      .filter((j) => !j.hidden)
+      .sort((a, b) => Number(jobRunning(b)) - Number(jobRunning(a)) || (b.movedAt || b.startedAt) - (a.movedAt || a.startedAt))
+      .map((j) => jobFacts(j));
+  },
+  // One of them with all the output that is kept (the newest 200,000 characters), or null
+  readJob(id) { const job = jobs.get(String(id || "")) || stoppedJobs.get(String(id || "")); return job && !job.hidden ? jobFacts(job, 200000) : null; },
+  // Stop in the list. The command stays known to the AI (its next check says the user stopped it); its chat is not
+  // woken, as with every command stopped on purpose. False: no such command, or it had already ended.
+  stopJob(id) {
+    const job = jobs.get(String(id || ""));
+    if (!job || !jobRunning(job)) return false;
+    job.stopped = true;
+    job.stoppedBy = "user";
+    killTree(job.proc);
+    jobChanged(job);
+    return true;
+  },
+  // "Clear ended": the ended ones leave the list (the AI can still check them)
+  clearEndedJobs() {
+    let n = 0;
+    for (const job of jobs.values()) if (!jobRunning(job) && !job.hidden) { job.hidden = true; n++; }
+    for (const [id, job] of stoppedJobs) if (!jobRunning(job)) { stoppedJobs.delete(id); n++; }
+    if (n) tellJobs({ type: "list" });
+    return n;
+  },
+  // fn({ type: "job", job }) when one starts, ends or is stopped; ({ type: "output", id, chunk }) as it prints;
+  // ({ type: "list" }) when the list itself changed. Returns the function that ends it.
+  onJobEvent(fn) { jobListeners.add(fn); return () => jobListeners.delete(fn); },
   readLocalFile,
   setSessionHandle(h) { sessionHandle = h || null; }, // the host's own session (sessions.js register()); both hosts call this
   withPeerInbox, // reply -> reply with unread peer messages appended (runTool already does this for every step)
@@ -1860,7 +1969,7 @@ module.exports = {
   },
   setBrowser(fn) { browserStep = fn; },
   isAllowed: (folder) => isAllowedRoot(folder),
-  stopAll() { for (const job of jobs.values()) killTree(job.proc); jobs.clear(); socket?.disconnect(); },
+  stopAll() { for (const job of [...jobs.values(), ...stoppedJobs.values()]) killTree(job.proc); jobs.clear(); stoppedJobs.clear(); socket?.disconnect(); },
   // Remote PC (remotepc.js): the AI is working on this computer (a step running, or a background command still on)
   busy: () => stepsRunning > 0 || [...jobs.values()].some((j) => j.exitCode === undefined || j.exitCode === null),
   onActivity(fn) { onActivity = fn; },

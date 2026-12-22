@@ -70,6 +70,13 @@ contextBridge.exposeInMainWorld("classgridDesktop", {
   runTool: (req) => ipcRenderer.invoke("cg:runTool", req),
   // "Run in background" on a command the AI is waiting for (runner.js backgroundCommand): the step's id
   backgroundCommand: (id) => ipcRenderer.invoke("cg:backgroundCommand", id),
+  // The "Background work" tab: the commands that keep running on this computer (runner.js listJobs / readJob /
+  // stopJob / clearEndedJobs), and their news as it happens (a start, an end, a stop, what one prints)
+  listJobs: () => ipcRenderer.invoke("cg:listJobs"),
+  readJob: (id) => ipcRenderer.invoke("cg:readJob", id),
+  stopJob: (id) => ipcRenderer.invoke("cg:stopJob", id),
+  clearEndedJobs: () => ipcRenderer.invoke("cg:clearEndedJobs"),
+  onJobEvent: (cb) => { const f = (_e, m) => cb(m); ipcRenderer.on("cg:jobEvent", f); return () => ipcRenderer.removeListener("cg:jobEvent", f); },
   // Studio's Review tab for a folder on this computer: an answer's changes (null for a cloud project's answer), and
   // its files put back, one or all (runner.js reviewCheckpoint / rejectCheckpoint)
   listCheckpoints: (chat) => ipcRenderer.invoke("cg:listCheckpoints", chat),
