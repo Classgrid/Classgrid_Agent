@@ -7340,10 +7340,17 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const composerBoxLook = "cg-composer-box group relative z-10 w-full rounded-[28px] border border-black/[0.1] dark:border-white/[0.12] !bg-white dark:!bg-[#0f0f0f] transition-colors duration-300";
   const composerSendBtn = "h-9 w-9 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all";
   // (the text: 16px on 26px lines, two lines tall on a new chat and one in an open chat, growing to 200px)
+  // While the mic records, the words already in the box stay readable and the timer with the sound wave goes on a line
+  // of its own under them (owner, 2026-12-22: "while speaking take that dancing bar below, next line, where the text
+  // ends, so both are visible and do not overlap"; in dark the words showed through the timer). An empty box shows the
+  // timer and the wave in the text's place, as before
+  const keptText = studioBox && !!input.trim();
+  const recBelow = isRecording && keptText;
   const composerInputLook = (lines: 1 | 2) => cn(
     "cg-composer-input block w-full resize-none bg-transparent text-base leading-[26px] focus:outline-none overflow-y-auto chat-scrollbar transition-all duration-300",
-    (isRecording || isTranscribing) ? "cg-composer-recording text-transparent empty:before:text-transparent" : "text-foreground",
-    isExpandedBox ? "min-h-[calc(60vh-4rem)] max-h-[calc(60vh-4rem)]" : lines === 2 ? "min-h-[52px] max-h-[200px]" : "min-h-[24px] max-h-[200px]"
+    (isRecording || isTranscribing) && !keptText ? "cg-composer-recording text-transparent empty:before:text-transparent" : "text-foreground",
+    // (two lines tall on a new chat; one while the wave sits under the words, so it comes right after them)
+    isExpandedBox ? "min-h-[calc(60vh-4rem)] max-h-[calc(60vh-4rem)]" : lines === 2 && !recBelow ? "min-h-[52px] max-h-[200px]" : "min-h-[24px] max-h-[200px]"
   );
 
   const panelInput = readOnly ? null : (
@@ -7893,7 +7900,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       // (Studio's box: 16px text on 26px lines, 18px in from the sides and 15px from the top, one line
                       // tall and growing to 200px; the buttons have their own row under it)
                       "cg-composer-input block w-full resize-none bg-transparent px-[18px] text-base leading-[26px] focus:outline-none overflow-y-auto chat-scrollbar transition-all duration-300",
-                      (isRecording || isTranscribing) ? "cg-composer-recording text-transparent placeholder:text-transparent empty:before:text-transparent" : "text-foreground",
+                      (isRecording || isTranscribing) && !keptText ? "cg-composer-recording text-transparent placeholder:text-transparent empty:before:text-transparent" : "text-foreground",
                       isExpandedBox ? "min-h-[calc(60vh-4rem)] max-h-[calc(60vh-4rem)]" : "min-h-[26px] max-h-[200px]",
                       attachedFiles.length > 0 ? "pt-3" : "pt-[15px]"
                     ) : cn(
@@ -7908,7 +7915,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   />
 
                   {isRecording && (
-                    <div className={cn("absolute flex items-center pointer-events-none z-10", studioBox ? "inset-x-[18px] top-[15px] h-[26px]" : "left-14 right-4 top-4")}>
+                    <div className={cn("flex items-center pointer-events-none z-10", !studioBox ? "absolute left-14 right-4 top-4" : recBelow ? "relative mx-[18px] mt-1 h-[26px]" : "absolute inset-x-[18px] top-[15px] h-[26px]")}>
                       <div className="w-2 h-2 bg-foreground rounded-full animate-pulse mr-3 shrink-0" />
                       <span className="text-sm font-mono mr-3 text-foreground shrink-0">
                         {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
@@ -8700,7 +8707,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                             />
 
                             {isRecording && (
-                              <div className={cn("absolute flex items-center pointer-events-none z-10", studioBox ? "inset-x-[18px] top-[15px] h-[26px]" : "left-14 right-4 top-4")}>
+                              <div className={cn("flex items-center pointer-events-none z-10", !studioBox ? "absolute left-14 right-4 top-4" : recBelow ? "relative mt-1 h-[26px]" : "absolute inset-x-[18px] top-[15px] h-[26px]")}>
                                 <div className="w-2 h-2 bg-foreground rounded-full animate-pulse mr-3 shrink-0" />
                                 <span className="text-sm font-mono mr-3 text-foreground shrink-0">
                                   {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
