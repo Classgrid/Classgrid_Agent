@@ -977,6 +977,11 @@ const userSchema = new mongoose.Schema(
     mastero_settings: {
         auto_push: { type: Boolean, default: true },
     },
+    // Settings → General → Input box → Queued messages: "queue" or "now" (Send immediately), kept with the account
+    // so an update or a change of account never puts it back (utils/follow-up-mode.js). Not set = never chosen.
+    input_settings: {
+        follow_up: { type: String, enum: ["queue", "now"] },
+    },
     // Where each chat started: in the desktop app (or Classgrid Code), or on the website. A chat is listed only where it
     // started; the two never show each other's chats (owner, 2026-11-04)
     desktop_chat_ids: { type: [String], default: [] },

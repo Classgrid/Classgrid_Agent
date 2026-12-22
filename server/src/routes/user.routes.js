@@ -1080,6 +1080,36 @@ router.put("/push-preferences", isAuthenticated, async (req, res) => {
   }
 });
 
+// GET /api/user/input-settings -> { followUp: "queue" | "now" | null }
+// Settings → General → Input box → Queued messages, kept with the account (utils/follow-up-mode.js). null = the
+// person has not picked one yet.
+router.get("/input-settings", isAuthenticated, async (req, res) => {
+  try {
+    const { savedFollowUp } = await import("../utils/follow-up-mode.js");
+    await connectDB();
+    const user = await User.findById(req.user._id).select("input_settings").lean();
+    res.json({ followUp: savedFollowUp(user) });
+  } catch (error) {
+    console.error("GET INPUT SETTINGS ERROR:", error.message);
+    res.status(500).json({ message: "Server error fetching input settings" });
+  }
+});
+
+// PUT /api/user/input-settings  { followUp: "queue" | "now" } -> { followUp }
+router.put("/input-settings", isAuthenticated, async (req, res) => {
+  try {
+    const { followUpChoice } = await import("../utils/follow-up-mode.js");
+    const followUp = followUpChoice(req.body?.followUp);
+    if (!followUp) return res.status(400).json({ message: "followUp must be queue or now" });
+    await connectDB();
+    await User.updateOne({ _id: req.user._id }, { $set: { "input_settings.follow_up": followUp } });
+    res.json({ followUp });
+  } catch (error) {
+    console.error("UPDATE INPUT SETTINGS ERROR:", error.message);
+    res.status(500).json({ message: "Server error updating input settings" });
+  }
+});
+
 // =======================
 // CREATE CUSTOM DIVISION (BYPASS RLS)
 // =======================
