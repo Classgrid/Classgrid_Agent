@@ -211,8 +211,12 @@ export function QuestionDots({ tocItems, activeSection }: { tocItems: QItem[]; a
     return `${d.toLocaleDateString([], { month: "long", day: "numeric", year: "numeric" })} at ${clock(at)}`;
   };
 
+  // Shown only while the chat is wide enough for the messages to pass beside the marks: the messages are 48rem wide at
+  // most and the marks need their own strip at the left. Narrower than 52rem (the right pane open) the messages reach
+  // the left edge and the marks lay over their words (owner's screenshot, 2026-12-22: "our dot dot one also should not
+  // overlap the visible text", the same way as the floating sidebar button that morning). It was 46rem
   return (
-    <div ref={boxRef} className="studio-question-dots absolute left-2 top-1/2 -translate-y-1/2 z-30 @max-[46rem]:hidden">
+    <div ref={boxRef} className="studio-question-dots absolute left-2 top-1/2 -translate-y-1/2 z-30 @max-[52rem]:hidden">
       {/* (no gaps between the marks: each one's own space reaches the next, so moving from dot to dot never falls into
           a gap, and each is wider than it looks, so it is easy to point at) */}
       <div className="flex flex-col items-center max-h-[60vh] overflow-y-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden py-2 px-0.5" onScroll={() => setHover(null)}>
