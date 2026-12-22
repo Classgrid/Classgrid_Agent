@@ -2,7 +2,7 @@
 // a folder tree and a code view with line numbers, side by side on a wide pane with a drag line between them.
 import { Fragment, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { DocsImageViewer } from "@/components/ai/components/DocsImageViewer";
-import { FILE_DRAG_TYPE } from "@/components/ai/components/stepper/ProjectToolSteps";
+import { FILE_DRAG_TYPE, OPEN_LOCAL_FILE_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 
 // Drag a file into the chat box to mention it
 const dragFile = (e: React.DragEvent, path: string) => {
@@ -14,7 +14,12 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { themeIcons } from "seti-icons";
 import { useShikiTheme } from "@/lib/useShikiTheme";
-import { Check, ChevronRight, Copy, Download, Folder, FolderOpen, FolderTree, Link2, ListTree, MessageSquare, MoreVertical, PanelLeft, PanelRight, Plus, Quote, RotateCw, Search, X } from "lucide-react";
+import { Check, ChevronRight, Code, Copy, Download, Eye, Folder, FolderOpen, FolderTree, Link2, ListTree, MessageSquare, MoreVertical, PanelLeft, PanelRight, Plus, Quote, RotateCw, Search, X } from "lucide-react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { StudioSearchPalette } from "./StudioSearchPalette";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
 import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
@@ -43,6 +48,11 @@ export function projectPath(raw: unknown): string | null {
 const FILE_TOOLS = new Set(["write_project_file", "edit_project_file"]);
 // Files our own viewer shows (server: GET /projects/:id/raw); pictures keep the Files tab's own picture view
 const VIEWER_FILE = /\.(pdf|docx?|xlsx?|pptx?|mp4|webm|mov|mp3|wav|m4a|ogg)$/i;
+// A folder project's files Studio's file viewer shows (CSV as a sheet too); HTML and code stay in the code view
+const LOCAL_VIEWER_FILE = /\.(pdf|docx?|xlsx?|xlsm|ods|csv|pptx?|mp4|webm|mov|mp3|wav|m4a|ogg)$/i;
+// Markdown files open as a page to read, with an eye (page) and a code button in the top bar to switch (owner,
+// 2026-12-22: "when I open .md file it opens like code, add this eye button and code button")
+const MARKDOWN_FILE = /\.(md|markdown|mdx)$/i;
 
 async function api(path: string) {
   const res = await fetchWithRescue(`${backendUrl}/api/ide${path}`, { credentials: "include" });
@@ -149,6 +159,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
   const fileCache = useRef(new Map<string, OpenFile>());
   const activePath = useRef<string | null>(null);
   const [treeShown, setTreeShown] = useState(true);
+  const [mdCode, setMdCode] = useState(false); // a markdown file shows as code (true) or as a page to read (false)
   const [filesOnly, setFilesOnly] = useState(false); // the tree was dragged over the whole section: only the files show
   const [copied, setCopied] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false); // the "+" search: files, chats and projects
@@ -236,9 +247,20 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
 
   const openFile = async (path: string, lines?: { startLine?: number; endLine?: number }) => {
     if (!projectId) return;
+    // A PDF, Word, Excel, PowerPoint, video or sound file of a folder project on this computer opens in Studio's own
+    // file viewer tab (the same one a file from the chat opens in), not "This file can't be shown as text" (owner, 2026-12-22)
+    const ownFolder = localFolder.current || localFolderOf(projectId);
+    if (LOCAL_VIEWER_FILE.test(path) && ownFolder) {
+      const full = `${String(ownFolder).replace(/[\\/]+$/, "")}\\${path.replace(/\//g, "\\")}`;
+      window.dispatchEvent(new CustomEvent(OPEN_LOCAL_FILE_EVENT, { detail: { path: full } }));
+      fileCache.current.delete(path);
+      setOpenPaths((list) => list.filter((x) => x !== path));
+      if (activePath.current === path) { activePath.current = null; setFile(null); }
+      return;
+    }
     // A PDF, Word, Excel, PowerPoint, video or sound file of a cloud project opens in our own viewer in its own tab
     // (Download there), not as raw text in the code editor (owner, 2026-12-01)
-    if (VIEWER_FILE.test(path) && !(localFolder.current || localFolderOf(projectId))) {
+    if (VIEWER_FILE.test(path) && !ownFolder) {
       try {
         const res = await fetchWithRescue(`${backendUrl}/api/ide/projects/${projectId}/raw?path=${encodeURIComponent(path)}`, { credentials: "include" });
         if (res.ok) {
@@ -270,7 +292,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
     }
   };
   const showTab = (path: string) => {
-    if (VIEWER_FILE.test(path)) { openFile(path); return; } // (our viewer; a folder project's file keeps the editor there)
+    if (VIEWER_FILE.test(path) || (LOCAL_VIEWER_FILE.test(path) && (localFolder.current || localFolderOf(projectId)))) { openFile(path); return; } // (our viewer)
     const cached = fileCache.current.get(path);
     if (cached) { activePath.current = path; setFile(cached); } else openFile(path);
   };
@@ -434,6 +456,16 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
           <button onClick={() => setSearchOpen(true)} className={iconBtn} title="Search files, conversations and projects" aria-label="Search files, conversations and projects">
             <Plus className="size-3.5" />
           </button>
+          {file?.content !== undefined && MARKDOWN_FILE.test(file.path) && (
+            <div className="flex items-center gap-0.5 mr-1 pr-1 border-r border-border">
+              <button onClick={() => setMdCode(false)} className={`${iconBtn} ${!mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Preview" aria-label="Preview" aria-pressed={!mdCode}>
+                <Eye className="size-3.5" />
+              </button>
+              <button onClick={() => setMdCode(true)} className={`${iconBtn} ${mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Code" aria-label="Code" aria-pressed={mdCode}>
+                <Code className="size-3.5" />
+              </button>
+            </div>
+          )}
           {file?.content !== undefined && (
             <button onClick={copy} className={iconBtn} title="Copy file" aria-label="Copy file">
               {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
@@ -499,7 +531,9 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
           >
             <FileTabs paths={openPaths} active={file.path} onShow={showTab} onClose={closeTab} />
             <PathBar path={file.path} projectName={projectName || "Project"} tree={tree} onOpen={openFile} />
-            <CodeView file={file} projectId={projectId} />
+            {file.content !== undefined && !file.loading && !file.error && MARKDOWN_FILE.test(file.path) && !mdCode
+              ? <MarkdownPage text={file.content} path={file.path} onOpen={openFile} />
+              : <CodeView file={file} projectId={projectId} />}
           </motion.div>
         )}
 
@@ -778,6 +812,39 @@ function PathBar({ path, projectName, tree, onOpen }: { path: string; projectNam
 
 // The colouring files of an older Classgrid version are gone after an update: this tab needs a refresh
 const isOldVersion = (e: unknown) => /dynamically imported module|Importing a module script failed|MIME type|Failed to load module script|Loading chunk/i.test(String((e as Error)?.message || e));
+
+// A markdown file as a page to read. A link to another file of the project opens it here; a web address opens in a
+// new window, never in the app's own window.
+function MarkdownPage({ text, path, onOpen }: { text: string; path: string; onOpen: (path: string) => void }) {
+  const follow = (href: string) => {
+    const h = String(href || "").trim();
+    if (!h || h.startsWith("#")) return;
+    if (/^(https?:|mailto:)/i.test(h)) {
+      const d = (window as unknown as { classgridDesktop?: { openExternal?: (u: string) => void } }).classgridDesktop;
+      if (d?.openExternal) d.openExternal(h); else window.open(h, "_blank", "noopener");
+      return;
+    }
+    let rel = h.split("#")[0] || "";
+    try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
+    if (!rel) return;
+    const base = rel.startsWith("/") ? [] : path.split("/").slice(0, -1);
+    for (const piece of rel.split(/[\\/]+/)) { if (piece === "..") base.pop(); else if (piece && piece !== ".") base.push(piece); }
+    if (base.length) onOpen(base.join("/"));
+  };
+  return (
+    <div className="flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
+      <article className="mx-auto max-w-3xl prose prose-sm dark:prose-invert prose-headings:font-semibold prose-a:text-sky-600 dark:prose-a:text-sky-400 prose-pre:bg-muted prose-pre:text-foreground prose-table:text-sm">
+        <ReactMarkdown
+          remarkPlugins={[remarkGfm, remarkMath]}
+          rehypePlugins={[rehypeKatex]}
+          components={{ a: ({ href, children }) => <a href={href} onClick={(e) => { e.preventDefault(); follow(String(href || "")); }}>{children}</a> }}
+        >
+          {text.replace(/^\uFEFF/, "")}
+        </ReactMarkdown>
+      </article>
+    </div>
+  );
+}
 
 function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
   const reduce = useReducedMotion();
