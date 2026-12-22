@@ -816,10 +816,12 @@ const isOldVersion = (e: unknown) => /dynamically imported module|Importing a mo
 // A markdown file as a page to read. A link to another file of the project opens it here; a web address opens in a
 // new window, never in the app's own window.
 function MarkdownPage({ text, path, onOpen, folder }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null }) {
-  // A picture inside the page (./logo.png) is read from the project's own folder, so it shows like it does on GitHub
+  // A picture inside the page (./logo.png) is read from the project's own folder, so it shows like it does on GitHub;
+  // a web address (a README's badge) is shown as it is
   const picture = (src: string): string | null => {
     const s = String(src || "").trim();
-    if (!s || /^(https?:|data:|blob:)/i.test(s)) return null;
+    if (!s) return null;
+    if (/^(https?:|data:|blob:)/i.test(s)) return s;
     if (!folder) return null;
     let rel = s.split("#")[0] || "";
     try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
