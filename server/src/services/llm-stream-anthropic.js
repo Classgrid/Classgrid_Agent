@@ -51,6 +51,8 @@ import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer
 
 export const CLAUDE_CHAT_MODELS = new Set([
     "claude-haiku-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
     "claude-sonnet-5-5",
     "claude-opus-5-5",
     "claude-fable-5-1",
@@ -62,6 +64,8 @@ const FALLBACK_MODELS = new Set(["claude-sonnet-5-5", "claude-opus-5-5", "claude
 
 const DEFAULT_EFFORT = {
     "claude-haiku-5-5": "low",
+    "claude-sonnet-5-6": "medium",
+    "claude-opus-5-6": "medium",
     "claude-sonnet-5-5": "medium",
     "claude-opus-5-5": "medium",
     "claude-fable-5-1": "medium",

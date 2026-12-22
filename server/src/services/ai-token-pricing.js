@@ -67,6 +67,8 @@ const PRICES = {
     // requests of 30,000 tokens has no long one): the Claude loop adds up its long requests apart (usage.long,
     // llm-stream-anthropic.js addUsage) and only that part is priced so.
     "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, longAbove: 100000, longByRound: true, long: { input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 } },
+    "claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
+    "claude-sonnet-5-6": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
     "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5 },
     "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 },
     "claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5 },
