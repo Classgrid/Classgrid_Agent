@@ -1299,7 +1299,8 @@ function jobDone(job) {
   const seconds = Math.round((Date.now() - job.startedAt) / 1000);
   // At once, the moment it ends (a chat whose AI is waiting on it with check_background_command gets the result there)
   if (job.reported || job.watching) return;
-  const note = { jobId: job.id, chat: job.chat, command: job.command.slice(0, 1000), exitCode: job.exitCode, seconds, output: cap(job.log.slice(-6000).trim()) };
+  // (stoppedByUser: the person pressed Stop in the Background work list. The one that started the command is told so.)
+  const note = { jobId: job.id, chat: job.chat, command: job.command.slice(0, 1000), exitCode: job.exitCode, seconds, output: cap(job.log.slice(-6000).trim()), ...(job.stoppedBy === "user" ? { stoppedByUser: true } : {}) };
   const bySocket = () => { if (socket) socket.emit("local-job-done", note); };
   if (!currentToken || typeof fetch !== "function") return bySocket();
   fetch(`${API}/api/ai/local-job-done`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentToken}` }, body: JSON.stringify(note) })

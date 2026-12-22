@@ -101,6 +101,7 @@ test("a command started in the background is listed with its times, and its news
     assert.ok(note, "the chat is told");
     assert.equal(note.chat, "chat-list");
     assert.equal(note.exitCode, 0);
+    assert.equal(note.stoppedByUser, undefined, "it ended by itself");
 });
 
 test("a command moved with Run in background is listed as started by the user", T, async () => {
@@ -144,6 +145,7 @@ test("the chat is told when the person stops its command, the same way as when o
     assert.equal(note.chat, "chat-told");
     assert.equal(note.jobId, id);
     assert.ok(!note.stopped, "told as an end the chat is woken for");
+    assert.equal(note.stoppedByUser, true, "and that the person stopped it");
     assert.equal(told.filter((n) => n.jobId === id).length, 1, "told once");
 });
 

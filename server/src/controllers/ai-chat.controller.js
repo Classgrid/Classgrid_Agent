@@ -9651,6 +9651,7 @@ export const localJobDone = async (req, res) => {
     onLocalJobDone(String(req.user?.id), {
         chat: String(b.chat), jobId: String(b.jobId), command: String(b.command || "").slice(0, 1000),
         exitCode: b.exitCode, seconds: Number(b.seconds) || 0, output: String(b.output || "").slice(0, 6000), stopped: !!b.stopped,
+        stoppedByUser: !!b.stoppedByUser, // (the person pressed Stop in the app's Background work list)
     }).catch(() => {});
     res.json({ ok: true });
 };

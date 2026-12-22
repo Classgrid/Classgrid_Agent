@@ -8,8 +8,13 @@
 //
 // Now the server remembers which helper a background job belongs to (markHelperJob, when the app's answer says the
 // command went to the background and the step was a helper's), and when the job ends its result goes to that helper
-// with its next step (the sink ai-chat.controller.js sets); the chat is not woken. A helper that has already
-// finished gets nothing and neither does the chat.
+// with its next step (the sink ai-chat.controller.js sets); the chat is not woken.
+//
+// Two things since 2026-12-22 (owner: "fix both"):
+//   - a command the person stopped with Stop in the app's Background work list: the helper reads that the user
+//     stopped it (before, only "has ended" with an exit code, and it saw the stop only if it checked the job)
+//   - a helper that has already finished cannot take the news: then the main AI is told (chat-wake.service.js
+//     onLocalJobDone wakes the chat with mainJobNote). Before, nobody was told.
 import redis from "../config/redis.js";
 
 const KEY = (jobId) => `ai:helperjob:${jobId}`;
@@ -39,7 +44,14 @@ export function helperJobText(d) {
     const exit = d?.exitCode === undefined || d?.exitCode === null ? "" : `, exit code ${d.exitCode}`;
     const took = Number(d?.seconds) > 0 ? ` after ${Math.round(Number(d.seconds))} seconds` : "";
     const output = String(d?.output || "").trim();
-    return `[Your background command \`${String(d?.command || "").slice(0, 500)}\` (job_id ${d?.jobId}) has ended${took}${exit}.${output ? ` The end of its output:\n${output.slice(-4000)}` : " It wrote no output."}]`;
+    const how = d?.stoppedByUser ? "was stopped by the user, with Stop in the app's Background work list," : "has ended";
+    return `[Your background command \`${String(d?.command || "").slice(0, 500)}\` (job_id ${d?.jobId}) ${how}${took}${exit}.${output ? ` The end of its output:\n${output.slice(-4000)}` : " It wrote no output."}]`;
+}
+
+/** What the main AI is woken with when a helper's job ended after that helper had finished its work */
+export function mainJobNote(d, helper) {
+    const how = d?.stoppedByUser ? "was stopped by the user, with Stop in the app's Background work list" : "has just ended";
+    return `The background command \`${String(d?.command || "").slice(0, 500)}\` (job_id ${d?.jobId}) that your helper ${helper} started on the user's computer ${how}. That helper had already finished its work, so this comes to you. Check its result yourself first with check_background_command (job_id "${d?.jobId}"), then tell the user what you found.`;
 }
 
 // Where a helper's finished job goes: ai-chat.controller.js sets it (the helpers live in its memory).

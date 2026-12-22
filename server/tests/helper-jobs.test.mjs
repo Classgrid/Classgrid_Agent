@@ -5,7 +5,10 @@
 //     "you are woken"), and the job is remembered as that helper's
 //   - the main AI's own command: as before ("you are woken automatically"), nothing remembered
 //   - the job ends: a helper's goes to that helper (once) and the chat is NOT woken; the chat's own wakes the chat
-//   - a helper that has finished takes nothing, and the chat is still not woken
+//   - a helper that has finished cannot take it: the main AI is woken with it instead (owner, 2026-12-22; before,
+//     nobody was told)
+//   - a command the person stopped in the app's Background work list: the helper reads that the user stopped it,
+//     and so does the main AI when the helper has finished
 // Nothing is sent anywhere: the socket, Redis and the database are stand-ins.
 // Run: node --experimental-test-module-mocks --test tests/helper-jobs.test.mjs
 import test, { mock } from "node:test";
@@ -75,17 +78,38 @@ test("the chat's own job ends: the chat is woken, as before", async () => {
     lists.clear();
 });
 
-test("a helper that has finished takes nothing, and the chat is still not woken; a stopped job tells no one", async () => {
+test("a helper that has finished cannot take it, so the main AI is woken with it; a job the AI stopped tells no one", async () => {
     await jobs.markHelperJob("job-3", 1);
     jobs.setHelperJobSink(() => false); // (no such helper working)
     await wake.onLocalJobDone("u1", { chat: "chat-1", jobId: "job-3", command: "sleep 600", exitCode: 0, seconds: 600, output: "" });
-    assert.deepEqual(pending(), []);
+    assert.equal(pending().length, 1, "the chat is woken once");
+    assert.equal(pending()[0], "The background command `sleep 600` (job_id job-3) that your helper 1 started on the user's computer has just ended. That helper had already finished its work, so this comes to you. Check its result yourself first with check_background_command (job_id \"job-3\"), then tell the user what you found.");
+    assert.equal(store.has("ai:helperjob:job-3"), false, "taken once");
+    lists.clear();
     await jobs.markHelperJob("job-4", 1);
     const got = [];
     jobs.setHelperJobSink((...a) => { got.push(a); return true; });
     await wake.onLocalJobDone("u1", { chat: "chat-1", jobId: "job-4", command: "x", stopped: true });
     assert.deepEqual(got, []);
     assert.deepEqual(pending(), []);
+});
+
+test("a command the person stopped: the helper reads that the user stopped it", async () => {
+    await jobs.markHelperJob("job-5", 3);
+    const got = [];
+    jobs.setHelperJobSink((chat, helper, text) => { got.push({ chat, helper, text }); return true; });
+    await wake.onLocalJobDone("u1", { chat: "chat-1", jobId: "job-5", command: "npm run dev", exitCode: 1, seconds: 42, output: "ready on 5173", stoppedByUser: true });
+    assert.deepEqual(got, [{ chat: "chat-1", helper: 3, text: "[Your background command `npm run dev` (job_id job-5) was stopped by the user, with Stop in the app's Background work list, after 42 seconds, exit code 1. The end of its output:\nready on 5173]" }]);
+    assert.deepEqual(pending(), [], "the helper took it: no wake-up of the chat");
+});
+
+test("a command the person stopped after its helper had finished: the main AI reads that the user stopped it", async () => {
+    await jobs.markHelperJob("job-6", 2);
+    jobs.setHelperJobSink(() => false);
+    await wake.onLocalJobDone("u1", { chat: "chat-1", jobId: "job-6", command: "npm run dev", exitCode: 1, seconds: 42, output: "", stoppedByUser: true });
+    assert.equal(pending().length, 1);
+    assert.match(pending()[0], /^The background command `npm run dev` \(job_id job-6\) that your helper 2 started on the user's computer was stopped by the user, with Stop in the app's Background work list\. That helper had already finished its work, so this comes to you\./);
+    lists.clear();
 });
 
 test("what the helper reads: no output, and no exit code", () => {
