@@ -117,8 +117,18 @@ function FileLink({ path, startLine, endLine, find }: { path: string; startLine?
 const SHOW_TOOL_ERRORS = import.meta.env.VITE_DESKTOP !== "1";
 const ErrorLine = ({ step }: { step: Step }) => (SHOW_TOOL_ERRORS && isError(step) ? <div className="ml-10 -mt-1 mb-1 text-xs text-red-600 dark:text-red-500">{String(step.result).replace(/^error:\s*/i, "")}</div> : null);
 
+// The lines of the change card: an added line is a solid green band, a removed one a solid red band, the code in its
+// normal colour and only the "+" or "-" in the colour (owner, 2026-12-22: "show + code green not grey", with two
+// pictures of the look he wants, added and removed: "see as it is same"). The green is written as its own values:
+// global.css turns the green-* classes grey, which is how the added lines came out grey
+const ADDED_LINE = "bg-[#def6e7] text-foreground dark:bg-[#2a3f33]";
+const ADDED_MARK = "text-[#16a34a] dark:text-[#9fd6b2]";
+const REMOVED_LINE = "bg-[#fde5e5] text-foreground dark:bg-[#3f2a2a]";
+const REMOVED_MARK = "text-[#dc2626] dark:text-[#e58a8a]";
+
 export function ProjectEditStep({ step }: { step: Step }) {
-  const [open, setOpen] = useState(false);
+  // (what the person chose by pressing the row; null = not pressed yet)
+  const [picked, setPicked] = useState<boolean | null>(null);
   const path = step.args?.path || '';
   const loading = step.status === 'loading';
   // A model can send edits as a JSON string (or a single edit) instead of a list
@@ -142,10 +152,13 @@ export function ProjectEditStep({ step }: { step: Step }) {
   }, [loading]); // eslint-disable-line react-hooks/exhaustive-deps
   // Written by the file writer: the code isn't in the step, so there is nothing to open here (the file name opens it)
   const fromSpec = step.tool === 'write_project_file_from_spec';
+  // The code is open from the start (owner, 2026-12-22: "keep that code block open by default", he had to open each
+  // one by hand); pressing the row closes and opens it. A failed edit changed nothing and stays closed
+  const open = picked ?? (!fromSpec && !failed);
 
   return (
     <div className="flex flex-col">
-      <Row onClick={loading || (fromSpec && !failed) ? undefined : () => setOpen(!open)} open={open}>
+      <Row onClick={loading || (fromSpec && !failed) ? undefined : () => setPicked(!open)} open={open}>
         {/* (a whole existing file written again, overwrite: true, is an edit: "Replaced …" in its answer) */}
         <ShimmerText active={loading} className="shrink-0">{loading ? (fromSpec ? 'Writing' : 'Editing') : failed ? 'Could not edit' : (step.tool === 'write_project_file' || fromSpec) && !rewrote ? 'Created' : 'Edited'}</ShimmerText>
         <FileBadge path={path} />
@@ -167,12 +180,12 @@ export function ProjectEditStep({ step }: { step: Step }) {
             {failed && SHOW_TOOL_ERRORS && <div className="px-3 py-2 text-red-600 dark:text-red-500 font-sans">{step.result}</div>}
             {step.tool === 'write_project_file'
               ? String(step.args?.content || '').split('\n').slice(0, 200).map((l, i) => (
-                  <div key={i} className="px-3 whitespace-pre bg-green-500/10 text-green-800 dark:text-green-300">+ {l}</div>
+                  <div key={i} className={`px-3 whitespace-pre ${ADDED_LINE}`}><span className={ADDED_MARK}>+ </span>{l}</div>
                 ))
               : edits.map((e, i) => (
                   <div key={i} className={cn(i > 0 && 'border-t border-border')}>
-                    {String(e.old_text || '').split('\n').map((l, j) => <div key={`o${j}`} className="px-3 whitespace-pre bg-red-500/10 text-red-800 dark:text-red-300">- {l}</div>)}
-                    {String(e.new_text || '').split('\n').map((l, j) => <div key={`n${j}`} className="px-3 whitespace-pre bg-green-500/10 text-green-800 dark:text-green-300">+ {l}</div>)}
+                    {String(e.old_text || '').split('\n').map((l, j) => <div key={`o${j}`} className={`px-3 whitespace-pre ${REMOVED_LINE}`}><span className={REMOVED_MARK}>- </span>{l}</div>)}
+                    {String(e.new_text || '').split('\n').map((l, j) => <div key={`n${j}`} className={`px-3 whitespace-pre ${ADDED_LINE}`}><span className={ADDED_MARK}>+ </span>{l}</div>)}
                   </div>
                 ))}
           </div>
