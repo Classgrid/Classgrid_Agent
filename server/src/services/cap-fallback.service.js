@@ -283,22 +283,25 @@ export function imageTypeOf(buffer) {
 export async function claudeSeesImage(model, buffer, question) {
     const type = imageTypeOf(buffer);
     if (!type) throw new Error("this picture type can't be read");
-    const res = await fetch("https://api.anthropic.com/v1/messages", {
+    const body = {
+        model,
+        max_tokens: 2000,
+        messages: [{
+            role: "user",
+            content: [
+                { type: "image", source: { type: "base64", media_type: type, data: buffer.toString("base64") } },
+                { type: "text", text: String(question || "Describe this image in high detail, extracting all text and explaining visual elements.") },
+            ],
+        }],
+    };
+    // (Anthropic's address first; the same model on Amazon Bedrock when it does not answer: claude-on-bedrock.js)
+    const { claudeFetchWithBedrock } = await import("./claude-on-bedrock.js");
+    const res = await claudeFetchWithBedrock(() => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({
-            model,
-            max_tokens: 2000,
-            messages: [{
-                role: "user",
-                content: [
-                    { type: "image", source: { type: "base64", media_type: type, data: buffer.toString("base64") } },
-                    { type: "text", text: String(question || "Describe this image in high detail, extracting all text and explaining visual elements.") },
-                ],
-            }],
-        }),
+        body: JSON.stringify(body),
         signal: AbortSignal.timeout(60000),
-    });
+    }), body, { signal: () => AbortSignal.timeout(60000), label: "picture" });
     if (!res.ok) throw new Error(`Claude could not read the picture (HTTP ${res.status})`);
     const json = await res.json();
     const answer = (json.content || []).filter((c) => c?.type === "text").map((c) => c.text).join("\n").trim();

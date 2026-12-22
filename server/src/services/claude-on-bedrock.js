@@ -84,7 +84,8 @@ export function anthropicDidNotAnswer(err) {
     }
     if (/stalled/i.test(said)) return true;
     if (err?.name === "StreamChatError") return false; // (the loop's own stops: aborted, no user message, a limit)
-    return /terminated|socket hang up|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|fetch failed|network|premature close|other side closed/i.test(said + " " + String(err?.cause?.message || err?.cause?.code || ""));
+    if (err?.name === "TimeoutError") return true; // (a plain fetch that got no answer in its time)
+    return /terminated|socket hang up|ECONNRESET|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EPIPE|fetch failed|network|premature close|other side closed|timed? ?out/i.test(said + " " + String(err?.cause?.message || err?.cause?.code || ""));
 }
 
 // After an answer moved, the answers that start in the next two minutes go to Bedrock from their first round, so each
@@ -124,13 +125,29 @@ const ERROR_TYPES = { 400: "invalid_request_error", 401: "authentication_error",
 const errorBody = (type, message) => JSON.stringify({ type: "error", error: { type, message: String(message || "").slice(0, 600) } });
 const EXCEPTION_TYPES = { throttlingException: "rate_limit_error", serviceUnavailableException: "overloaded_error", modelTimeoutException: "timeout_error", validationException: "invalid_request_error", modelStreamErrorException: "api_error", internalServerException: "api_error" };
 
+// A request one of these models declines is answered by another model: at Anthropic's address the server does it
+// (`fallbacks: "default"`, llm-stream-anthropic.js); Bedrock refuses that field, so there the loop asks the next
+// model itself. The models are Anthropic's own list for each (GET /v1/models/<id>, allowed_fallback_models, read
+// 2026-12-22), the nearest first; all of them answered on Bedrock that day, in the loop's request shape.
+// (Read live the same day: Opus 5.5 declines, as "reasoning_extraction", a request to go on with an answer that was
+// cut, which is what a round moved to Bedrock in the middle of its text is; no other model did.)
+const STAND_INS = {
+    "claude-sonnet-5-5": ["claude-sonnet-5"],
+    "claude-opus-5-5": ["claude-opus-5", "claude-opus-4-8"],
+    "claude-fable-5-2": ["claude-fable-5-1", "claude-opus-5", "claude-opus-4-8"],
+};
+/** The models that may answer on Bedrock in place of `model` when it declines a request, in the order to ask them. */
+export const bedrockStandIns = (model) => [...(STAND_INS[String(model || "")] || [])];
+
 /** A round's usage, Anthropic's shape, as the month's count takes it (prompt_tokens with the cached tokens inside). */
 export function countShape(u) {
     const cacheRead = Number(u?.cache_read_input_tokens) || 0;
     const cacheWrite = Number(u?.cache_creation_input_tokens) || 0;
     const prompt = (Number(u?.input_tokens) || 0) + cacheRead + cacheWrite;
     const completion = Number(u?.output_tokens) || 0;
-    return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite };
+    // (the part of the cache write kept for an hour costs twice the input price at AWS, the rest a quarter over it)
+    const write1h = Math.min(cacheWrite, Number(u?.cache_creation?.ephemeral_1h_input_tokens) || 0);
+    return { prompt_tokens: prompt, completion_tokens: completion, total_tokens: prompt + completion, cache_read_input_tokens: cacheRead, cache_creation_input_tokens: cacheWrite, ...(write1h ? { cache_write_1h_input_tokens: write1h } : {}) };
 }
 
 /**
@@ -231,15 +248,20 @@ export function bedrockClaudeClient() {
 }
 
 /**
- * One Messages request with no stream, for the small jobs that ask Anthropic's address with a plain fetch (the short
- * jobs of cap-fallback.service.js, the WhatsApp call's helpers): `askAnthropic()` is their own request as it is. When
- * that gives no answer for a reason on Anthropic's side (anthropicDidNotAnswer) and Bedrock is open, the same request
- * goes to Bedrock, and its answer comes back in the same form (a Response holding Anthropic's message).
+ * One Messages request for the jobs that ask Anthropic's address with a plain fetch (a picture read while Cloudflare
+ * is capped, the spoken answers of voice mode and the WhatsApp call, the call's recap): `askAnthropic()` is their own
+ * request as it is. When that gives no answer for a reason on Anthropic's side (anthropicDidNotAnswer) and Bedrock is
+ * open, the same request goes to Bedrock, and its answer comes back in the same form: a Response holding Anthropic's
+ * message, or Anthropic's stream for a request with `stream: true`. (A stream that breaks after it began is the
+ * caller's to handle, as before.)
  * `body`: the request's body as an object (model, max_tokens, messages, ...). `betaHeader`: its anthropic-beta header.
+ * `signal()`: a new stop signal for the request to Bedrock (the first one may have run out of time). `stopped()`:
+ * true when the person stopped the answer, which never moves.
  */
-export async function claudeFetchWithBedrock(askAnthropic, body, { signal, betaHeader = "", label = "Claude" } = {}) {
-    const onBedrock = () => bedrockClaudeFetch("", { signal, headers: betaHeader ? { "anthropic-beta": betaHeader } : {}, body: JSON.stringify({ ...body, stream: false }) });
-    const mayMove = async () => !signal?.aborted && !body?.stream && (await claudeOnBedrockOpen());
+export async function claudeFetchWithBedrock(askAnthropic, body, { signal = null, stopped = null, betaHeader = "", label = "Claude" } = {}) {
+    const isStopped = () => { try { return !!stopped?.(); } catch { return false; } };
+    const onBedrock = () => bedrockClaudeFetch("", { signal: typeof signal === "function" ? signal() : signal || undefined, headers: betaHeader ? { "anthropic-beta": betaHeader } : {}, body: JSON.stringify(body) });
+    const mayMove = async () => !isStopped() && (await claudeOnBedrockOpen());
     if (!process.env.ANTHROPIC_API_KEY || anthropicSeenDown()) {
         if (await mayMove()) return onBedrock();
     }
@@ -247,7 +269,7 @@ export async function claudeFetchWithBedrock(askAnthropic, body, { signal, betaH
     try {
         res = await askAnthropic();
     } catch (e) {
-        if (signal?.aborted || e?.name === "AbortError" || !(await mayMove())) throw e;
+        if (!(await mayMove())) throw e;
         noteAnthropicDown();
         console.warn(`[claude-on-bedrock] ${label}: Anthropic's address did not answer (${String(e?.message || e).slice(0, 120)}); asked ${body?.model} on Amazon Bedrock`);
         return onBedrock();

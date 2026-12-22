@@ -48,7 +48,7 @@ import { stopAnswerText } from "../utils/stop-answer.js";
 import { cutToolResult } from "../utils/tool-result-cut.js";
 import { pricesFor } from "./ai-token-pricing.js";
 import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer, makeRepeatGuard, REFUSED_RESULT, MAX_REFUSED_ROUNDS } from "./llm-stream.js";
-import { bedrockClaudeClient, claudeOnBedrockOpen, anthropicDidNotAnswer, anthropicSeenDown, noteAnthropicDown } from "./claude-on-bedrock.js";
+import { bedrockClaudeClient, claudeOnBedrockOpen, anthropicDidNotAnswer, anthropicSeenDown, noteAnthropicDown, bedrockStandIns } from "./claude-on-bedrock.js";
 
 export const CLAUDE_CHAT_MODELS = new Set([
     "claude-haiku-5-5",
@@ -813,6 +813,7 @@ export async function streamClaudeChat({
     // Usage of the round in progress, read from the stream events; added to `usage` if the round is cut off.
     let roundUsage = null;
     let continuedText = ""; // earlier parts of an answer that was cut off and continued
+    let standIns = null; // on Bedrock: the models still to ask when the picked one declines a request (bedrockStandIns)
     let continuations = 0;
     let lastIntro = ""; // start of the previous tool round's text, to catch a model stuck repeating itself
     // Never let one round write more than the user has left
@@ -869,7 +870,8 @@ export async function streamClaudeChat({
     try {
         for (;;) {
             if (signal?.aborted) throw new StreamChatError("Request aborted");
-            if (viaBedrock && !(await claudeOnBedrockOpen())) viaBedrock = false;
+            // (back at Anthropic's address the picked model is asked again: its server hands a declined request on itself)
+            if (viaBedrock && !(await claudeOnBedrockOpen())) { viaBedrock = false; params.model = model; standIns = null; }
             if (beforeRound) { try { await beforeRound(); } catch { /* the round goes on with what the meter holds */ } }
             const left = tokensLeft?.();
             if (left !== undefined && left !== null && left <= 0) return budgetStop("nothing left");
@@ -994,6 +996,24 @@ export async function streamClaudeChat({
             const toolUses = content.filter((b) => b.type === "tool_use");
 
             if (message.stop_reason === "refusal") {
+                // On Bedrock nothing hands a declined request to another model (the `fallbacks` field is refused
+                // there), so the loop does what Anthropic's server does: the same conversation to the next model of
+                // Anthropic's own list, which answers this round and the rounds after it. What the round had shown
+                // stays and is gone on from.
+                if (viaBedrock && !signal?.aborted) {
+                    standIns ??= bedrockStandIns(model);
+                    const next = standIns.shift();
+                    if (next) {
+                        console.warn(`[AI-STREAM] Claude on Bedrock: ${params.model} declined the request (${message.stop_details?.category || "no category"}); ${next} goes on (round ${depth}, toolsRun=${toolsRun})`);
+                        params.model = next;
+                        if (roundText.trim()) {
+                            continuedText += roundText;
+                            conversation.push({ role: "assistant", content: [{ type: "text", text: roundText }] });
+                            conversation.push({ role: "user", content: CONTINUE_PROMPT });
+                        }
+                        continue;
+                    }
+                }
                 // Partial output from a declined response is discarded, not shown as a finished answer.
                 return { answer: "I can't help with that request.", usage, toolsRun, servedModel };
             }

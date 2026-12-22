@@ -49,7 +49,10 @@ export function bedrockUsd(model, usage) {
         const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
         const input = Math.max(0, (Number(u.prompt_tokens) || 0) - cacheRead - cacheWrite);
         const output = Number(u.completion_tokens) || 0;
-        return (input * p.input + output * p.output + cacheRead * (p.cacheRead ?? p.input) + cacheWrite * (p.cacheWrite ?? p.input)) / 1e6;
+        // (Claude on Bedrock, claude-on-bedrock.js countShape: the part of a cache write kept for an hour costs twice
+        // the input price in AWS's price file, read 2026-12-22; no other model here sends that number)
+        const write1h = Math.min(cacheWrite, Number(u.cache_write_1h_input_tokens) || 0);
+        return (input * p.input + output * p.output + cacheRead * (p.cacheRead ?? p.input) + (cacheWrite - write1h) * (p.cacheWrite ?? p.input) + write1h * (p.cacheWrite1h ?? 2 * p.input)) / 1e6;
     };
     // A model priced dearer for a request with a long input (GPT above 272,000 tokens, ai-token-pricing.js): an
     // answer's total says which part of it was such requests (usage.long, llm-stream.js roundUsage); one request's

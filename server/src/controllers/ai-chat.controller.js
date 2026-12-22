@@ -8971,7 +8971,8 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                     AiUsageLog.create({
                         organization_id: orgId || null,
                         userId: userId,
-                        provider: String(usedModel).startsWith("claude-") ? 'anthropic' : isGeminiModel(usedModel) || isGoogleDeepseekModel(usedModel) ? 'google' : isBedrockModel(usedModel) ? 'bedrock' : 'cloudflare',
+                        // (a Claude answer that went on on Amazon Bedrock is logged as Bedrock's: usage.via, claude-on-bedrock.js)
+                        provider: String(usedModel).startsWith("claude-") ? (usageStore.usage?.via === "bedrock" ? 'bedrock' : 'anthropic') : isGeminiModel(usedModel) || isGoogleDeepseekModel(usedModel) ? 'google' : isBedrockModel(usedModel) ? 'bedrock' : 'cloudflare',
                         model: usedModel,
                         feature: 'chat_ai',
                         promptTokens: inputTokens || 0,

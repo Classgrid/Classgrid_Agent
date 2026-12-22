@@ -55,6 +55,7 @@ import { cfAiFetch, isCfNeuronCapError } from "./cf-neuron-cap.service.js";
 import { isGoogleDeepseekModel, googleDeepseekFetch } from "./google-deepseek.service.js";
 import * as eleven from "./elevenlabs.service.js";
 import { readOpenAiStream, readClaudeStream, toOpenAiTool, toOpenAiMessages, fromOpenAiAnswer } from "./voice-stream.js";
+import { claudeFetchWithBedrock } from "./claude-on-bedrock.js";
 
 // (kept under their old names here for anything that reads a model's stream through this file)
 export { readOpenAiStream, readClaudeStream };
@@ -670,25 +671,27 @@ async function claudeTurn(call, { noTools = false, onSentence = null } = {}) {
 // usage, aborted }. `onText` gets every piece of text as it is written. `signal` stops the answer: what had
 // arrived by then is returned with `aborted: true` (its text only, no tool request), with the tokens used so far.
 export async function claudeVoiceAnswer({ system, tools, messages, noTools = false, onSentence = null, onText = null, signal = null, model = CALL_MODEL }) {
-    const ask = () => fetch("https://api.anthropic.com/v1/messages", {
+    const body = {
+        model,
+        max_tokens: 1024,
+        stream: true,
+        // The least thinking, the same for every Claude model (owner, 2026-12-19: "keep thinking of all models at
+        // the same level", for voice mode and the WhatsApp call): a spoken answer has to begin at once. Claude's
+        // thinking cannot be switched off on Opus and Fable, and with nothing sent each model used its own level
+        // (Haiku and Opus medium, Sonnet and Fable high).
+        output_config: { effort: "low" },
+        system,
+        tools,
+        ...(noTools ? { tool_choice: { type: "none" } } : {}),
+        messages,
+    };
+    // (Anthropic's address first; the same model on Amazon Bedrock when it does not answer: claude-on-bedrock.js)
+    const ask = () => claudeFetchWithBedrock(() => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({
-            model,
-            max_tokens: 1024,
-            stream: true,
-            // The least thinking, the same for every Claude model (owner, 2026-12-19: "keep thinking of all models at
-            // the same level", for voice mode and the WhatsApp call): a spoken answer has to begin at once. Claude's
-            // thinking cannot be switched off on Opus and Fable, and with nothing sent each model used its own level
-            // (Haiku and Opus medium, Sonnet and Fable high).
-            output_config: { effort: "low" },
-            system,
-            tools,
-            ...(noTools ? { tool_choice: { type: "none" } } : {}),
-            messages,
-        }),
+        body: JSON.stringify(body),
         signal: stopAfter(45000, signal),
-    });
+    }), body, { signal: () => stopAfter(45000, signal), stopped: () => !!signal?.aborted, label: "spoken answer" });
     let res = await ask();
     if (res.status === 429 || res.status >= 500) {
         await new Promise((r) => setTimeout(r, 1500));
@@ -953,17 +956,14 @@ async function callSummary(call) {
     const lines = call.transcript.filter((l) => l.startsWith("Caller:") || l.startsWith("AI:")).join("\n").slice(-6000);
     if (!lines) return "";
     // (the recap is written by the model that answers the call: no Claude for it when the plan has none, callModelFor)
-    const res = call.model !== CALL_MODEL ? null : await fetch("https://api.anthropic.com/v1/messages", {
+    const recapAsk = { model: CALL_MODEL, max_tokens: 300, system: RECAP_PROMPT, messages: [{ role: "user", content: lines }] };
+    // (Anthropic's address first; the same model on Amazon Bedrock when it does not answer: claude-on-bedrock.js)
+    const res = call.model !== CALL_MODEL ? null : await claudeFetchWithBedrock(() => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
         headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({
-            model: CALL_MODEL,
-            max_tokens: 300,
-            system: RECAP_PROMPT,
-            messages: [{ role: "user", content: lines }],
-        }),
+        body: JSON.stringify(recapAsk),
         signal: AbortSignal.timeout(20000),
-    });
+    }), recapAsk, { signal: () => AbortSignal.timeout(20000), label: "call recap" });
     const data = res ? await res.json().catch(() => ({})) : {};
     if (!res?.ok) {
         // Claude is out (its monthly limit, an outage) or not in the plan: DeepSeek V4.1 Flash writes the recap (on
