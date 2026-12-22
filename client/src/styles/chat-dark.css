@@ -439,3 +439,39 @@ body.cg-incognito-on #cg-icon-strip,
 body.cg-incognito-on .cg-strip-edge {
   display: none;
 }
+
+/* ── 17. The chat's top bar hidden with its own button (website and desktop app; owner, 2026-12-22) ──────────────── */
+/* Studio's chat has one more button on its top bar, the owner's icon (lib/studioTopBar.tsx, StudioModePage.tsx).
+   Pressed, the bar goes: <html> carries data-cg-topbar="off", and here the bar's parts are taken away: the sidebar
+   button with "project / chat" on the left and the chat's buttons on the right. The page itself leaves out the bar's
+   ground and starts the chat's card at the top. That button and the right pane's stay, floating at the top right
+   corner, and the same button brings the bar back. */
+html[data-cg-topbar="off"] [data-slot="sidebar-inset"] .studio-sidebar-btn,
+html[data-cg-topbar="off"] .studio-chat .studio-top-actions {
+  display: none !important; /* (beats the bar's own flex classes) */
+}
+/* (the messages start at the card's top: no room is kept for the bar) */
+html[data-cg-topbar="off"] .studio-chat .studio-chat-scroll {
+  margin-top: 8px;
+}
+
+/* ── 18. The icon strip dragged away (website and desktop app; owner, 2026-12-22) ───────────────────────────────── */
+/* The edge beside the strip is dragged twice: the first drag to the left hides the chat list, as before; the second
+   hides the strip itself, so the chat takes the whole width ("add drag so I can hide that black strip ... the old one
+   remains as it is, it hides the conversations ... now add a second that hides the black strip"). Dragged to the
+   right from the window's left edge, the strip is back; once more, the chat list. <html> carries data-cg-strip-off
+   while the strip is away (AgentSidebar.tsx): the strip is not drawn and the app starts at the window's edge. */
+html[data-cg-strip-off] #cg-icon-strip {
+  display: none;
+}
+@media (min-width: 768px) {
+  html[data-cg-strip][data-cg-strip-off]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-wrapper"] {
+    padding-left: 0;
+  }
+  html[data-cg-strip][data-cg-strip-off]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-slot="sidebar-container"][data-side="left"] {
+    left: 0;
+  }
+  html[data-cg-strip][data-cg-strip-off]:is(.studio-colors, .desktop-app):not(.cg-editor) [data-collapsible="offcanvas"] [data-slot="sidebar-container"][data-side="left"] {
+    left: calc(var(--sidebar-width) * -1);
+  }
+}

@@ -99,6 +99,7 @@ const DESKTOP_APP = import.meta.env.VITE_DESKTOP === "1";
 // (Home, Library, Calls, Project, then the other pages), and the sidebar keeps New Chat and Schedule over the chat
 // list (owner, 2026-12-03). From 768px up; on a phone there is no strip and the sidebar lists every row as before.
 const ICON_STRIP = !IN_EDITOR; // (the desktop app too since 2026-12-03, owner: "add all things to desktop app")
+const STRIP_HIDDEN_KEY = "cg_strip_hidden"; // (the strip dragged away beside the chat, kept on this computer)
 // (a row that lives in the strip: hidden in the sidebar where the strip shows)
 const IN_STRIP = ICON_STRIP ? "md:hidden" : undefined;
 const STUDIO_OPTS_KEY = "cg_studio_list_opts";
@@ -1636,16 +1637,30 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // for it slide when their styles change, and a mark arriving a moment late made the list slide 52px sideways each
   // time the page opened.
   const stripOn = ICON_STRIP && isStudioMode;
+  const chatListShown = state === "expanded" && (stripSection === "home" || stripSection === "project" || chatsShownHere);
+  // The strip itself can be dragged away, beside the chat (owner, 2026-12-22: "add drag so I can hide that black
+  // strip ... the old one remains as it is, it hides the conversations ... now add a second that hides the black
+  // strip"): with the chat list already hidden, the same edge dragged to the left once more hides the strip, and the
+  // chat takes the whole width. Dragged to the right from the window's left edge it is back. Showing the chat list
+  // (its button in the top bar) brings the strip back with it: the list is never shown without the strip, which
+  // holds the account's picture and the bell. Kept on this computer. <html> carries data-cg-strip-off meanwhile
+  // (chat-dark.css, section 18).
+  const [stripHidden, setStripHidden] = React.useState(() => { try { return localStorage.getItem(STRIP_HIDDEN_KEY) === "1"; } catch { return false; } });
+  React.useEffect(() => { if (chatListShown) setStripHidden(false); }, [chatListShown]);
+  React.useEffect(() => { try { localStorage.setItem(STRIP_HIDDEN_KEY, stripHidden ? "1" : "0"); } catch { /* storage blocked */ } }, [stripHidden]);
+  const stripAway = stripOn && stripHidden && !chatListShown && stripSection === "home";
   React.useInsertionEffect(() => {
     const root = document.documentElement;
     if (stripOn) root.setAttribute("data-cg-strip", stripSection); else root.removeAttribute("data-cg-strip");
     root.toggleAttribute("data-cg-strip-chats", stripOn && chatsShownHere);
-  }, [stripOn, stripSection, chatsShownHere]);
+    root.toggleAttribute("data-cg-strip-off", stripAway);
+  }, [stripOn, stripSection, chatsShownHere, stripAway]);
   // (the sidebar leaves the page: the marks go with it)
   React.useInsertionEffect(() => () => {
     const root = document.documentElement;
     root.removeAttribute("data-cg-strip");
     root.removeAttribute("data-cg-strip-chats");
+    root.removeAttribute("data-cg-strip-off");
   }, []);
   React.useLayoutEffect(() => {
     if (!stripOn) return;
@@ -1679,20 +1694,26 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // The edge between the chat list and the page: dragged to the left it closes the list, as the sidebar's button
   // does; with the list closed (or not shown on this page), dragged to the right from the strip's edge it shows it.
   // Here, with the strip, so it works on every page: the chat, the Library, Grids, Requests... (owner, 2026-12-03)
-  const chatListShown = state === "expanded" && (stripSection === "home" || stripSection === "project" || chatsShownHere);
+  // Beside the chat the same edge has a second step (2026-12-22): with the list closed, dragged to the left it takes
+  // the strip away too; then it lies on the window's left edge and, dragged to the right, brings the strip back.
   const [edgeHeld, setEdgeHeld] = React.useState(false);
   const startEdgeDrag = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
     e.preventDefault();
     const startX = e.clientX;
     const wasShown = chatListShown;
+    const wasAway = stripAway;
+    const stripCanGo = stripSection === "home";
     let done = false;
     setEdgeHeld(true);
     const move = (ev: PointerEvent) => {
       if (done) return;
       const moved = ev.clientX - startX;
       if (wasShown && moved < -40) { done = true; setSidebarOpen(false); }
-      else if (!wasShown && moved > 40) {
+      // (the strip is 52px wide: the edge has that much room to go left)
+      else if (!wasShown && !wasAway && stripCanGo && moved < -24) { done = true; setStripHidden(true); }
+      else if (wasAway && moved > 40) { done = true; setStripHidden(false); }
+      else if (!wasShown && !wasAway && moved > 40) {
         done = true;
         setSidebarOpen(true);
         if (stripSection !== "home" && stripSection !== "project") setChatsShownHere(true);
@@ -1714,9 +1735,9 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
     <>
     <div
       onPointerDown={startEdgeDrag}
-      title={chatListShown ? "Drag left to hide the chat list" : "Drag right to show the chat list"}
+      title={chatListShown ? "Drag left to hide the chat list" : stripAway ? "Drag right to show the menu" : "Drag right to show the chat list"}
       className="cg-strip-edge group fixed inset-y-0 z-30 hidden w-2 cursor-col-resize touch-none md:block"
-      style={{ left: chatListShown ? "calc(52px + 18rem - 4px)" : "48px" }}
+      style={{ left: chatListShown ? "calc(52px + 18rem - 4px)" : stripAway ? "0px" : "48px" }}
     >
       <div className={cn("mx-auto h-full transition-all duration-200", edgeHeld ? "w-[2px] bg-foreground/40" : "w-px bg-transparent group-hover:w-[2px] group-hover:bg-foreground/25")} />
     </div>

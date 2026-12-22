@@ -23,6 +23,7 @@ import { StudioReviewView } from "../components/StudioReviewView";
 import { PushToGithubModal } from "../components/PushToGithubModal";
 import { FileBadge, OPEN_LOCAL_FILE_EVENT, OPEN_PROJECT_FILE_EVENT, REVIEW_CHECKPOINT_EVENT } from "@/components/ai/components/stepper/ProjectToolSteps";
 import { fetchWithRescue } from "@/lib/rescue";
+import { TOP_BAR_HIDES, TopBarIcon, saveTopBarHidden, topBarHiddenSaved } from "@/lib/studioTopBar";
 import { toast } from "sonner";
 import { useSidebar } from "@/components/marketing_ui/sidebar";
 import { DesktopMenuBar, editAction, type MenuEntry, type MenuSpec } from "@/components/layout/DesktopMenuBar";
@@ -131,6 +132,17 @@ export function StudioModePage() {
   const toolPage = pageId === "schedule" || pageId === "library" || pageId === "calls";
   const paneOpen = pane.open && !toolPage;
   const [maximized, setMaximized] = useState(false);
+  // The chat's top bar can be hidden with its own button (lib/studioTopBar.tsx): the chat then starts at the top, and
+  // only that button and the right pane's stay, floating at the top right corner. A page (Schedule, Library, Calls)
+  // has its own top bar, which stays.
+  const [topBarHidden, setTopBarHidden] = useState(topBarHiddenSaved);
+  const barOff = TOP_BAR_HIDES && topBarHidden && !toolPage;
+  useEffect(() => {
+    if (!TOP_BAR_HIDES) return;
+    document.documentElement.setAttribute("data-cg-topbar", barOff ? "off" : "on");
+    return () => document.documentElement.removeAttribute("data-cg-topbar");
+  }, [barOff]);
+  const toggleTopBar = () => setTopBarHidden((was) => { saveTopBarHidden(!was); return !was; });
   // (the chat's "project / chat" bar hides while the pane fills the window: the chat isn't shown then)
   useEffect(() => {
     document.documentElement.classList.toggle("studio-pane-max", maximized && pane.open);
@@ -851,6 +863,9 @@ export function StudioModePage() {
   const quick = reduce ? { duration: 0 } : { duration: 0.2, ease: EASE };
   const pill = reduce ? { duration: 0 } : { type: "spring" as const, stiffness: 520, damping: 40 };
   const iconBtn = "flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-secondary transition-[color,background-color,transform] duration-150 active:scale-[0.94]";
+  // (a button left floating over the chat while the top bar is hidden: its own solid ground and a thin edge, so it
+  // reads over the messages that scroll under it)
+  const floatingTopButton = "bg-background border border-black/10 dark:border-white/[0.1] shadow-sm hover:bg-secondary";
 
   return (
     <div ref={rowRef} className="flex w-full h-full !bg-sidebar text-foreground overflow-hidden">
@@ -862,10 +877,12 @@ export function StudioModePage() {
         {/* One solid top bar (the sidebar button, "project / chat" and the chat's buttons sit on it): the messages scroll
             under it instead of showing behind them, like Antigravity */}
         {/* (with a line under it, level with the right side's line; owner, 2026-11-30) */}
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 bg-sidebar" />
+        {/* (the top bar hidden with its button: no bar, and the card starts at the top, with the same small gap it has
+            on its right and under it) */}
+        {!barOff && <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-[15] h-12 bg-sidebar" />}
         {/* The card: it starts under the top bar (the bar sits on the grey, like Antigravity; owner, 2026-12-01). Its rounded
             corners and soft edge are drawn over the chat; the wide ring paints the grey outside the corners */}
-        <div aria-hidden className="pointer-events-none absolute inset-x-0 top-12 bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]" />
+        <div aria-hidden className={`pointer-events-none absolute inset-x-0 ${barOff ? "top-2" : "top-12"} bottom-0 z-[14] rounded-xl border border-black/[0.07] dark:border-white/[0.06] shadow-[0_0_0_16px_var(--sidebar-background)]`} />
         {!isMobile && !hidden && import.meta.env.VITE_EDITOR === "1" && ( // (no resize edge on the website or in the desktop app: the edge is dragged to hide the chat list, AgentSidebar.tsx)
           <div
             onPointerDown={sidebarState === "expanded" ? startSidebarResize : startStripDrag}
@@ -890,7 +907,7 @@ export function StudioModePage() {
               exit={reduce ? { opacity: 0 } : { opacity: 0, scale: 0.8 }}
               transition={{ ...quick, delay: reduce ? 0 : 0.12 }}
               whileTap={reduce ? undefined : { scale: 0.92 }}
-              className="absolute top-3 right-3 z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors"
+              className={`absolute z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground transition-colors ${barOff ? `top-4 right-5 ${floatingTopButton}` : "top-3 right-3 hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"}`}
               title="Show pane"
               aria-label="Show pane"
             >
@@ -898,6 +915,22 @@ export function StudioModePage() {
             </motion.button>
           )}
         </AnimatePresence>
+        {/* The top bar's own button, beside the chat's buttons: it hides the bar and, floating with the pane's button
+            at the top right corner, brings it back (lib/studioTopBar.tsx) */}
+        {TOP_BAR_HIDES && !toolPage && (
+          <button
+            type="button"
+            onClick={toggleTopBar}
+            title={barOff ? "Show the top bar" : "Hide the top bar"}
+            aria-label={barOff ? "Show the top bar" : "Hide the top bar"}
+            aria-pressed={barOff}
+            className={`absolute z-20 flex items-center justify-center size-8 rounded-md text-muted-foreground hover:text-foreground transition-colors cursor-pointer ${barOff
+              ? `top-4 ${pane.open ? "right-5" : "right-14"} ${floatingTopButton}`
+              : `top-3 ${pane.open ? "right-3" : "right-12"} hover:bg-black/[0.05] dark:hover:bg-white/[0.06]`}`}
+          >
+            <TopBarIcon className="size-4" />
+          </button>
+        )}
         <AnimatePresence>
           {/* (both notices sit UNDER the chat's top bar, top-14: on it they lay over the "project / chat" names, and the
               two texts showed through each other in a narrow chat; owner, 2026-12-03) */}

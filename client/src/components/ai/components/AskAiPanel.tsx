@@ -168,6 +168,7 @@ import { ScrollSpyTOC, MobileTOCButton, QuestionDots, messageTime } from "./TOC"
 import { FilesIcon } from "./ComposerIcons";
 import { isPictureFile, viewImage } from "./ChatImageViewer";
 import { StudioChatMenu, OpenInProjectButton, StudioOverviewButton, StudioShareButtons, ShareGridIcon } from "./StudioChatMenu";
+import { TOP_BAR_HIDES } from "@/lib/studioTopBar";
 
 import { EditorChatHeader, editorIconButton } from "./EditorChatHeader";
 
@@ -7979,12 +7980,14 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {/* Studio (desktop app and website: there is no Agent mode) has Agent's Incognito button on a new chat,
                 next to the pane button at the top right */}
             {NO_AGENT_MODE && pageContext?.path === "/c/studio" && emptyState && !isIncognito && !isLoadingChat && !isToolPage(sessionId) && (
-              <div className={cn("absolute top-3 z-20 flex items-center", studioMenu ? "right-12" : "right-3")}>
+              // (studio-top-actions: these buttons are part of the chat's top bar and go with it when it is hidden; the
+              // bar's own button sits at their right, so they start one button further left: lib/studioTopBar.tsx)
+              <div className={cn("studio-top-actions absolute top-3 z-20 flex items-center", studioMenu ? (TOP_BAR_HIDES ? "right-[84px]" : "right-12") : (TOP_BAR_HIDES ? "right-12" : "right-3"))}>
                 <IncognitoButton onClick={startIncognito} />
               </div>
             )}
             {studioMenu && messages.length > 0 && sessionId && !isIncognito && !isToolPage(sessionId) && (
-              <div className="absolute top-3 right-12 z-20 flex items-center gap-1 animate-in fade-in-0 duration-200">
+              <div className={cn("studio-top-actions absolute top-3 z-20 flex items-center gap-1 animate-in fade-in-0 duration-200", TOP_BAR_HIDES ? "right-[84px]" : "right-12")}>
                 {/* A conversation (no project) has Agent mode's sharing, Share Grid and Share, before its menu (the menu
                     has Pin), as Studio's own buttons; Share Grid is a tab of Studio's right pane. Once the chat has a
                     project it is a project chat, as before (owner, 2026-12-03) */}
@@ -8745,7 +8748,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                     Incognito has no such bar, so no room is left for one) */}
                 <div
                   ref={chatScrollRef}
-                  className={cn("flex-1 min-h-0 overflow-y-scroll overscroll-contain scroll-smooth chat-scrollbar [scrollbar-gutter:stable]", studioLook && !isIncognito && variant === "full-page" && "mt-12")}
+                  className={cn("flex-1 min-h-0 overflow-y-scroll overscroll-contain scroll-smooth chat-scrollbar [scrollbar-gutter:stable]", studioLook && !isIncognito && variant === "full-page" && "studio-chat-scroll mt-12")}
                 >
                   {panelChat}
                 </div>
