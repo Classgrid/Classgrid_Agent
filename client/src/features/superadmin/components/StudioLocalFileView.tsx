@@ -667,7 +667,7 @@ function MarkdownView({ url, path }: { url: string; path: string }) {
   const source = picked ?? text.length > MARKDOWN_PAGE_UP_TO;
   const setSource = (s: boolean) => setPicked(s);
   return (
-    <div className="absolute inset-0 flex flex-col bg-background">
+    <div className="absolute inset-0 flex flex-col bg-white dark:bg-[#1e1e1e]">
       <div className="shrink-0 flex justify-end gap-1 px-3 pt-2">
         {["Page", "Source"].map((label) => (
           <button key={label} onClick={() => setSource(label === "Source")} className={`h-7 px-3 rounded-md text-[13px] ${source === (label === "Source") ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground"}`}>{label}</button>
@@ -679,7 +679,7 @@ function MarkdownView({ url, path }: { url: string; path: string }) {
         <div className="flex-1 min-h-0 overflow-auto px-8 py-6">
           <StudioMarkdownBody
             text={text}
-            html={!/\.mdx$/i.test(path)}
+            mdx={/\.mdx$/i.test(path)}
             onOpenFile={(rel) => { const full = pathFromMarkdown(rel, path); if (full) window.dispatchEvent(new CustomEvent(OPEN_LOCAL_FILE_EVENT, { detail: { path: full } })); }}
             pictureUrl={(rel) => { const full = pathFromMarkdown(rel, path); return full ? desktop()?.fileUrl?.(full) || null : null; }}
           />

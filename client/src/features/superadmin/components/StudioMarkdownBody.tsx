@@ -19,8 +19,10 @@ export const MARKDOWN_PAGE_UP_TO = 400_000;
 type PictureUrl = string | null | Promise<string | null>;
 type Props = {
   text: string;
-  /** false for .mdx, whose import lines and JSX are not HTML */
+  /** false = HTML inside the file is shown as text */
   html?: boolean;
+  /** true for .mdx: its import / export lines, JSX comments and component tags are left out, the words inside stay */
+  mdx?: boolean;
   /** A link to another file ("docs/a.md", "../b.md", "/c.md"), without its #part or ?query, already decoded */
   onOpenFile: (rel: string) => void;
   /** The address of a picture of the project ("./logo.png"), without its #part or ?query, already decoded */
@@ -58,6 +60,38 @@ function rehypeSafeHtml() {
   };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return (tree: any) => clean(tree);
+}
+
+// Every part of the page carries the lines of the file it was written on (data-ls first, data-le last), so words
+// selected on the page can be commented on or quoted by their lines, as in the code view. `offset` is the number of
+// lines left out above the page (front matter).
+function rehypeSourceLines(offset: number) {
+  return () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const walk = (node: any) => {
+      if (node?.type === "element" && node.position?.start?.line && node.position?.end?.line) {
+        node.properties = node.properties || {};
+        node.properties.dataLs = String(node.position.start.line + offset);
+        node.properties.dataLe = String(node.position.end.line + offset);
+      }
+      if (Array.isArray(node?.children)) for (const child of node.children) walk(child);
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return (tree: any) => walk(tree);
+  };
+}
+
+// An .mdx file as plain markdown: import and export blocks, {/* comments */} and component tags (<Tabs>, </Tabs>,
+// <Demo />) are emptied, the words between the tags stay. Code blocks are left alone, and every line keeps its
+// number (what is taken out leaves its line breaks).
+const blank = (s: string) => s.replace(/[^\n]/g, "");
+function mdxAsMarkdown(src: string): string {
+  const parts = src.split(/(^[ \t]*(?:```|~~~)[^\n]*\n[\s\S]*?^[ \t]*(?:```|~~~)[ \t]*$)/m);
+  return parts.map((part, i) => (i % 2 ? part : part
+    .replace(/^(?:import|export)\s[^\n]*(?:\n[^\n]+)*/gm, blank)
+    .replace(/\{\s*\/\*[\s\S]*?\*\/\s*\}/g, blank)
+    .replace(/<\/?[A-Z][\w.]*(?:\s+(?:[^<>{}"']|"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\})*)?\s*\/?>/g, blank)
+    .replace(/<\/?>/g, ""))).join("");
 }
 
 const textOf = (node: ReactNode): string => {
@@ -114,13 +148,18 @@ const ALERTS: Record<string, { bar: string; text: string }> = {
 };
 
 const remarkPlugins = [remarkGfm, remarkMath, remarkGithubAlerts];
-const withHtml = [rehypeRaw, rehypeSafeHtml, rehypeKatex];
-const withoutHtml = [rehypeKatex];
 
-export function StudioMarkdownBody({ text, html = true, onOpenFile, pictureUrl }: Props) {
+export function StudioMarkdownBody({ text, html = true, mdx = false, onOpenFile, pictureUrl }: Props) {
   const boxRef = useRef<HTMLElement>(null);
-  // (the byte order mark and the front matter block, "--- title: … ---", are not part of the page)
-  const body = useMemo(() => text.replace(/^\uFEFF/, "").replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/, ""), [text]);
+  // (the byte order mark and the front matter block, "--- title: … ---", are not part of the page; `offset` is how
+  // many lines of the file the front matter took)
+  const { body, offset } = useMemo(() => {
+    const whole = text.replace(/^\uFEFF/, "");
+    const front = /^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(whole)?.[0] || "";
+    const rest = whole.slice(front.length);
+    return { body: mdx ? mdxAsMarkdown(rest) : rest, offset: front ? front.split("\n").length - 1 : 0 };
+  }, [text, mdx]);
+  const rehypePlugins = useMemo(() => [rehypeSourceLines(offset), ...(html ? [rehypeRaw, rehypeSafeHtml] : []), rehypeKatex], [offset, html]);
   // The newest handlers, without drawing the whole page again when they change
   const handlers = useRef({ onOpenFile, pictureUrl });
   handlers.current = { onOpenFile, pictureUrl };
@@ -174,13 +213,14 @@ export function StudioMarkdownBody({ text, html = true, onOpenFile, pictureUrl }
       h1: heading("h1"), h2: heading("h2"), h3: heading("h3"), h4: heading("h4"), h5: heading("h5"), h6: heading("h6"),
       // A code block: coloured like the chat's, and a flowchart drawn as the chart
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      pre: ({ children }: any) => {
+      pre: ({ children, ...rest }: any) => {
+        const lines = { "data-ls": rest["data-ls"], "data-le": rest["data-le"] };
         const el = Children.toArray(children).find((ch) => isValidElement(ch));
         const cls = isValidElement(el) ? String((el.props as { className?: string }).className || "") : "";
         const lang = (/language-([^\s]+)/.exec(cls)?.[1] || "").toLowerCase();
         const raw = textOf(isValidElement(el) ? (el.props as { children?: ReactNode }).children : children).replace(/\n$/, "");
-        if (lang === "mermaid") return <div className="not-prose my-4"><MermaidViewer chart={raw} /></div>;
-        return <div className="not-prose my-4"><CodeBlockShiki language={lang || "text"} rawCode={raw} /></div>;
+        if (lang === "mermaid") return <div className="not-prose my-4" {...lines}><MermaidViewer chart={raw} plainError /></div>;
+        return <div className="not-prose my-4" {...lines}><CodeBlockShiki language={lang || "text"} rawCode={raw} /></div>;
       },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       table: ({ children, node: _node, ...rest }: any) => <div className="w-full overflow-x-auto"><table {...rest}>{children}</table></div>,
@@ -193,7 +233,7 @@ export function StudioMarkdownBody({ text, html = true, onOpenFile, pictureUrl }
 
   return (
     <article ref={boxRef} className="mx-auto max-w-3xl prose prose-sm dark:prose-invert prose-headings:font-semibold prose-a:text-sky-600 dark:prose-a:text-sky-400 prose-table:text-sm">
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={html ? withHtml : withoutHtml} components={components}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={rehypePlugins} components={components}>
         {body}
       </ReactMarkdown>
     </article>

@@ -844,9 +844,127 @@ function MarkdownPage({ text, path, onOpen, folder, projectId }: { text: string;
     }
     return got;
   };
+  // Words selected on the page can be commented on or quoted, as in the code view: every part of the page knows the
+  // lines of the file it was written on (data-ls / data-le, StudioMarkdownBody), so the note is about those lines
+  const reduce = useReducedMotion();
+  const boxRef = useRef<HTMLDivElement>(null);
+  const rows = useMemo(() => text.split("\n"), [text]);
+  const [sel, setSel] = useState<{ start: number; end: number; top: number; left: number } | null>(null);
+  const [draft, setDraft] = useState<{ start: number; end: number; top: number; text: string } | null>(null);
+  useEffect(() => {
+    const onChange = () => { const s = window.getSelection(); if (!s || s.isCollapsed) setSel(null); };
+    document.addEventListener("selectionchange", onChange);
+    return () => document.removeEventListener("selectionchange", onChange);
+  }, []);
+  const linesAt = (node: globalThis.Node) => {
+    const el = (node.nodeType === 1 ? (node as Element) : node.parentElement)?.closest<HTMLElement>("[data-ls]");
+    if (!el || !boxRef.current?.contains(el)) return null;
+    const s = Number(el.dataset.ls), e = Number(el.dataset.le);
+    return s > 0 && e >= s ? { s, e } : null;
+  };
+  const readSelection = () => {
+    const s = window.getSelection();
+    const box = boxRef.current;
+    if (!s || s.isCollapsed || !s.rangeCount || !box || !s.toString().trim()) { setSel(null); return; }
+    const range = s.getRangeAt(0);
+    const a = linesAt(range.startContainer);
+    const b = linesAt(range.endContainer);
+    if (!a && !b) { setSel(null); return; }
+    const start = (a || b)!.s;
+    let end = (b || a)!.e;
+    // (the selection stops at the very start of the next part: that part is not in it)
+    if (a && b && range.endOffset === 0 && range.endContainer !== range.startContainer && b.s > start) end = b.s - 1;
+    end = Math.min(Math.max(start, end), rows.length);
+    while (end > start && !(rows[end - 1] || "").trim()) end -= 1;
+    const r = range.getBoundingClientRect();
+    const bx = box.getBoundingClientRect();
+    const above = r.top - bx.top + box.scrollTop - 34;
+    setSel({
+      start,
+      end,
+      top: above < box.scrollTop ? r.bottom - bx.top + box.scrollTop + 4 : above,
+      left: Math.min(Math.max(r.left - bx.left + box.scrollLeft, box.scrollLeft + 8), box.scrollLeft + Math.max(box.clientWidth - 190, 8)),
+    });
+  };
+  const codeOf = (start: number, end: number) => rows.slice(start - 1, end).join("\n");
+  const quote = () => {
+    if (!sel) return;
+    addCodeNote({ kind: "quote", path, startLine: sel.start, endLine: sel.end, text: "", code: codeOf(sel.start, sel.end), projectId });
+    setSel(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  const quoteRef = useRef(quote);
+  quoteRef.current = quote;
+  useEffect(() => {
+    if (!sel) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "l") { e.preventDefault(); quoteRef.current(); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel]);
+  const startComment = () => {
+    if (!sel) return;
+    setDraft({ start: sel.start, end: sel.end, top: sel.top + 34, text: "" });
+    setSel(null);
+    window.getSelection()?.removeAllRanges();
+  };
+  const addComment = () => {
+    if (!draft || !draft.text.trim()) return;
+    addCodeNote({ kind: "comment", path, startLine: draft.start, endLine: draft.end, text: draft.text.trim(), code: codeOf(draft.start, draft.end), projectId });
+    setDraft(null);
+  };
+  const smallBtn = "h-7 px-3 rounded-md border border-border text-[12px] text-foreground hover:bg-secondary transition-colors disabled:opacity-50 disabled:pointer-events-none";
   return (
-    <div className="flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
-      <StudioMarkdownBody text={text} html={!/\.mdx$/i.test(path)} onOpenFile={(rel) => { const p = inProject(rel); if (p) onOpen(p); }} pictureUrl={pictureUrl} />
+    <div ref={boxRef} onMouseUp={readSelection} className="relative flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
+      <StudioMarkdownBody text={text} mdx={/\.mdx$/i.test(path)} onOpenFile={(rel) => { const p = inProject(rel); if (p) onOpen(p); }} pictureUrl={pictureUrl} />
+      {/* The small bar over selected words, the same as over selected lines in the code view */}
+      <AnimatePresence>
+        {sel && (
+          <motion.div
+            initial={reduce ? false : { opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={reduce ? { opacity: 0 } : { opacity: 0, y: 4 }}
+            transition={{ duration: reduce ? 0 : 0.14, ease: EASE }}
+            onMouseDown={(ev) => ev.preventDefault()}
+            onMouseUp={(ev) => ev.stopPropagation()}
+            className="absolute z-20 flex items-center gap-0.5 p-0.5 rounded-lg border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#252526] shadow-lg font-sans text-[12px]"
+            style={{ top: sel.top, left: sel.left }}
+          >
+            <button type="button" onClick={startComment} className="flex items-center gap-1.5 h-7 px-2 rounded-md text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors">
+              <MessageSquare className="size-3.5" /> Comment
+            </button>
+            <button type="button" onClick={quote} title="Quote (Ctrl+L)" className="flex items-center gap-1.5 h-7 px-2 rounded-md text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.08] transition-colors">
+              <Quote className="size-3.5" /> Quote
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {draft && (
+        <div
+          onMouseUp={(ev) => ev.stopPropagation()}
+          className="absolute z-20 left-8 right-8 max-w-[640px] rounded-lg border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#252526] shadow-lg p-2 font-sans text-[13px] leading-normal flex flex-col gap-2"
+          style={{ top: draft.top }}
+        >
+          <textarea
+            data-no-ring
+            autoFocus
+            rows={3}
+            value={draft.text}
+            placeholder="Leave a comment"
+            onChange={(ev) => setDraft({ ...draft, text: ev.target.value })}
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape") setDraft(null);
+              if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) { ev.preventDefault(); addComment(); }
+            }}
+            className="w-full resize-none rounded-md border border-black/10 dark:border-white/[0.1] bg-transparent px-2 py-1.5 text-[13px] outline-none focus:border-black/25 dark:focus:border-white/20 placeholder:text-muted-foreground"
+          />
+          <div className="flex justify-end gap-1.5">
+            <button type="button" onClick={() => setDraft(null)} className={smallBtn}>Cancel</button>
+            <button type="button" onClick={addComment} disabled={!draft.text.trim()} className={smallBtn}>Add Comment</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

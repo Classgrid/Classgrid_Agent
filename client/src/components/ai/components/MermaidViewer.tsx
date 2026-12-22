@@ -62,7 +62,9 @@ const autoRepairMermaidSyntax = (chart: string): string => {
   }).join('\n');
 };
 
-export const MermaidViewer = ({ chart, onRetry, isTyping }: { chart: string, onRetry?: (errorMsg: string) => void, isTyping?: boolean }) => {
+// plainError: where nobody can repair the chart (a markdown file shown as a page), a chart that can't be drawn says so
+// and shows its text, instead of the chat's "Optimizing diagram layout..." that waits for the AI to write it again
+export const MermaidViewer = ({ chart, onRetry, isTyping, plainError }: { chart: string, onRetry?: (errorMsg: string) => void, isTyping?: boolean, plainError?: boolean }) => {
   const ref = useRef<HTMLDivElement>(null);
   const [svgContent, setSvgContent] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -264,7 +266,12 @@ export const MermaidViewer = ({ chart, onRetry, isTyping }: { chart: string, onR
             <Spinner className="size-5 text-indigo-500" />
           </div>
         )}
-        {error ? (
+        {error && plainError ? (
+          <div className="w-full flex flex-col gap-2 text-left">
+            <span className="text-[13px] text-slate-500 dark:text-slate-400">This flowchart has a mistake in it, so it can't be drawn.</span>
+            <pre className="w-full max-h-[400px] overflow-auto font-mono text-[13px] leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre">{chart}</pre>
+          </div>
+        ) : error ? (
           <div className="w-full bg-slate-50 dark:bg-black/20 p-4 rounded-lg flex flex-col items-center justify-center text-slate-500 dark:text-slate-400 min-h-[120px] border border-slate-200 dark:border-white/10">
             <Spinner className="size-5 text-indigo-500 mb-2" />
             <span className="text-[13px] text-center max-w-[250px]">
