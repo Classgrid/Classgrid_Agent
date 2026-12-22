@@ -532,7 +532,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
             <FileTabs paths={openPaths} active={file.path} onShow={showTab} onClose={closeTab} />
             <PathBar path={file.path} projectName={projectName || "Project"} tree={tree} onOpen={openFile} />
             {file.content !== undefined && !file.loading && !file.error && MARKDOWN_FILE.test(file.path) && !mdCode
-              ? <MarkdownPage text={file.content} path={file.path} onOpen={openFile} />
+              ? <MarkdownPage text={file.content} path={file.path} onOpen={openFile} folder={localFolder.current || localFolderOf(projectId)} />
               : <CodeView file={file} projectId={projectId} />}
           </motion.div>
         )}
@@ -815,7 +815,21 @@ const isOldVersion = (e: unknown) => /dynamically imported module|Importing a mo
 
 // A markdown file as a page to read. A link to another file of the project opens it here; a web address opens in a
 // new window, never in the app's own window.
-function MarkdownPage({ text, path, onOpen }: { text: string; path: string; onOpen: (path: string) => void }) {
+function MarkdownPage({ text, path, onOpen, folder }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null }) {
+  // A picture inside the page (./logo.png) is read from the project's own folder, so it shows like it does on GitHub
+  const picture = (src: string): string | null => {
+    const s = String(src || "").trim();
+    if (!s || /^(https?:|data:|blob:)/i.test(s)) return null;
+    if (!folder) return null;
+    let rel = s.split("#")[0] || "";
+    try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
+    const base = rel.startsWith("/") ? [] : path.split("/").slice(0, -1);
+    for (const piece of rel.split(/[\\/]+/)) { if (piece === "..") base.pop(); else if (piece && piece !== ".") base.push(piece); }
+    if (!base.length) return null;
+    const full = `${folder.replace(/[\\/]+$/, "")}\\${base.join("\\")}`;
+    const d = (window as unknown as { classgridDesktop?: { fileUrl?: (f: string) => string } }).classgridDesktop;
+    return d?.fileUrl ? d.fileUrl(full) : null;
+  };
   const follow = (href: string) => {
     const h = String(href || "").trim();
     if (!h || h.startsWith("#")) return;
@@ -837,7 +851,15 @@ function MarkdownPage({ text, path, onOpen }: { text: string; path: string; onOp
         <ReactMarkdown
           remarkPlugins={[remarkGfm, remarkMath]}
           rehypePlugins={[rehypeKatex]}
-          components={{ a: ({ href, children }) => <a href={href} onClick={(e) => { e.preventDefault(); follow(String(href || "")); }}>{children}</a> }}
+          components={{
+            a: ({ href, children }) => <a href={href} onClick={(e) => { e.preventDefault(); follow(String(href || "")); }}>{children}</a>,
+            img: ({ src, alt }) => {
+              const url = picture(String(src || ""));
+              return url
+                ? <img src={url} alt={alt || ""} className="max-w-full rounded-md" />
+                : <span className="text-muted-foreground text-[13px]">{alt || "picture"}</span>;
+            },
+          }}
         >
           {text.replace(/^\uFEFF/, "")}
         </ReactMarkdown>
