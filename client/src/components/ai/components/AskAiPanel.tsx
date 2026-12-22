@@ -269,8 +269,9 @@ import { fetchWithRescue } from "@/lib/rescue";
 import { commandStarted, commandEnded } from "@/lib/runningCommands";
 import { touchChat } from "@/lib/chatOrder";
 import { waitedMessages, partsAtUserNotes, plainFollowUp, sayToAnswer, useFollowUpMode, USER_NOTE_TOOL, type NoteFile, type SentNote } from "@/lib/followUps";
-import { ANSWER_FEEDBACK_ASK, ANSWER_FEEDBACK_SET, closeReading, getReading, startReading, useReadingOf, useReadingOn } from "../reading";
+import { ANSWER_FEEDBACK_ASK, ANSWER_FEEDBACK_SET, answerOfReading, closeReading, getReading, selectionReadingId, startReading, useReadingOf, useReadingOn } from "../reading";
 import { ReadingBar } from "./ReadingBar";
+import { SelectionBar } from "./SelectionBar";
 import { docContextLine, getOpenDoc, openDocInStudio, splitDocContext, type OpenDoc } from "@/features/live-docs/docContext";
 
 import { AI_IMAGE_MAX_BYTES, LOCAL_IMAGE_MISSING, jpegName, keepLocalImage, loadLocalImages, readAsDataUrl, sendsInline, shrinkForAi, showLocalImages, smallCopyForAi } from "@/lib/desktopImages";
@@ -642,7 +643,9 @@ const SaidWhileWorking = memo(function SaidWhileWorking({ text, waiting = false,
 
 // A queued message's own files and pasted text, for askQuestion (a queued message went out without them until
 // 2026-11-27: askQuestion only read the chat box's, which had been cleared when it was queued)
-function queuedFilesOf(m: { attachedFiles?: UIFileAttachment[]; pastedTexts?: string[] }): { files?: NoteFile[]; pasted?: string[] } {
+// (keepDraft: a reply written in the small box over selected words; what is in the chat box stays there)
+function queuedFilesOf(m: { attachedFiles?: UIFileAttachment[]; pastedTexts?: string[]; keepDraft?: boolean }): { files?: NoteFile[]; pasted?: string[]; keepDraft?: boolean } {
+  if (m.keepDraft) return { files: [], pasted: [], keepDraft: true };
   const files = (m.attachedFiles || []).filter((f) => f.status === "done" && f.url).map((f) => ({ url: f.url!, name: f.name, mimeType: f.type }));
   const pasted = (m.pastedTexts || []).filter((t) => t.trim());
   return files.length || pasted.length ? { files, pasted } : {};
@@ -656,6 +659,8 @@ export type QueuedMessage = {
   text: string;
   attachedFiles: UIFileAttachment[];
   pastedTexts: string[];
+  /** Written in the small box over selected words (SelectionBar.tsx), not in the chat box */
+  keepDraft?: boolean;
   isEdit?: boolean;
   timestamp?: number;
   codeNotes?: CodeNote[];
@@ -728,6 +733,13 @@ function sanitizeAssistantText(text: string) {
     .replace(/^-{3,}$/gm, "")         // strip markdown horizontal rules (---)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+// A message that answers a part of an earlier answer: the part as a markdown quote, then the person's words. The chat
+// draws it as "Replied to AI", and the server tells the AI what the quote is (server/src/utils/user-notes.js replyNote).
+// A whole answer is quoted by its first 500 characters; words the person selected go whole, up to 4,000.
+function quotedReply(quote: string, text: string, picked?: boolean) {
+  return `> ${quote.substring(0, picked ? 4000 : 500).replace(/\r?\n/g, "\n> ")}\n\n${text}`;
 }
 
 function stripMarkdownForPreview(content: string) {
@@ -1112,10 +1124,11 @@ function answerPlainText(content: string): string {
 }
 
 // Read aloud (owner, 2026-11-14): the speaker button beside the thumbs plays the answer in Classgrid's voice
-// (POST /api/ai/speak, ElevenLabs). Website only: not in the desktop app, not in Classgrid Code.
+// (POST /api/ai/speak, ElevenLabs). The website and, since 2026-12-22 (owner), the desktop app's own chat; not
+// Classgrid Code and not the extension. Words selected in an answer have it too, beside Reply (SelectionBar.tsx).
 // The reading itself, with its player (pause, back and forward, speed, play again), is ../reading.ts; the bar
 // above the chat box is ReadingBar.tsx (the phone app's player, on the website too from 2026-11-16).
-const READ_ALOUD = import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1";
+const READ_ALOUD = import.meta.env.VITE_EDITOR !== "1";
 
 const MessageActions = React.memo(function MessageActions({ content, messageId, onReply, time }: { content: string; messageId: string, onReply?: () => void, time?: number }) {
   const [copied, setCopied] = useState(false);
@@ -1810,7 +1823,7 @@ function rowScrollerOf(el: Element): Element | null {
 // in it is playing (owner, 2026-12-09: read aloud and songs stopped by themselves in long chats).
 function rowInUse(el: HTMLElement, anchorId: string): boolean {
   const reading = getReading();
-  if (reading && String(reading.messageId) === anchorId) return true;
+  if (reading && answerOfReading(String(reading.messageId)) === anchorId) return true;
   if (el.querySelector("[data-keep-row]")) return true;
   return Array.from(el.querySelectorAll<HTMLMediaElement>("audio, video")).some((m) => !m.paused && !m.ended);
 }
@@ -2539,7 +2552,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     loadLocalImages(urls).then(found => { if (found) setLocalImagesFound(n => n + 1); }).catch(() => { /* shown as a chip */ });
   }, [messages]);
   const readingOn = useReadingOn(); // read aloud's player is above the chat box: the list leaves room for it
-  const [replyToMessage, setReplyToMessage] = useState<ChatMessage | null>(null);
+  // (picked: only the words selected in the answer are quoted, as `content`)
+  const [replyToMessage, setReplyToMessage] = useState<(ChatMessage & { picked?: boolean }) | null>(null);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editContent, setEditContent] = useState<string>("");
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
@@ -4031,6 +4045,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             }
 
             return {
+              id: m.id || crypto.randomUUID(), // (as when a chat is opened by its link, below)
               role: m.role,
               content: content,
               thought: thought,
@@ -5214,7 +5229,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   // drawn and saved as its own message in front of it; lib/followUpParts.ts waitedMessages)
   // (files / pasted: a queued or waited message's own files and pasted text, sent with it; the chat box's are left
   // alone, they belong to what the person is writing now. Before 2026-11-27 a queued message went out without them.)
-  async function askQuestion(question: string, options?: { hidden?: boolean; isEdit?: boolean; explicitSessionId?: string | null; codeNotes?: CodeNote[]; meta?: ChatMessage["meta"]; saidBefore?: string[]; files?: NoteFile[]; pasted?: string[] }) {
+  async function askQuestion(question: string, options?: { hidden?: boolean; isEdit?: boolean; explicitSessionId?: string | null; codeNotes?: CodeNote[]; meta?: ChatMessage["meta"]; saidBefore?: string[]; files?: NoteFile[]; pasted?: string[]; keepDraft?: boolean }) {
     if (chatEnded) { setSubmitting(false); return; } // ended chats take no new messages
     // Desktop app: a chat another account on this computer had goes on under this account. Its messages are
     // copied into a new chat of this account first, then the message is sent there (the AI has the whole chat)
@@ -5304,7 +5319,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     }
 
     setError("");
-    if (!hiddenSend) {
+    if (!hiddenSend && !options?.keepDraft) {
       clearTyped();
       // (a queued or waited message brought its own files: the box's files are the next message's)
       if (!ownFiles) {
@@ -6345,7 +6360,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       setFileMentions([]);
     }
     if (replyToMessage) {
-      finalInput = `> ${replyToMessage.content.substring(0, 500).replace(/\n/g, "\n> ")}\n\n${finalInput}`;
+      finalInput = quotedReply(replyToMessage.content, finalInput, replyToMessage.picked);
       setReplyToMessage(null);
     }
     // Studio: the comments and quotes on code go with this message, and the bar above the input clears
@@ -6391,6 +6406,43 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     }
 
     void askQuestion(finalInput, notesToSend.length ? { codeNotes: notesToSend } : undefined);
+  }
+
+  // ── Words selected in an answer (SelectionBar.tsx) ──
+  // The small box's reply: sent like a message from the chat box (it joins or waits for an answer that is running),
+  // with what is being written in the chat box, its files and pasted text left where they are
+  function sendSelectionReply(quote: string, text: string) {
+    const message = quotedReply(quote, text, true);
+    const isTyping = messages.length > 0 && messages[messages.length - 1]?.typing === true;
+    const answering = thinking || submitting || isTyping || wordTypingActiveRef.current;
+    if (answering && followMode === "now" && plainFollowUp({ text: message, files: 0, pasted: 0, codeNotes: 0, uploading: 0 })) {
+      const note: SentNote = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, text: message };
+      setSentNotes((prev) => [...prev, note]);
+      const turnId = activeTurnIdRef.current || activeSayIdRef.current;
+      if (turnId) void sayToAnswer(apiBaseForSay(), turnId, note);
+    } else if (answering || gridBlockedBy) {
+      setMessageQueue((prev) => [...prev, { id: Math.random().toString(36).substring(2, 9), text: message, attachedFiles: [], pastedTexts: [], keepDraft: true }]);
+    } else {
+      void askQuestion(message, { files: [], pasted: [], keepDraft: true });
+    }
+  }
+  // Its "+": the quote goes to the chat box, with what was already written in the small box
+  function quoteSelection(messageId: string, quote: string, text: string) {
+    const message = messages.find((m) => m.id === messageId);
+    if (!message) return;
+    setReplyToMessage({ ...message, content: quote, picked: true });
+    const el = inputRef.current as any;
+    if (text) {
+      const typed = typedNow();
+      const next = typed.trim() ? `${typed}\n${text}` : text;
+      setInput(next);
+      if (el && typeof el.value === "string") el.value = next;
+    }
+    setTimeout(() => el?.focus?.(), 0);
+  }
+  async function readSelectionAloud(messageId: string, text: string) {
+    const result = await startReading(text, selectionReadingId(messageId, text));
+    if (!result.ok && !result.stopped) toast.error(result.message);
   }
 
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
@@ -6882,7 +6934,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               )}
                             </>
                           ) : (
-                            <div className="pl-1 w-full max-w-full">
+                            <div className="pl-1 w-full max-w-full" data-answer-id={message.id}>
                               {/* Phase 1-3: AgentStepper wraps both the reasoning block AND the steps
                                   so CombinedReasoningBlock is a DIRECT sibling of the step elements.
                                   This is required for the CSS .combined-reasoning-block ~ * trick to work! */}
@@ -7428,6 +7480,16 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               )}
               {/* Read aloud's player (pause, back and forward, speed, close), just above the chat box while an answer is read */}
               <ReadingBar className={cn(variant === "overlay" ? "w-full" : "sm:w-[80%]", "w-full mx-auto mb-2")} />
+              {READ_ALOUD && (
+                <SelectionBar
+                  chatId={sessionId ?? null}
+                  canReply={!endedView}
+                  owns={(id) => messages.some((m) => m.id === id)}
+                  onSend={(_id, quote, text) => sendSelectionReply(quote, text)}
+                  onQuote={quoteSelection}
+                  onRead={(id, text) => void readSelectionAloud(id, text)}
+                />
+              )}
               <form onSubmit={handleSubmit} className={cn("@container space-y-2", studioBox && "cg-composer", endedView && "hidden")}>
                 {/* Mastero: the AI asks for the project's name, photo or Finish; its card sits just above the chat box.
                     Locked while the AI is still answering (its words still being typed out too, so nothing mixes) */}

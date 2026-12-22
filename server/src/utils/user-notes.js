@@ -42,12 +42,22 @@ export const USER_NOTE_MAX_PASTED = 5;
 // reads a question: pasted text as "[PASTED TEXT n]:" blocks, files as an "Attached Files:" list of links that it
 // opens with its tools (view_image, parse_document; a desktop picture is its desktop-image: link).
 export function noteBody(n) {
-    const parts = [String(n?.text || "").trim()];
+    const parts = [String(n?.text || "").trim(), replyNote(n?.text)];
     const pasted = Array.isArray(n?.pasted) ? n.pasted : [];
     if (pasted.length) parts.push(pasted.map((t, i) => `[PASTED TEXT ${i + 1}]:\n${t}`).join("\n\n"));
     const files = Array.isArray(n?.files) ? n.files : [];
     if (files.length) parts.push(`Attached Files:\n${files.map((f) => f.url).join("\n")}\n(The pictures among them are attached to this message when you can see pictures: look at them yourself. Open any other file with your file tools: view_image (the link as url) for a picture, parse_document for a document.)`);
     return parts.filter(Boolean).join("\n\n");
+}
+
+/**
+ * A reply to a part of an earlier answer (owner, 2026-12-22: "tell the AI too it is a reply message"). The app sends it
+ * as a markdown quote, an empty line and the person's words (AskAiPanel.tsx quotedReply). The words alone ("why?",
+ * "make this shorter") only make sense with the quote, so the model is told what the quote is. "" for any other message.
+ */
+export function replyNote(text) {
+    if (!/^\s*>\s[^\n]*(?:\n>[^\n]*)*\n\s*\n\s*\S/.test(String(text || ""))) return "";
+    return "[This message is a reply. The quoted lines at its start (each begins with \">\") are the part of an earlier message in this chat that the user picked to reply to, and the text after the quote is what the user says about that part. Answer about that part: words like \"this\", \"it\" or \"here\" mean the quoted text. The quote may be cut short; the full message is earlier in the chat.]";
 }
 
 /** What the model reads with its tools' results */

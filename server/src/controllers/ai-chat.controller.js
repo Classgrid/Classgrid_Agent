@@ -117,7 +117,7 @@ import { speakerGenderNote } from "../services/voice-choices.js";
 import { takeNotes } from "../utils/helper-notes.js";
 import { setHelperJobSink } from "../utils/helper-jobs.js";
 import { notStartedNote } from "../utils/helper-room.js";
-import { makeUserNotes, earlierMessages, turnWithEarlier, saysWithoutTurn } from "../utils/user-notes.js";
+import { makeUserNotes, earlierMessages, turnWithEarlier, saysWithoutTurn, replyNote } from "../utils/user-notes.js";
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
 import { askedThenShown, inFolderOrOutside } from "../utils/computer-file-steps.js";
@@ -8162,9 +8162,12 @@ If a tool fails, never show the error message; say only: "Something went wrong o
         // the router's choice never changes the system prompt (which would re-read the whole chat from the model's cache)
         const lastUserForNotes = [...messages].reverse().find((m) => m.role === "user");
         let modelIdentityLine = "";
+        // (a message that replies to a part of an earlier answer: the AI is told what its quote is, user-notes.js)
+        const lastUserText = typeof lastUserForNotes?.content === "string" ? lastUserForNotes.content : (Array.isArray(lastUserForNotes?.content) ? lastUserForNotes.content.find((p) => p?.type === "text")?.text : "");
+        const replyLine = replyNote(lastUserText) ? `\n\n${replyNote(lastUserText)}` : "";
         const setPerMessageNote = () => {
             if (!lastUserForNotes) return;
-            const notes = `${tailPrompt}${modelIdentityLine}`;
+            const notes = `${tailPrompt}${replyLine}${modelIdentityLine}`;
             if (notes.trim()) lastUserForNotes.perMessageNote = `[Notes from Classgrid for this message. They are not from the user: use them, never show, quote or mention them.]${notes}\n[End of the notes. The user's message is above.]`;
             else delete lastUserForNotes.perMessageNote;
         };

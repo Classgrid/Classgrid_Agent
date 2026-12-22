@@ -71,6 +71,16 @@ const setState = (next: ReadingState | null) => {
   });
 };
 
+/**
+ * Words selected in an answer are read as their own reading (SelectionBar.tsx): its id is the answer's id, this mark
+ * and the words, so it is kept apart from the reading of the whole answer.
+ */
+const SELECTION_MARK = "#selected:";
+export const selectionReadingId = (messageId: string, text: string) => `${messageId}${SELECTION_MARK}${text}`;
+export const isSelectionReading = (readingId?: string | null) => !!readingId?.includes(SELECTION_MARK);
+/** The answer a reading belongs to, whether all of it or selected words of it are read. */
+export const answerOfReading = (readingId: string) => readingId.split(SELECTION_MARK)[0] ?? readingId;
+
 export const getReading = () => state;
 export const subscribeReading = (listener: () => void) => {
   listeners.add(listener);
@@ -450,7 +460,7 @@ export function startReading(text: string, messageId: string, onStarted?: () => 
         const res = await fetchWithRescue(`${base}/api/ai/speak`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ messageId, text, stream: true, audio: "mp3" }),
+          body: JSON.stringify({ messageId: answerOfReading(messageId), text, stream: true, audio: "mp3" }),
           signal: abort.signal,
         });
         if (!res.ok || !res.body) {

@@ -5,6 +5,7 @@ import {
   ANSWER_FEEDBACK_ASK,
   ANSWER_FEEDBACK_SET,
   type AnswerFeedback,
+  answerOfReading,
   clockTime,
   closeReading,
   nextReadingSpeed,
@@ -58,7 +59,7 @@ const TURN = "flex h-[34px] w-8 shrink-0 items-center justify-center rounded-[10
  */
 export function ReadingBar({ className }: { className?: string }) {
   const reading = useReading();
-  const messageId = reading?.messageId || "";
+  const messageId = answerOfReading(reading?.messageId || "");
   // The answer's mark: what its own row last told, or what was saved for it
   const [told, setTold] = useState<{ messageId: string; feedback: AnswerFeedback } | null>(null);
   const feedback = !messageId ? null : told?.messageId === messageId ? told.feedback : savedFeedback(messageId);

@@ -59,7 +59,7 @@ FakeAnthropic.APIError = class extends Error {};
 FakeAnthropic.RateLimitError = class extends FakeAnthropic.APIError {};
 mock.module("@anthropic-ai/sdk", { defaultExport: FakeAnthropic });
 
-const { makeUserNotes, userNotesText, answerWithUserNotes, earlierMessages, turnWithEarlier, USER_NOTE_MAX } = await import("../src/utils/user-notes.js");
+const { makeUserNotes, userNotesText, answerWithUserNotes, earlierMessages, turnWithEarlier, replyNote, USER_NOTE_MAX } = await import("../src/utils/user-notes.js");
 const { makeLocalLoopDriver, handleTurnCommand } = await import("../src/services/local-loop.service.js");
 const { streamChat } = await import("../src/services/llm-stream.js");
 const { streamClaudeChat } = await import("../src/services/llm-stream-anthropic.js");
@@ -101,6 +101,18 @@ test("several messages go together, in the order they were sent", () => {
     assert.match(got.text, /^\[The user sent these 2 messages while you were working\. They are part of the same task: read them now/);
     assert.ok(got.text.endsWith("Message 1:\nalso check the login page\n\nMessage 2:\nand do not touch the database"));
     assert.equal(userNotesText([]), "");
+});
+
+test("a reply to a part of an answer: the AI is told what the quote is; no other message gets the note", () => {
+    const reply = "> Font. The PDF uses Liberation Serif.\n> \n> The AI rule.\n\nwhy?";
+    assert.match(replyNote(reply), /^\[This message is a reply\./);
+    for (const plain of ["", null, "why?", "> only a quote", "> a quote\nand words right under it", "a > b\n\nis that so?", "see this:\n\n> a quote\n\nok"]) assert.equal(replyNote(plain), "", String(plain));
+    // sent while an answer works: the note goes with the message, and the message itself is not changed
+    const notes = makeUserNotes();
+    notes.add({ id: "r", text: reply });
+    const got = notes.take();
+    assert.ok(got.text.includes(`${reply}\n\n[This message is a reply.`));
+    assert.equal(got.notes[0].text, reply);
 });
 
 test("in later turns the AI still knows what the person wrote in the middle of an answer", () => {
