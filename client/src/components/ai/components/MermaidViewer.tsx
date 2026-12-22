@@ -280,7 +280,7 @@ export const MermaidViewer = ({ chart, onRetry, isTyping, plainError }: { chart:
           </div>
         ) : (
           <>
-            <div ref={ref} className={`w-full flex justify-center [&>svg]:max-w-full [&>svg]:h-auto ${showCode ? "hidden" : "pt-4 pb-2"}`} />
+            <div ref={ref} className={`cg-mermaid w-full flex justify-center [&>svg]:max-w-full [&>svg]:h-auto ${showCode ? "hidden" : "pt-4 pb-2"}`} />
             {showCode && (
               <div className="w-full max-h-[400px] overflow-y-auto font-mono text-[13px] leading-relaxed text-slate-700 dark:text-slate-300 whitespace-pre text-left">
                 {chart}
@@ -426,7 +426,7 @@ export const MermaidViewer = ({ chart, onRetry, isTyping, plainError }: { chart:
                       opacity: { duration: 0.2 },
                       scale: { type: "tween", duration: 0 }
                     }}
-                    className="w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-auto cursor-grab active:cursor-grabbing"
+                    className="cg-mermaid w-full h-full flex items-center justify-center [&>svg]:max-w-full [&>svg]:max-h-full [&>svg]:w-auto [&>svg]:h-auto cursor-grab active:cursor-grabbing"
                     dangerouslySetInnerHTML={{ __html: svgContent }}
                   />
                   {/* Hint */}

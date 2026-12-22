@@ -365,6 +365,22 @@
   html.dark.studio-colors [class*="dark:!bg-[#0f0f0f]"]:not(.cg-incognito, .cg-incognito *) {
     background-color: #1e1e1e !important;
   }
+  /* A flowchart in dark mode: its boxes keep their light fill and dark words, but the words and lines drawn straight on
+     the dark background (a sequence chart's messages, arrows, loop names) were dark on dark. They are light here. */
+  html.dark .cg-mermaid svg :is(.messageText, .loopText, .loopText > tspan, .flowchartTitleText, .sequenceNumber) {
+    fill: #e5e5e5 !important;
+    stroke: none !important;
+  }
+  html.dark .cg-mermaid svg :is(.messageLine0, .messageLine1, .loopLine, .flowchart-link, .edgePath .path, .transition, .relation, .relationshipLine) {
+    stroke: #b4b4b4 !important;
+  }
+  html.dark .cg-mermaid svg :is(.marker, .arrowMarkerPath, .arrowheadPath, marker[id$="arrowhead"] path, marker[id$="filled-head"] path) {
+    fill: #b4b4b4 !important;
+    stroke: #b4b4b4 !important;
+  }
+  html.dark .cg-mermaid svg marker[id$="crosshead"] path {
+    stroke: #b4b4b4 !important;
+  }
   /* Desktop app: our top bar in the window's title bar row (window buttons on its right, 140px), the app below it */
   #cg-titlebar {
     display: none;

@@ -119,6 +119,18 @@ if (isDesktopApp && !isEditorPanel) {
   };
   sendTheme();
   new MutationObserver(sendTheme).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+  // A full-window viewer (picture, flowchart: .cg-viewer-top, added to the body) covers our top bar with its own black
+  // or white, so the window buttons take that colour while it is open, and the top bar's again after it
+  let viewerOpen = false;
+  new MutationObserver(() => {
+    const open = !!document.querySelector("body > * .cg-viewer-top");
+    if (open === viewerOpen) return;
+    viewerOpen = open;
+    const d = (window as any).classgridDesktop;
+    const isDark = document.documentElement.classList.contains("dark");
+    d?.setSplashBar?.(open, isDark);
+    if (!open) d?.setTitleBar?.(isDark);
+  }).observe(document.body, { childList: true });
   // While the welcome screen plays: every page's first data is fetched in advance (after this file has set up the
   // login on fetch, below), so no page shows loading bars on its first visit
   setTimeout(() => warmPages(queryClient), 0);

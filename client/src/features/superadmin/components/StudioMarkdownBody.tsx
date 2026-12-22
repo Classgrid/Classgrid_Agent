@@ -149,6 +149,48 @@ const ALERTS: Record<string, { bar: string; text: string }> = {
 
 const remarkPlugins = [remarkGfm, remarkMath, remarkGithubAlerts];
 
+// A dollar sign of a price ("US$25", "$5 and $10") is not maths: without this, everything from one price to the next
+// dollar sign was drawn as a broken formula, in red. A "$" starts maths only the way GitHub reads it: not right after
+// a letter or digit, with no space after it, and with a closing "$" on the same line that has no space before it and
+// no letter or digit after it. Every other "$" is written as "\$". Code and "$$" blocks are left as they are, and no
+// line is added or removed.
+const WORD = /[\p{L}\p{N}]/u;
+function dollarsOfPrices(text: string): string {
+  if (!text.includes("$")) return text;
+  let fence = "";
+  let mathBlock = false;
+  return text.split("\n").map((line) => {
+    const mark = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+    if (fence) { if (mark && mark[0] === fence[0] && mark.length >= fence.length && !line.trim().slice(mark.length).trim()) fence = ""; return line; }
+    if (mark) { fence = mark; return line; }
+    if (/^(?: {4}|\t)/.test(line) && !mathBlock) return line; // (an indented code block)
+    const doubles = line.split("$$").length - 1;
+    if (doubles || mathBlock) { if (doubles % 2) mathBlock = !mathBlock; return line; }
+    if (!line.includes("$")) return line;
+    return line.split(/(`+[^`]*`+)/).map((part, i) => {
+      if (i % 2) return part; // (inline code)
+      let out = "";
+      for (let at = 0; at < part.length; at++) {
+        const ch = part[at];
+        if (ch === "\\") { out += ch + (part[at + 1] ?? ""); at++; continue; }
+        if (ch !== "$") { out += ch; continue; }
+        const opens = !(at > 0 && WORD.test(part.charAt(at - 1))) && at + 1 < part.length && !/\s/.test(part.charAt(at + 1));
+        let close = -1;
+        if (opens) {
+          for (let k = at + 1; k < part.length; k++) {
+            if (part[k] === "\\") { k++; continue; }
+            if (part[k] === "$" && k > at + 1 && !/\s/.test(part.charAt(k - 1)) && !(k + 1 < part.length && WORD.test(part.charAt(k + 1)))) { close = k; break; }
+          }
+        }
+        if (close < 0) { out += "\\$"; continue; }
+        out += part.slice(at, close + 1);
+        at = close;
+      }
+      return out;
+    }).join("");
+  }).join("\n");
+}
+
 export function StudioMarkdownBody({ text, html = true, mdx = false, onOpenFile, pictureUrl }: Props) {
   const boxRef = useRef<HTMLElement>(null);
   // (the byte order mark and the front matter block, "--- title: … ---", are not part of the page; `offset` is how
@@ -157,7 +199,7 @@ export function StudioMarkdownBody({ text, html = true, mdx = false, onOpenFile,
     const whole = text.replace(/^\uFEFF/, "");
     const front = /^---[ \t]*\r?\n[\s\S]*?\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/.exec(whole)?.[0] || "";
     const rest = whole.slice(front.length);
-    return { body: mdx ? mdxAsMarkdown(rest) : rest, offset: front ? front.split("\n").length - 1 : 0 };
+    return { body: dollarsOfPrices(mdx ? mdxAsMarkdown(rest) : rest), offset: front ? front.split("\n").length - 1 : 0 };
   }, [text, mdx]);
   const rehypePlugins = useMemo(() => [rehypeSourceLines(offset), ...(html ? [rehypeRaw, rehypeSafeHtml] : []), rehypeKatex], [offset, html]);
   // The newest handlers, without drawing the whole page again when they change
@@ -175,7 +217,14 @@ export function StudioMarkdownBody({ text, html = true, mdx = false, onOpenFile,
         if (!box || !id) return;
         const esc = typeof CSS !== "undefined" && CSS.escape ? CSS.escape : (s: string) => s.replace(/["\\]/g, "\\$&");
         const target = box.querySelector(`[id="${esc(id)}"], [id="${esc(id.toLowerCase())}"], a[name="${esc(id)}"]`);
-        target?.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (!target) return;
+        // Only the page's own scroll box moves. scrollIntoView also scrolls every box above it (the side pane, the
+        // window), which pushed the pane's tabs out of sight.
+        let scroller: HTMLElement | null = box;
+        while (scroller && !/(auto|scroll)/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+        if (!scroller) return;
+        const top = target.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop - 8;
+        scroller.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
         return;
       }
       if (WEB.test(h) || h.startsWith("//")) {
