@@ -87,7 +87,7 @@ export function ChatImageViewer() {
         >
           <button
             type="button"
-            className="absolute top-4 right-4 z-[10000] p-2.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/20 dark:hover:bg-white/20 text-black/60 dark:text-white/60 transition-all cursor-pointer"
+            className="cg-viewer-top absolute top-4 right-4 z-[10000] p-2.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-black/20 dark:hover:bg-white/20 text-black/60 dark:text-white/60 transition-all cursor-pointer"
             onClick={(e) => { e.stopPropagation(); close(); }}
             aria-label="Close viewer"
           >

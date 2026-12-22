@@ -427,6 +427,11 @@
   html.desktop-app #root :is(.min-h-screen, .min-h-svh, .min-h-dvh, .min-h-\[100dvh\]) {
     min-height: calc(100vh - 40px) !important;
   }
+  /* A full-window viewer (picture, flowchart) covers our top bar, but Windows still draws the window buttons over the
+     top right 40px row: the viewer's own buttons (close, download) sit below that row, not under them */
+  html.desktop-app:not(.cg-editor) .cg-viewer-top {
+    top: 52px !important;
+  }
   /* Classgrid Code's Agent panel: no top bar of ours (the editor has its own window), the panel fills it */
   html.desktop-app.cg-editor #root {
     top: 0;

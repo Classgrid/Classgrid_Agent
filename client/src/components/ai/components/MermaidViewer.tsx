@@ -384,7 +384,7 @@ export const MermaidViewer = ({ chart, onRetry, isTyping, plainError }: { chart:
               onClick={() => setFullscreen(false)}
             >
               {/* Top Right Buttons */}
-              <div className="absolute top-4 right-4 z-[10000] flex items-center gap-1 p-1 rounded-full bg-black/10 dark:bg-white/10 backdrop-blur-md">
+              <div className="cg-viewer-top absolute top-4 right-4 z-[10000] flex items-center gap-1 p-1 rounded-full bg-black/10 dark:bg-white/10 backdrop-blur-md">
                 <button
                   onClick={(e) => { e.stopPropagation(); handleCopy(); }}
                   className="p-2.5 rounded-full hover:bg-black/20 dark:hover:bg-white/20 text-black/60 dark:text-white/60 transition-all cursor-pointer"

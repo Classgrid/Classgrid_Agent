@@ -146,7 +146,7 @@ export function AiHubImageViewer({ images, renderThumbnails, defaultOpenIndex, o
                 onClick={closeImage}
               >
                 {/* ── Top Right Controls ── */}
-                <div className="absolute top-4 right-4 z-[10000] flex items-center gap-2">
+                <div className="cg-viewer-top absolute top-4 right-4 z-[10000] flex items-center gap-2">
                   {onDelete && (
                     <button
                       className="p-2.5 rounded-full bg-black/10 dark:bg-white/10 hover:bg-destructive text-black/60 dark:text-white/60 hover:text-white transition-all cursor-pointer"

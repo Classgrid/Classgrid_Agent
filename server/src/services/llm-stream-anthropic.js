@@ -48,6 +48,7 @@ import { stopAnswerText } from "../utils/stop-answer.js";
 import { cutToolResult } from "../utils/tool-result-cut.js";
 import { pricesFor } from "./ai-token-pricing.js";
 import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer, makeRepeatGuard, REFUSED_RESULT, MAX_REFUSED_ROUNDS } from "./llm-stream.js";
+import { bedrockClaudeClient, claudeOnBedrockOpen, anthropicDidNotAnswer, anthropicSeenDown, noteAnthropicDown } from "./claude-on-bedrock.js";
 
 export const CLAUDE_CHAT_MODELS = new Set([
     "claude-haiku-5-5",
@@ -689,7 +690,11 @@ export async function streamClaudeChat({
     onConversation = null,
 }) {
     if (!CLAUDE_CHAT_MODELS.has(model)) throw new StreamChatError(`Unsupported Claude model: ${model}`);
-    if (!process.env.ANTHROPIC_API_KEY) throw new StreamChatError("ANTHROPIC_API_KEY is not set");
+    // Anthropic's address first; Amazon Bedrock when it does not answer (owner, 2026-12-22; services/
+    // claude-on-bedrock.js: the same model, asked with the same request). An answer starts there when Anthropic's
+    // address failed in the last two minutes, or has no key at all.
+    let viaBedrock = (!process.env.ANTHROPIC_API_KEY || anthropicSeenDown()) && (await claudeOnBedrockOpen());
+    if (!viaBedrock && !process.env.ANTHROPIC_API_KEY) throw new StreamChatError("ANTHROPIC_API_KEY is not set");
 
     // The system prompt is the system messages in front of the conversation; a system note inside the history goes
     // with the next user message (toClaudeMessages)
@@ -771,6 +776,8 @@ export async function streamClaudeChat({
         input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
     };
     if (resumed && resumeUsage) addUsage(usage, resumeUsage); // what the rounds before the restart already used
+    // (usage.via: "bedrock" once a round of this answer was answered there, for the usage log's provider)
+    if (viaBedrock || (resumed && resumeUsage?.via === "bedrock")) usage.via = "bedrock";
     const betas = ["thinking-binding-controls-2026-08-01"];
     if (FALLBACK_MODELS.has(model)) betas.push("server-side-fallback-2026-07-01");
 
@@ -834,9 +841,35 @@ export async function streamClaudeChat({
         return cap === undefined || cap === null ? roundMaxTokens() : Math.min(roundMaxTokens(), Math.floor(cap));
     };
 
+    // One request, to the address this answer is on. Once a round has moved to Bedrock the rounds after it stay
+    // there (Bedrock keeps its own prompt cache, and the answer does not wait for Anthropic to fail again), but for
+    // the month's Bedrock limit: at the limit the next round is Anthropic's again.
+    const send = (body) => (viaBedrock ? bedrockClaudeClient() : getClient()).beta.messages.stream(body, { signal, timeout: timeoutMs });
+    // A failed request: true when Bedrock takes the answer over from here (the caller sends the request again)
+    const takeOver = async (e) => {
+        if (viaBedrock || signal?.aborted || !anthropicDidNotAnswer(e) || !(await claudeOnBedrockOpen())) return false;
+        viaBedrock = true;
+        usage.via = "bedrock";
+        noteAnthropicDown();
+        // (what the failed round had already read at Anthropic is still charged)
+        if (roundUsage) { addUsage(usage, roundUsage, longMark()); roundUsage = null; }
+        console.warn(`[AI-STREAM] Claude: Anthropic's address did not answer (${String(e?.message || e).replace(/\s+/g, " ").slice(0, 160)}); ${model} goes on on Amazon Bedrock (round ${depth}, toolsRun=${toolsRun})`);
+        return true;
+    };
+    // The last request of an answer that may call no more tools
+    const answerNow = async (body) => {
+        try {
+            return await send(body).finalMessage();
+        } catch (e) {
+            if (!(await takeOver(e))) throw e;
+            return await send(body).finalMessage();
+        }
+    };
+
     try {
         for (;;) {
             if (signal?.aborted) throw new StreamChatError("Request aborted");
+            if (viaBedrock && !(await claudeOnBedrockOpen())) viaBedrock = false;
             if (beforeRound) { try { await beforeRound(); } catch { /* the round goes on with what the meter holds */ } }
             const left = tokensLeft?.();
             if (left !== undefined && left !== null && left <= 0) return budgetStop("nothing left");
@@ -860,15 +893,13 @@ export async function streamClaudeChat({
             let roundText = "";
             const splitter = createThinkSplitter((piece) => { roundText += piece; onToken?.(piece); }, emitThought);
             const sentAt = Date.now();
-            const stream = getClient().beta.messages.stream(
-                { ...params, max_tokens: roundMax, messages: conversation },
-                { signal, timeout: timeoutMs },
-            );
+            const stream = send({ ...params, max_tokens: roundMax, messages: conversation });
 
             // The first event carries this round's real input count: if that alone uses up the user's tokens,
             // the round is cut right there, before anything is written
             let budgetCut = false;
             let idleStop = false;
+            let movedNow = false; // this round failed at Anthropic's address and Bedrock takes it (takeOver)
             let idleTimer = null;
             const armIdle = () => {
                 clearTimeout(idleTimer);
@@ -901,9 +932,26 @@ export async function streamClaudeChat({
                     }
                 }
             } catch (e) {
-                if (!idleStop) throw e; // (a stream closed by the idle watchdog ends here on purpose)
+                // (a stream closed by the idle watchdog ends here on purpose)
+                if (!idleStop) {
+                    clearTimeout(idleTimer);
+                    if (!(await takeOver(e))) throw e;
+                    movedNow = true;
+                }
             }
             clearTimeout(idleTimer);
+            // (a stream that went quiet at Anthropic: Bedrock takes the round, where it is open)
+            if (idleStop && !movedNow && (await takeOver(new StreamChatError(`Anthropic stream stalled: nothing arrived for ${STREAM_IDLE_MS / 1000} seconds`)))) movedNow = true;
+            if (movedNow) {
+                // The same round again, on Bedrock (what this round showed is kept and continued)
+                splitter.flush();
+                if (roundText.trim()) {
+                    continuedText += roundText;
+                    conversation.push({ role: "assistant", content: [{ type: "text", text: roundText }] });
+                    conversation.push({ role: "user", content: CONTINUE_PROMPT });
+                }
+                continue;
+            }
             if (idleStop) {
                 // Nothing came for STREAM_IDLE_MS: the same round again (what this round showed is kept and continued)
                 if (idleRetries < IDLE_RETRIES && !signal?.aborted) {
@@ -996,10 +1044,7 @@ export async function streamClaudeChat({
                     if (leftNow !== undefined && leftNow !== null && leftNow <= 0) return budgetStop("nothing left");
                     const lastMax = budgetMaxTokens();
                     if (lastMax < 1) return budgetStop("nothing left to write with");
-                    const last = await getClient().beta.messages.stream(
-                        { ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } },
-                        { signal, timeout: timeoutMs },
-                    ).finalMessage();
+                    const last = await answerNow({ ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } });
                     addUsage(usage, last.usage, longMark());
                     onRoundUsage?.(roundShape(last.usage), { cut: false });
                     const lastText = (last.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
@@ -1147,10 +1192,7 @@ export async function streamClaudeChat({
                 if (leftNow !== undefined && leftNow !== null && leftNow <= 0) return budgetStop("nothing left");
                 const lastMax = budgetMaxTokens();
                 if (lastMax < 1) return budgetStop("nothing left to write with");
-                const last = await getClient().beta.messages.stream(
-                    { ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } },
-                    { signal, timeout: timeoutMs },
-                ).finalMessage();
+                const last = await answerNow({ ...params, max_tokens: lastMax, messages: conversation, tool_choice: { type: "none" } });
                 addUsage(usage, last.usage, longMark());
                 onRoundUsage?.(roundShape(last.usage), { cut: false });
                 const lastText = (last.content || []).filter((b) => b.type === "text").map((b) => b.text).join("").trim();
@@ -1165,7 +1207,7 @@ export async function streamClaudeChat({
         if (err instanceof StreamChatError) {
             wrapped = err;
         } else if (err instanceof Anthropic.APIError) {
-            wrapped = new StreamChatError(`Anthropic${err.status ? ` ${err.status}` : ""}: ${err.message}`, {
+            wrapped = new StreamChatError(`${viaBedrock ? "Claude on Bedrock" : "Anthropic"}${err.status ? ` ${err.status}` : ""}: ${err.message}`, {
                 status: err.status,
                 rateLimited: err instanceof Anthropic.RateLimitError,
             });
