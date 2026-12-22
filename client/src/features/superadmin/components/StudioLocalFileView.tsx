@@ -4,11 +4,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Document, Page, pdfjs, usePageContext } from "react-pdf";
 import { ChevronLeft, ChevronRight, ExternalLink, FolderOpen, Maximize, RotateCw, ZoomIn, ZoomOut } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
+import { MARKDOWN_PAGE_UP_TO, StudioMarkdownBody } from "./StudioMarkdownBody";
 import { Spinner } from "@/components/marketing_ui/spinner";
 import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
 import { useShikiTheme } from "@/lib/useShikiTheme";
@@ -645,32 +641,31 @@ function WordView({ url }: { url: string }) {
 // ── Documents (.md) the agent writes: shown as a page, with a Source button for the raw text ─────────────────
 // A link in a markdown file: another file next to it (like MEMORY.md's notes) opens in its own tab here, a web address
 // opens in the user's browser; a click never sends the app's own window to that address (that reloaded the app)
-function openMarkdownLink(href: string, fromFile: string) {
-  const h = String(href || "").trim();
-  if (!h || h.startsWith("#")) return;
-  if (/^(https?:|mailto:)/i.test(h)) {
-    const d = (window as unknown as { classgridDesktop?: { openExternal?: (u: string) => void } }).classgridDesktop;
-    if (d?.openExternal) d.openExternal(h); else window.open(h, "_blank", "noopener");
-    return;
-  }
-  let rel = h.split("#")[0] || "";
-  try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
-  if (!rel) return;
+// (the page itself, the same as in the Files tab: StudioMarkdownBody)
+// A path written in a markdown file ("./logo.png", "..\\notes\\a.md", "C:\\x\\y.md") as a full path on this computer
+function pathFromMarkdown(rel: string, fromFile: string): string | null {
+  if (!fromFile) return null; // (a file that is only online has no folder to look in)
   const full = /^[A-Za-z]:[\\/]/.test(rel) ? rel : `${fromFile.replace(/[\\/][^\\/]*$/, "")}\\${rel}`;
   const parts: string[] = [];
-  for (const piece of full.split(/[\\/]+/)) { if (piece === "..") parts.pop(); else if (piece && piece !== ".") parts.push(piece); }
-  window.dispatchEvent(new CustomEvent(OPEN_LOCAL_FILE_EVENT, { detail: { path: parts.join("\\") } }));
+  for (const piece of full.split(/[\\/]+/)) { if (piece === "..") { if (parts.length > 1) parts.pop(); } else if (piece && piece !== ".") parts.push(piece); }
+  return parts.length > 1 ? parts.join("\\") : null;
 }
 
 function MarkdownView({ url, path }: { url: string; path: string }) {
   const [text, setText] = useState<string | null>(null);
-  const [source, setSource] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [picked, setPicked] = useState<boolean | null>(null); // Source (true) or Page (false), once the person picks
   useEffect(() => {
     let off = false;
-    fetch(url).then((r) => r.text()).then((t) => { if (!off) setText(t.replace(/^\uFEFF/, "")); }).catch(() => { if (!off) setText(""); });
+    setFailed(false);
+    fetch(url).then((r) => { if (!r.ok) throw new Error(String(r.status)); return r.text(); }).then((t) => { if (!off) setText(t.replace(/^\uFEFF/, "")); }).catch(() => { if (!off) { setText(""); setFailed(true); } });
     return () => { off = true; };
   }, [url]);
   if (text === null) return <Centered><Spinner className="size-5" /></Centered>;
+  if (failed) return <Centered><p className="text-[13px] text-muted-foreground">Could not open the file</p></Centered>;
+  // (a very long file opens as its source first: the page draws the whole file at once)
+  const source = picked ?? text.length > MARKDOWN_PAGE_UP_TO;
+  const setSource = (s: boolean) => setPicked(s);
   return (
     <div className="absolute inset-0 flex flex-col bg-background">
       <div className="shrink-0 flex justify-end gap-1 px-3 pt-2">
@@ -682,9 +677,12 @@ function MarkdownView({ url, path }: { url: string; path: string }) {
         <pre className="flex-1 min-h-0 overflow-auto px-5 py-3 font-mono text-[12.5px] leading-5 whitespace-pre-wrap">{text}</pre>
       ) : (
         <div className="flex-1 min-h-0 overflow-auto px-8 py-6">
-          <article className="mx-auto max-w-3xl prose prose-sm dark:prose-invert prose-headings:font-semibold prose-a:text-sky-600 dark:prose-a:text-sky-400 prose-pre:bg-muted prose-pre:text-foreground prose-table:text-sm">
-            <ReactMarkdown remarkPlugins={[remarkGfm, remarkMath]} rehypePlugins={[rehypeKatex]} components={{ a: ({ href, children }) => <a href={href} onClick={(e) => { e.preventDefault(); openMarkdownLink(String(href || ""), path); }}>{children}</a> }}>{text}</ReactMarkdown>
-          </article>
+          <StudioMarkdownBody
+            text={text}
+            html={!/\.mdx$/i.test(path)}
+            onOpenFile={(rel) => { const full = pathFromMarkdown(rel, path); if (full) window.dispatchEvent(new CustomEvent(OPEN_LOCAL_FILE_EVENT, { detail: { path: full } })); }}
+            pictureUrl={(rel) => { const full = pathFromMarkdown(rel, path); return full ? desktop()?.fileUrl?.(full) || null : null; }}
+          />
         </div>
       )}
     </div>

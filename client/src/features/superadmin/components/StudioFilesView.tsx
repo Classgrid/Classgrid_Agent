@@ -15,11 +15,7 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { themeIcons } from "seti-icons";
 import { useShikiTheme } from "@/lib/useShikiTheme";
 import { Check, ChevronRight, Code, Copy, Download, Eye, Folder, FolderOpen, FolderTree, Link2, ListTree, MessageSquare, MoreVertical, PanelLeft, PanelRight, Plus, Quote, RotateCw, Search, X } from "lucide-react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import remarkMath from "remark-math";
-import rehypeKatex from "rehype-katex";
-import "katex/dist/katex.min.css";
+import { MARKDOWN_PAGE_UP_TO, StudioMarkdownBody } from "./StudioMarkdownBody";
 import { StudioSearchPalette } from "./StudioSearchPalette";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
 import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
@@ -159,7 +155,10 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
   const fileCache = useRef(new Map<string, OpenFile>());
   const activePath = useRef<string | null>(null);
   const [treeShown, setTreeShown] = useState(true);
-  const [mdCode, setMdCode] = useState(false); // a markdown file shows as code (true) or as a page to read (false)
+  // A markdown file shows as a page to read or as code. Until the person picks one (null) it is the page, except a
+  // file the agent opened at certain lines (the code view marks them) and a very long file (the page draws it whole)
+  const [mdMode, setMdMode] = useState<"page" | "code" | null>(null);
+  const mdCode = mdMode ? mdMode === "code" : !!file?.startLine || (file?.content?.length || 0) > MARKDOWN_PAGE_UP_TO;
   const [filesOnly, setFilesOnly] = useState(false); // the tree was dragged over the whole section: only the files show
   const [copied, setCopied] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false); // the "+" search: files, chats and projects
@@ -315,6 +314,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
     const parts = reveal.path.split("/");
     setOpenDirs((s) => { const next = new Set(s); for (let i = 1; i < parts.length; i++) next.add(parts.slice(0, i).join("/")); return next; });
     load();
+    if (reveal.startLine) setMdMode(null); // (a markdown file opened at certain lines shows them in the code view)
     openFile(reveal.path, { startLine: reveal.startLine, endLine: reveal.endLine });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reveal?.n, projectId]);
@@ -458,10 +458,10 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
           </button>
           {file?.content !== undefined && MARKDOWN_FILE.test(file.path) && (
             <div className="flex items-center gap-0.5 mr-1 pr-1 border-r border-border">
-              <button onClick={() => setMdCode(false)} className={`${iconBtn} ${!mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Preview" aria-label="Preview" aria-pressed={!mdCode}>
+              <button onClick={() => setMdMode("page")} className={`${iconBtn} ${!mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Preview" aria-label="Preview" aria-pressed={!mdCode}>
                 <Eye className="size-3.5" />
               </button>
-              <button onClick={() => setMdCode(true)} className={`${iconBtn} ${mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Code" aria-label="Code" aria-pressed={mdCode}>
+              <button onClick={() => setMdMode("code")} className={`${iconBtn} ${mdCode ? "text-foreground bg-black/[0.05] dark:bg-white/[0.06]" : ""}`} title="Code" aria-label="Code" aria-pressed={mdCode}>
                 <Code className="size-3.5" />
               </button>
             </div>
@@ -532,7 +532,7 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
             <FileTabs paths={openPaths} active={file.path} onShow={showTab} onClose={closeTab} />
             <PathBar path={file.path} projectName={projectName || "Project"} tree={tree} onOpen={openFile} />
             {file.content !== undefined && !file.loading && !file.error && MARKDOWN_FILE.test(file.path) && !mdCode
-              ? <MarkdownPage text={file.content} path={file.path} onOpen={openFile} folder={localFolder.current || localFolderOf(projectId)} />
+              ? <MarkdownPage key={file.path} text={file.content} path={file.path} onOpen={openFile} folder={localFolder.current || localFolderOf(projectId)} projectId={projectId} />
               : <CodeView file={file} projectId={projectId} />}
           </motion.div>
         )}
@@ -815,57 +815,38 @@ const isOldVersion = (e: unknown) => /dynamically imported module|Importing a mo
 
 // A markdown file as a page to read. A link to another file of the project opens it here; a web address opens in a
 // new window, never in the app's own window.
-function MarkdownPage({ text, path, onOpen, folder }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null }) {
-  // A picture inside the page (./logo.png) is read from the project's own folder, so it shows like it does on GitHub;
-  // a web address (a README's badge) is shown as it is
-  const picture = (src: string): string | null => {
-    const s = String(src || "").trim();
-    if (!s) return null;
-    if (/^(https?:|data:|blob:)/i.test(s)) return s;
-    if (!folder) return null;
-    let rel = s.split("#")[0] || "";
-    try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
-    const base = rel.startsWith("/") ? [] : path.split("/").slice(0, -1);
+// (pictures of a cloud project's markdown pages, read once from the server: project and path -> the picture's address)
+const cloudPictures = new Map<string, Promise<string | null>>();
+function MarkdownPage({ text, path, onOpen, folder, projectId }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null; projectId: string }) {
+  // A path written in the page ("./logo.png", "../docs/a.md", "/README.md") as a path of the project; ".." never
+  // leaves the project
+  const inProject = (rel: string): string | null => {
+    const base = /^[\\/]/.test(rel) ? [] : path.split("/").slice(0, -1);
     for (const piece of rel.split(/[\\/]+/)) { if (piece === "..") base.pop(); else if (piece && piece !== ".") base.push(piece); }
-    if (!base.length) return null;
-    const full = `${folder.replace(/[\\/]+$/, "")}\\${base.join("\\")}`;
-    const d = (window as unknown as { classgridDesktop?: { fileUrl?: (f: string) => string } }).classgridDesktop;
-    return d?.fileUrl ? d.fileUrl(full) : null;
+    return base.length ? base.join("/") : null;
   };
-  const follow = (href: string) => {
-    const h = String(href || "").trim();
-    if (!h || h.startsWith("#")) return;
-    if (/^(https?:|mailto:)/i.test(h)) {
-      const d = (window as unknown as { classgridDesktop?: { openExternal?: (u: string) => void } }).classgridDesktop;
-      if (d?.openExternal) d.openExternal(h); else window.open(h, "_blank", "noopener");
-      return;
+  // A picture inside the page is read from the project: its folder on this computer, or the server for a cloud project
+  const pictureUrl = (rel: string): string | null | Promise<string | null> => {
+    const p = inProject(rel);
+    if (!p) return null;
+    if (folder) {
+      const d = (window as unknown as { classgridDesktop?: { fileUrl?: (f: string) => string } }).classgridDesktop;
+      return d?.fileUrl ? d.fileUrl(`${folder.replace(/[\\/]+$/, "")}\\${p.replace(/\//g, "\\")}`) : null;
     }
-    let rel = h.split("#")[0] || "";
-    try { rel = decodeURIComponent(rel); } catch { /* keep as is */ }
-    if (!rel) return;
-    const base = rel.startsWith("/") ? [] : path.split("/").slice(0, -1);
-    for (const piece of rel.split(/[\\/]+/)) { if (piece === "..") base.pop(); else if (piece && piece !== ".") base.push(piece); }
-    if (base.length) onOpen(base.join("/"));
+    const key = `${projectId}:${p}`;
+    let got = cloudPictures.get(key);
+    if (!got) {
+      got = fetchWithRescue(`${backendUrl}/api/ide/projects/${projectId}/raw?path=${encodeURIComponent(p)}`, { credentials: "include" })
+        .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
+        .catch(() => null);
+      cloudPictures.set(key, got);
+      got.then((u) => { if (!u) cloudPictures.delete(key); });
+    }
+    return got;
   };
   return (
     <div className="flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
-      <article className="mx-auto max-w-3xl prose prose-sm dark:prose-invert prose-headings:font-semibold prose-a:text-sky-600 dark:prose-a:text-sky-400 prose-pre:bg-muted prose-pre:text-foreground prose-table:text-sm">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex]}
-          components={{
-            a: ({ href, children }) => <a href={href} onClick={(e) => { e.preventDefault(); follow(String(href || "")); }}>{children}</a>,
-            img: ({ src, alt }) => {
-              const url = picture(String(src || ""));
-              return url
-                ? <img src={url} alt={alt || ""} className="max-w-full rounded-md" />
-                : <span className="text-muted-foreground text-[13px]">{alt || "picture"}</span>;
-            },
-          }}
-        >
-          {text.replace(/^\uFEFF/, "")}
-        </ReactMarkdown>
-      </article>
+      <StudioMarkdownBody text={text} html={!/\.mdx$/i.test(path)} onOpenFile={(rel) => { const p = inProject(rel); if (p) onOpen(p); }} pictureUrl={pictureUrl} />
     </div>
   );
 }
