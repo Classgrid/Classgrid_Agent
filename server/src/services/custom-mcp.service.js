@@ -6,6 +6,9 @@
  * - Streamable HTTP first, then the older SSE transport.
  * - OAuth uses the MCP SDK's auth() with discovery, dynamic client registration and PKCE; client info and
  *   tokens are saved encrypted on the CustomMcpServer document.
+ * - A server that publishes client_id_metadata_document_supported (ElevenLabs) has no registration_endpoint:
+ *   it wants our client_id to be an https URL of a client-metadata document, so we serve one at
+ *   /.well-known/oauth-client.json and hand its URL to the SDK as clientMetadataUrl (SEP-991).
  * - Every request goes through safeFetch, which only allows https and refuses private, loopback and
  *   link-local addresses (also after redirects), so a user's URL can never reach our own servers.
  */
@@ -73,12 +76,35 @@ export function oauthRedirectUrl() {
     return `${process.env.BACKEND_URL || "https://api.classgrid.in"}/api/custom-mcp/oauth/callback`;
 }
 
+// SEP-991 URL-based client_id: the https address of our client-metadata document (served by api/index.js).
+// A server that supports it (ElevenLabs) uses this URL as the client_id instead of dynamic registration.
+export function clientMetadataUrl() {
+    const base = String(process.env.BACKEND_URL || "https://api.classgrid.in").replace(/\/$/, "");
+    return `${base}/.well-known/oauth-client.json`;
+}
+
+/** The document served at clientMetadataUrl(): who our OAuth client is and where it comes back to. */
+export function buildClientMetadataDocument() {
+    return {
+        client_id: clientMetadataUrl(),
+        client_name: "Classgrid",
+        client_uri: "https://classgrid.in",
+        logo_uri: "https://chat.classgrid.in/logo.png",
+        redirect_uris: [oauthRedirectUrl()],
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+    };
+}
+
 class DbOAuthProvider {
     constructor(doc) {
         this.doc = doc;
         this.authUrl = null;
     }
     get redirectUrl() { return oauthRedirectUrl(); }
+    // Only used when the server supports URL-based client ids; the SDK ignores it otherwise
+    get clientMetadataUrl() { return clientMetadataUrl(); }
     get clientMetadata() {
         return {
             client_name: "Classgrid",
@@ -364,6 +390,7 @@ export async function createServer(userId, input) {
         apiKeyHeader: String(input.apiKeyHeader || "Authorization").trim() || "Authorization",
         apiKeyEnc: authType === "api_key" && input.apiKey ? encrypt(String(input.apiKey)) : null,
         oauthScope: String(input.oauthScope || "").trim(),
+        // A server with no dynamic registration (ElevenLabs) logs in with our URL-based client_id
         oauthClientEnc: authType === "oauth" && input.oauthClientId
             ? encrypt(JSON.stringify({ client_id: String(input.oauthClientId).trim(), ...(input.oauthClientSecret ? { client_secret: String(input.oauthClientSecret) } : {}) }))
             : null,

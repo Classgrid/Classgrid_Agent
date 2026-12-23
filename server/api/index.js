@@ -134,6 +134,7 @@ import billingDemoRoutes from "../src/routes/billing-demo.routes.js";
 import billingCheckoutRoutes from "../src/routes/billing-checkout.routes.js";
 import aiIntegrationsRoutes from "../src/routes/ai-integrations.routes.js";
 import customMcpRoutes from "../src/routes/custom-mcp.routes.js";
+import { buildClientMetadataDocument } from "../src/services/custom-mcp.service.js";
 import netCheckRoutes from "../src/routes/net-check.routes.js";
 import musicRoutes from "../src/routes/music.routes.js";
 import whatsappRoutes from "../src/routes/whatsapp.routes.js";
@@ -477,6 +478,13 @@ app.get("/.well-known/oauth-authorization-server", (req, res) => {
 app.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"], (req, res) => {
   res.set("Cache-Control", "public, max-age=300");
   res.json(buildProtectedResourceMetadata());
+});
+
+// SEP-991 URL-based client_id: servers that publish client_id_metadata_document_supported (ElevenLabs) fetch
+// this document to learn who our OAuth client is and where it returns to. Public by design, no secrets in it.
+app.get("/.well-known/oauth-client.json", (req, res) => {
+  res.set("Cache-Control", "public, max-age=300");
+  res.json(buildClientMetadataDocument());
 });
 
 // OpenAI plugin portal domain check: it fetches this token before scanning /mcp. The token is public by design
