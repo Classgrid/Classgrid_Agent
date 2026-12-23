@@ -87,8 +87,10 @@ export function showDesktopNotification(kind: "aiFinished" | "needsYou" | "gridM
     const wantSound = s.sound && (agent ? s[kind] : s.gridMessages);
     if (!wantToast && !wantSound) return false;
     // You're looking at it: only the sound, no Windows notification over what you're reading
+    // (the agent's kinds make no sound then: the answer is in front of you, and a sound after every answer while you
+    // are chatting is noise. Owner, 2026-12-23. A Grid message still sounds: it came in another place of the app.)
     if (typeof document !== "undefined" && document.hasFocus()) {
-      if (wantSound) playNotificationSound(s.volume);
+      if (wantSound && !agent) playNotificationSound(s.volume);
       return false;
     }
     if (isEditor) {
