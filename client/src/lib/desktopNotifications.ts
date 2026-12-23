@@ -3,6 +3,9 @@
 // it). localStorage keeps a copy for this window. Grid messages are the Classgrid app's only (the Grids are there). The settings page writes here; the AI panel and the Grids popup read here before showing a
 // Windows notification.
 
+// (the sound of every notification, the agent's and a Grid message's: the owner's own sound file, 2026-12-23)
+import notificationSound from "@/assets/sounds/notification.mp3";
+
 export type DesktopNotificationSettings = {
   enabled: boolean;        // master switch: any Windows notification at all
   aiFinished: boolean;     // the agent finished its answer
@@ -142,8 +145,17 @@ export function sendTestNotification(): boolean {
   } catch { return false; }
 }
 
-// A tiny "ding" (a short sine blip) at the chosen volume, so a notification can be heard without a sound file.
+// The notification sound: the sound file at the chosen volume. If the file cannot be played, the ding below.
 export function playNotificationSound(volume: number) {
+  try {
+    const audio = new Audio(notificationSound);
+    audio.volume = Math.max(0, Math.min(1, volume / 100));
+    audio.play().catch(() => playDing(volume));
+  } catch { playDing(volume); }
+}
+
+// A tiny "ding" (a short sine blip) at the chosen volume, heard only when the sound file cannot be played.
+function playDing(volume: number) {
   try {
     const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
     if (!AudioCtx) return;
