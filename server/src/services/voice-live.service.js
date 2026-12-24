@@ -68,6 +68,8 @@ const HOLD_MAX_MS = 8000; // a sound that never "stops" (a fan, a road): the ans
 const ECHO_AFTER_MS = 1500; // the answer's last words can still come back this long after their sound was sent
 const FALSE_HOLDS = 2; // an answer paused this many times for nothing (a phone that hears its own speaker)...
 const NO_HOLD_MS = 60 * 1000; // ...is not paused again for this long: words still stop it, a sound does not
+const NO_HOLD_DESKTOP_MS = 15 * 1000; // (the desktop app: shorter, a laptop's speakers are heard by its microphone often)
+const OWN_WORDS_SHARE = 0.5; // words so far that are this much the answer's own are its voice coming back, not the person
 const IDLE_END_MS = 10 * 60 * 1000; // nothing said for this long: the line is closed (the phone's own hearing costs nothing)
 const MAX_HEARD_CHARS = 4000;
 const NO_WORDS = /^[\s.,!?…\-]*$/;
@@ -181,7 +183,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     let running = null; // the turn that is being answered: { no, stop(), said }
     let lastSaid = ""; // the newest answer's words so far
     let playingUntil = 0; // when the sound sent for it has been played on the phone, about
-    let held = false, resumeTimer = null, holdTimer = null, idleTimer = null;
+    let held = false, heldAt = 0, resumeTimer = null, holdTimer = null, idleTimer = null;
     let falseHolds = 0, noHoldUntil = 0;
     let speechStartedAt = 0, lastUser = null;
     let pending = []; // what was heard and not yet given to a turn: { heard, seconds, at }
@@ -202,10 +204,36 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         clearTimeout(holdTimer); holdTimer = null;
         if (held) {
             held = false;
+            // (the sound stood still while it was paused: it ends that much later)
+            if (heldAt && playingUntil > heldAt) playingUntil += Date.now() - heldAt;
+            heldAt = 0;
             send({ type: "resume" });
             // (paused for nothing, again and again: this phone hears its own speaker, so the pausing rests a while)
-            if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + NO_HOLD_MS; }
+            if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + (set.desktop ? NO_HOLD_DESKTOP_MS : NO_HOLD_MS); }
         }
+    };
+    // The desktop app (owner, 2026-12-25: "interrupt not working"): real words said over an answer stop it the moment
+    // they are heard (the words so far), not when the whole sentence and its silence are over. Words that are mostly
+    // the answer's own are its voice coming back through the microphone and stop nothing.
+    const ownWords = (text) => {
+        const h = words(text);
+        if (!h.length) return true;
+        const spoken = new Set(words(lastSaid).slice(-150));
+        return h.filter((w) => spoken.has(w)).length / h.length >= OWN_WORDS_SHARE;
+    };
+    const cutIn = (text) => {
+        if (closed || !set.desktop || set.muted) return false;
+        if (!((running && !running.stopped) || held || playing(ECHO_AFTER_MS))) return false;
+        if (ownWords(text)) return false;
+        clearTimeout(resumeTimer); resumeTimer = null;
+        clearTimeout(holdTimer); holdTimer = null;
+        if (held) falseHolds = 0;
+        held = false; heldAt = 0;
+        if (running) running.stop();
+        send({ type: "interrupt" });
+        lastSaid = "";
+        playingUntil = 0;
+        return true;
     };
     const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "", ...(set.voiceAudio ? { voiceAudio: set.voiceAudio } : {}), ...(set.desktop ? { desktop: true, work: set.work || null } : {}) });
     // (what the checks read ahead depend on: not how the chat's work is going)
@@ -247,6 +275,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         if (closed || !wordsOn || set.muted) return;
         const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
         if (!soFar || NO_WORDS.test(soFar)) return;
+        cutIn(soFar);
         if (playing(300) && !held) return;
         if (playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid)) return;
         send({ type: "partial", text: [...pending.map((p) => p.heard), soFar].join(" ").slice(0, MAX_HEARD_CHARS) });
@@ -283,13 +312,15 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // The words so far: never of the answer's own voice (a phone that hears its speaker), never after the words came
     const soFar = async () => {
         if (closed || !speaking || sofarBusy || sofarCount >= SOFAR_MAX || soundBytes < SOFAR_MIN_BYTES || soundBytes >= SOUND_MAX_BYTES) return;
-        if (playing(300) && !held) return;
+        if (playing(300) && !held && !set.desktop) return;
         const mine = saying;
         sofarBusy = true;
         sofarCount++;
         try {
             const text = String(await deps.wordsSoFar(Buffer.concat(sound)) || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             if (closed || mine !== saying || !text || NO_WORDS.test(text)) return;
+            cutIn(text);
+            if (playing(300) && !held) return;
             if (playing(ECHO_AFTER_MS) && isEcho(text, lastSaid)) return;
             send({ type: "partial", text });
         } catch (e) {
@@ -326,6 +357,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             // An answer's voice is playing: the phone pauses it until it is known whether words were said
             if (playing(300) && !held && Date.now() >= noHoldUntil) {
                 held = true;
+                heldAt = Date.now();
                 send({ type: "hold" });
                 clearTimeout(holdTimer);
                 holdTimer = setTimeout(resume, HOLD_MAX_MS);
@@ -358,7 +390,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             clearTimeout(resumeTimer); resumeTimer = null;
             clearTimeout(holdTimer); holdTimer = null;
             const wasHeld = held;
-            held = false;
+            held = false; heldAt = 0;
             if (wasHeld) falseHolds = 0;
             idle();
             // How long the person spoke, by this server's clock (never the phone's word): from when Sonic said they
@@ -367,7 +399,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             // Whatever is being written or played is dropped: the person said something
             if (running) running.stop();
             // (a paused answer is behind this server's clock on the phone: it is dropped there too)
-            if (running || wasHeld || playing(ECHO_AFTER_MS)) send({ type: "interrupt" });
+            // (the desktop app always: its player may still hold sound this server's clock thinks is over)
+            if (running || wasHeld || playing(ECHO_AFTER_MS) || set.desktop) send({ type: "interrupt" });
             lastSaid = "";
             playingUntil = 0;
             pending.push({ heard, seconds, at: Date.now() });
@@ -386,6 +419,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         onPartial(text) {
             if (set.muted) return;
             const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
+            if (soFar && !NO_WORDS.test(soFar)) cutIn(soFar);
             // (never the answer's own voice coming back)
             if (soFar && !(playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid))) send({ type: "partial", text: soFar });
         },
@@ -410,7 +444,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         if (note && personBusy()) { notesWaiting.unshift(note); return; }
         early = null;
         let ended = false, onLineClose = null;
-        const me = { no, stop() { if (ended) return; ended = true; cut = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
+        const me = { no, stopped: false, stop() { if (ended) return; ended = true; cut = true; me.stopped = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
         running = me;
         const line = {
             refuse: (status, payload) => { if (!ended && !closed) emit({ type: "error", turn: no, status, ...payload }); },
@@ -523,7 +557,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 pending = []; stopSoFar(); dropSound();
                 speechStartedAt = 0; speaking = false;
                 // (an answer paused for the person's sound plays on at once: nothing more of theirs is coming)
-                if (held) { held = false; clearTimeout(resumeTimer); resumeTimer = null; clearTimeout(holdTimer); holdTimer = null; send({ type: "resume" }); }
+                if (held) { held = false; if (heldAt && playingUntil > heldAt) playingUntil += Date.now() - heldAt; heldAt = 0; clearTimeout(resumeTimer); resumeTimer = null; clearTimeout(holdTimer); holdTimer = null; send({ type: "resume" }); }
                 drainNotes();
             }
             // (another language was picked: the live words are heard in it from the next thing said)
@@ -548,7 +582,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (closed) return;
             clearTimeout(resumeTimer); resumeTimer = null;
             clearTimeout(holdTimer); holdTimer = null;
-            held = false;
+            held = false; heldAt = 0;
             lastSaid = "";
             playingUntil = 0;
             if (running) running.stop();

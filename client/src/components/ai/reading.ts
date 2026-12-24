@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { fetchWithRescue } from "@/lib/rescue";
+import { getVoiceChoice, subscribeVoice } from "./voice/voiceChoice";
 
 /**
  * Read aloud with a player, the same as the phone app's (owner, 2026-11-16: "you added pause and the line on the
@@ -205,6 +206,15 @@ type Reading = {
 
 let current: Reading | null = null;
 
+// Another voice was picked: what was kept in the old one is asked for again
+let keptIn = getVoiceChoice();
+subscribeVoice(() => {
+  if (getVoiceChoice() === keptIn) return;
+  keptIn = getVoiceChoice();
+  kept.forEach((pieces) => { if (current?.pieces !== pieces) forget(pieces); }); // (the one that is on lets go when it is closed)
+  kept.clear();
+});
+
 const lengthOf = (pieces: Piece[], count = pieces.length) => {
   let ms = 0;
   for (let i = 0; i < count; i++) ms += pieces[i]?.ms ?? 0;
@@ -386,6 +396,7 @@ function keep(r: Reading) {
 /**
  * Reads `text` (the answer `messageId`) aloud through the player. Resolves when it was heard to its end, was
  * closed, or could not be read. `onStarted` is called once, when the first sentence is in the player.
+ * It is read in the voice the user picked (voice/voiceChoice.ts).
  */
 export function startReading(text: string, messageId: string, onStarted?: () => void): Promise<ReadingResult> {
   current?.close(STOPPED);
@@ -460,7 +471,7 @@ export function startReading(text: string, messageId: string, onStarted?: () => 
         const res = await fetchWithRescue(`${base}/api/ai/speak`, {
           method: "POST",
           headers: { "Content-Type": "application/json", Accept: "text/event-stream", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ messageId: answerOfReading(messageId), text, stream: true, audio: "mp3" }),
+          body: JSON.stringify({ messageId: answerOfReading(messageId), text, stream: true, audio: "mp3", voice: getVoiceChoice() }),
           signal: abort.signal,
         });
         if (!res.ok || !res.body) {

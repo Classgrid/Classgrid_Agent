@@ -182,6 +182,8 @@ import { PermissionCard, PermissionModePicker, PERMISSION_MODE_KEY, readPermissi
 
 import AIThinkingBlock from "./AIThinkingBlock";
 import RichChatInput, { type RichChatTarget } from "./RichChatInput";
+import { useVoiceMode } from "../voice/useVoiceMode";
+import { TalkButton, VoiceBar } from "../voice/VoiceControls";
 import { registerMentionItems, useMentionItems, WithMentions, SEARCH_MENTION_ITEMS, WEB_SEARCH_LOGO, DEEP_RESEARCH_LOGO } from "./mentionTokens";
 import { mcpApi, type CustomMcpServer } from "./custom-mcp/customMcpApi";
 import ReactMarkdown from "react-markdown";
@@ -321,6 +323,14 @@ function chatProjectOf(sData: any): string | null {
 
 // A message only for the AI (Mastero's card telling it what the user picked, a login done...): never a bubble, a
 // question dot or copied text. Sent now it has hidden; loaded from the server it is known by its "[SYSTEM:" start.
+// Work handed over by voice mode starts with a "[SYSTEM: ...]" line for the AI: a chat it starts is named after the
+// work itself, never after that line.
+function voiceWorkTitle(question: string): string {
+  if (!question.startsWith("[SYSTEM: Work handed over by this chat's voice mode")) return question;
+  const end = question.indexOf("]\n");
+  return (end >= 0 ? question.slice(end + 2).trim() : "") || "Voice chat";
+}
+
 function isHiddenMessage(m: { role?: string; content?: unknown; hidden?: boolean } | null | undefined): boolean {
   if (!m) return false;
   return !!m.hidden || (m.role === "user" && typeof m.content === "string" && (m.content.trim().startsWith("[SYSTEM:") || isPeerContent(m.content)));
@@ -3177,6 +3187,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     return () => window.removeEventListener("library:album-crumb", on);
   }, []);
   const [localSessionId, setLocalSessionId] = useState<string | null>(null);
+  // Counts the chats opened in this panel: voice mode ends when it changes (useVoiceMode's `chat`).
+  const [chatSwitchCount, setChatSwitchCount] = useState(0);
   const [expandedDoc, setExpandedDoc] = useState<string | null>(null);
   const [viewingPastedText, setViewingPastedText] = useState<{ title: string, content: string } | null>(null);
   const [isExpandedBox, setIsExpandedBox] = useState(false);
@@ -3195,6 +3207,15 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     window.dispatchEvent(new CustomEvent("agent:tool", { detail: { phase, tool, args, result } }));
   };
   const setSessionId = setLocalSessionId; // Keep existing setSessionId calls pointing to local state for backward compatibility
+
+  // Voice mode ends when another chat is opened (useVoiceMode's `chat`). A new chat getting its first id from its own
+  // first message is the same chat, not another one: before 2026-12-25 work handed over by voice on a new chat ended
+  // the talk and wiped its spoken lines the moment the chat got its id.
+  const ownNewChatRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (sessionId && sessionId === ownNewChatRef.current) return;
+    setChatSwitchCount((n) => n + 1);
+  }, [sessionId]);
 
   // Project mode: a chat started here gets its id in the address, so the code editor next to it opens this chat's
   // sandbox folder. The chat is already on screen, so the route change must not reload it.
@@ -4550,6 +4571,72 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const activeSayIdRef = useRef<string | null>(null);
 
   const isGenerating = submitting || thinking || (messages[messages.length - 1]?.typing === true);
+
+  // ─── Voice mode (owner, 2026-12-24) ───
+  // The live voice line (components/ai/voice/): the microphone streams to the server, which hears the words and answers
+  // out loud at once, and work for this computer is handed into this chat. What was said, both sides, is drawn by the
+  // chat's own message list as regular messages (shownMessages below; owner, 2026-12-24: "show in our regular way").
+  // The list's code is not changed, and the spoken lines are never put in the `messages` state.
+  // Work the talking model hands over is its own instruction to the working model, not the person's words (those are
+  // already in the chat as their spoken message): it is sent hidden, never drawn as a bubble (owner, 2026-12-24:
+  // "internal message get leak"). The ids of the ones that joined a running answer, so their step is not drawn.
+  const voiceNoteIds = useRef<Set<string>>(new Set());
+  const voice = useVoiceMode({
+    generating: isGenerating,
+    waiting: !!pendingPermission,
+    workStep: thinkingLabel,
+    answer: (() => {
+      const last = messages[messages.length - 1];
+      if (!last || last.role !== "assistant" || last.typing) return null;
+      return { id: last.id, content: last.content ?? "", quota: false };
+    })(),
+    chat: chatSwitchCount,
+    chatId: sessionId ?? null,
+    // (while the chat's answer is still being written, what is said goes above it, so the answer stays last on the
+    // screen and is not pushed up under the spoken lines; owner, 2026-12-25)
+    lastId: (() => {
+      const last = messages[messages.length - 1];
+      if (!last) return null;
+      if (isGenerating && last.role === "assistant") return messages[messages.length - 2]?.id ?? null;
+      return last.id ?? null;
+    })(),
+    model: selectedModel,
+    blocked: !!chatEnded,
+    send: (text: string) => { void askQuestion(text, { files: [], pasted: [] }); },
+    handOff: (request: string, how: "now" | "queue" | "join") => {
+      // (saved with the "[SYSTEM:" start every app hides, so it stays hidden when the chat is opened again)
+      const text = `[SYSTEM: Work handed over by this chat's voice mode. The user asked for it out loud just now and is waiting: do it. This message is from Classgrid's voice mode, not typed by the user.]\n${request}`;
+      // (waits hidden for the running answer to end, like every other message only for the AI)
+      const waitHidden = () => { waitingHiddenRef.current.push({ text, gen: chatGenRef.current }); };
+      if (how === "queue") { waitHidden(); return; }
+      if (how === "join") {
+        const turnId = activeTurnIdRef.current || activeSayIdRef.current;
+        if (!turnId) { waitHidden(); return; }
+        const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+        voiceNoteIds.current.add(id);
+        // (the answer is gone or cannot take it: it goes out hidden when the answer has ended)
+        void sayToAnswer(apiBaseForSay(), turnId, { id, text }).then((taken) => { if (!taken) waitHidden(); });
+        return;
+      }
+      void askQuestion(text, { hidden: true, files: [], pasted: [] });
+    },
+    stop: handleStop,
+    plain: (markdown: string) => markdown.replace(/```[\s\S]*?```/g, " ").replace(/[#*_`>]/g, "").replace(/\s+/g, " ").trim(),
+  });
+  // The spoken lines as regular messages, each after the message it was said after (only for drawing the list)
+  const voiceLines = voice.lines;
+  const shownMessages = useMemo<ChatMessage[]>(() => {
+    if (!voiceLines.length) return messages;
+    const asMessage = (l: (typeof voiceLines)[number]): ChatMessage => ({ id: l.id, role: l.who === "you" ? "user" : "assistant", content: l.text, createdAt: l.at });
+    const known = new Set(messages.map((m) => m.id));
+    const out: ChatMessage[] = voiceLines.filter((l) => l.after === null).map(asMessage);
+    for (const m of messages) {
+      out.push(m);
+      for (const l of voiceLines) if (l.after === m.id) out.push(asMessage(l));
+    }
+    for (const l of voiceLines) if (l.after !== null && !known.has(l.after)) out.push(asMessage(l));
+    return out;
+  }, [messages, voiceLines]);
   // Studio's Browser tab is locked while the agent works in it
   useEffect(() => {
     window.dispatchEvent(new CustomEvent("agent:generating", { detail: { on: isGenerating } }));
@@ -4756,7 +4843,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     return () => { document.removeEventListener("dragover", over, true); document.removeEventListener("drop", drop, true); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const emptyState = useMemo(() => messages.length === 0, [messages.length]);
+  // (voice mode on a new chat: the chat screen shows, with the voice bar above the box and the spoken lines in the list;
+  // the greeting screen has no voice bar, so voice mode looked like it did nothing there)
+  const emptyState = useMemo(() => messages.length === 0 && !voice.on && voiceLines.length === 0, [messages.length, voice.on, voiceLines.length]);
   const suggestedQuestions = useMemo(() => suggestedQuestionsForPage(pageContext, session?.user?.role), [pageContext, session?.user?.role]);
 
   useEffect(() => {
@@ -5925,6 +6014,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               } else if (event.type === "title_updated") {
                 window.dispatchEvent(new Event("agent:refresh-sessions"));
               } else if (event.type === "session_info" && event.sessionId) {
+                if (!sessionId) ownNewChatRef.current = event.sessionId; // (this chat's own first id: see ownNewChatRef)
                 setSessionId(event.sessionId);
                 setEndedCheckedFor(event.sessionId);
                 if (isIncognito) {
@@ -5932,7 +6022,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 } else {
                   keepChatId = event.sessionId;
                   // An incognito chat never shows up in the sidebar
-                  window.dispatchEvent(new CustomEvent("agent:session-created", { detail: { id: event.sessionId, title: question } }));
+                  window.dispatchEvent(new CustomEvent("agent:session-created", { detail: { id: event.sessionId, title: voiceWorkTitle(question) } }));
                   window.dispatchEvent(new Event("agent:refresh-sessions"));
                   // The real title is made a few seconds after the first message: load the list again so it shows
                   // without a page refresh (the live title update covers this too when the socket is connected)
@@ -6129,6 +6219,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 // The AI has read a message sent while it worked: it leaves the waiting bubbles and becomes a step
                 // of this answer at this place (drawn as the person's message there; the server saves the same step)
                 const noteId = String(event.id);
+                // (voice mode's own instruction to the working model: read, never drawn)
+                if (voiceNoteIds.current.has(noteId)) continue;
                 const noteStep: AgentStep = { id: `said-${noteId}`, type: 'tool', tool: USER_NOTE_TOOL, args: { message: String(event.text || ""), thoughtAt: typeof event.thoughtAt === "number" ? event.thoughtAt : undefined, ...(Array.isArray(event.files) && event.files.length ? { files: event.files } : {}), ...(Number(event.pasted) > 0 ? { pasted: Number(event.pasted) } : {}) }, result: "Read.", status: 'success' };
                 setSentNotes((prev) => prev.filter((n) => n.id !== noteId));
                 setMessages((prev) => {
@@ -6665,7 +6757,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               </div>
             </div>
           </div>
-        ) : emptyState ? (
+        ) : emptyState && !voiceLines.length ? (
           inCodeMode ? null : <> {/* Project Mode: no greeting, like Studio */}
             {/* PostHog-style centered greeting with logo & suggestion chips */}
             <div className="flex flex-col items-center justify-center py-16 gap-5 select-none">
@@ -6678,7 +6770,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
               </div>
             </div>
           </>
-        ) : (() => {
+        ) : ((messages: ChatMessage[]) => { // (the chat's messages with the spoken lines among them)
           const listDeps = [messages, thinking, submitting, priorityMessage, gridBlockedBy, localImagesFound, peerPending, sentNotes, thinkingLabel];
           if (typingOnlyRender && chatListRef.current && chatListRef.current.deps.every((d, i) => d === listDeps[i])) return chatListRef.current.node;
           const node = (
@@ -6951,7 +7043,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                             <ReplySteps thought={part.thought} steps={part.steps} live={lastPart && liveNow} thinking={lastPart && thinkingNow} workedMs={lastPart ? message.workedMs : undefined} label={lastPart ? compactLabel : undefined} />
                                           </div>
                                         )}
-                                        {part.said !== undefined && <SaidWhileWorking text={part.said} files={part.saidFiles} pasted={part.saidPasted} />}
+                                        {part.said !== undefined && !part.said.trim().startsWith("[SYSTEM:") && <SaidWhileWorking text={part.said} files={part.saidFiles} pasted={part.saidPasted} />}
                                       </React.Fragment>
                                     );
                                   });
@@ -7306,7 +7398,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           );
           chatListRef.current = { deps: listDeps, node };
           return node;
-        })()}
+        })(shownMessages)}
       </div>
     </div>
   );
@@ -7373,6 +7465,11 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         </AnimatePresence>
 
         <div className={cn(variant === "full-page" && "relative max-w-[52rem] mx-auto w-full pointer-events-auto")}>
+
+          {/* Voice mode: its own area right above the chat box, in the box's own column (the box is pinned to the
+              bottom on the full page, so a bar outside this column was hidden behind it) */}
+          {/* (a little narrower than the chat box and centred, in the card's own colour; owner, 2026-12-24) */}
+          {voice.on && <VoiceBar voice={voice} working={isGenerating} waiting={!!pendingPermission} className={cn("mb-2 mx-auto", studioBox ? "max-w-[665px]" : variant === "overlay" ? "w-full" : "sm:w-[80%]")} />}
 
           {isTerminated ? (
             <div className="rounded-xl border border-red-500/20 bg-red-500/10 px-4 py-3 text-center text-sm font-medium text-red-500">
@@ -7974,6 +8071,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       >
                         <Square className="h-3 w-3 fill-current" />
                       </Button>
+                    ) : !canSubmit && !voice.on ? (
+                      // (ONE button in this spot: voice mode's waves while there is nothing to send, the send arrow otherwise)
+                      <TalkButton voice={voice} disabled={!!chatEnded} className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"} />
                     ) : (
                       <Button
                         type="submit"
@@ -8748,16 +8848,22 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                               >
                                 {isTranscribing ? <Spinner className="h-4 w-4" /> : isRecording ? <Square className="h-4 w-4 fill-current" /> : <Mic className={studioBox ? "h-[18px] w-[18px]" : "h-4 w-4"} strokeWidth={studioBox ? 1.75 : 2} />}
                               </button>
-                              <Button
-                                type="submit"
-                                variant="ghost"
-                                size="icon"
-                                disabled={!canSubmit}
-                                className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"}
-                              >
-                                <ArrowUp className={studioBox ? "h-5 w-5" : "h-4 w-4"} strokeWidth={2} />
-                                <span className="sr-only">Send question</span>
-                              </Button>
+                              {/* ONE button in this spot (owner, 2026-12-24): voice mode's waves while there is nothing to send,
+                                  the send arrow otherwise. Same place, same size, same look: the row never shifts. */}
+                              {!canSubmit && !voice.on && !isGenerating ? (
+                                <TalkButton voice={voice} disabled={!!chatEnded} className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"} />
+                              ) : (
+                                <Button
+                                  type="submit"
+                                  variant="ghost"
+                                  size="icon"
+                                  disabled={!canSubmit}
+                                  className={studioBox ? cn(composerSendBtn, "cg-composer-send") : "h-8 w-8 shrink-0 rounded-full bg-foreground text-background hover:bg-foreground/90 disabled:opacity-50 transition-all shadow-sm"}
+                                >
+                                  <ArrowUp className={studioBox ? "h-5 w-5" : "h-4 w-4"} strokeWidth={2} />
+                                  <span className="sr-only">Send question</span>
+                                </Button>
+                              )}
                             </div>
                             </div>
                           </div>

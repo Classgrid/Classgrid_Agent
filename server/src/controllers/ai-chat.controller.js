@@ -3017,6 +3017,12 @@ export const streamAskAi = async (req, res) => {
                 const match = initialTitle.match(/connected (.*?)! Please/);
                 initialTitle = match ? `${match[1]} Connected` : "Integration Connected";
                 skipAutoTitle = true;
+            } else if (initialTitle.trim().startsWith("[SYSTEM: Work handed over by this chat's voice mode")) {
+                // (voice mode started this chat: it is named after the work asked for, not "System Event")
+                const end = initialTitle.indexOf("]\n");
+                const work = (end >= 0 ? initialTitle.slice(end + 2) : "").replace(/\s+/g, " ").trim() || "Voice chat";
+                initialTitle = work.length > 50 ? work.substring(0, 47) + "..." : work;
+                skipAutoTitle = true;
             } else if (initialTitle.trim().startsWith("[SYSTEM:")) {
                 initialTitle = "System Event";
                 skipAutoTitle = true;

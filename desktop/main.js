@@ -165,7 +165,9 @@ const appWindowOptions = () => ({
   // No Windows title bar: our own top bar (client/src/main.tsx) sits in that row, with the window buttons on its right
   titleBarStyle: "hidden",
   titleBarOverlay: { ...SPLASH_BAR.dark, height: 40 },
-  webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  // backgroundThrottling off: voice mode keeps listening, sending and playing with the window minimized or behind
+  // another (Chromium otherwise slows the timers and audio work of a hidden window)
+  webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
 });
 // (Here stood the handling of the old built-in editor's pages: editorFolder, editorLinks and openAppWindow. That
 // editor was a page on a localhost port inside this window, and its "New Window" and "Open Folder" were caught by
@@ -299,6 +301,9 @@ const machineId = () => {
 const computerId = () => {
   if (deviceId === undefined) {
     deviceId = null;
+    // CG_DEVICE_ID: a second copy while testing (scripts/start.mjs sets it), so the test copy is not the same computer
+    // as the app already running: the server would drop one of the two connections otherwise.
+    if (process.env.CG_DEVICE_ID) return (deviceId = process.env.CG_DEVICE_ID);
     try {
       const id = machineId();
       if (id) deviceId = require("node:crypto").createHash("sha256").update(`classgrid-device:${id.toLowerCase()}`).digest("hex");

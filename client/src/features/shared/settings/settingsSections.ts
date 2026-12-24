@@ -1,11 +1,11 @@
 // Settings, divided into sections (like ChatGPT's settings): the left sidebar lists them (SettingsNav) and the page
 // shows the one picked (?section=...). Each section says who sees it and the words search finds it by.
 import { useSearchParams } from "react-router-dom";
-import { Activity, Archive, Bell, CreditCard, Globe, HardDrive, Lock, MonitorSmartphone, Palette, Settings2, UserRound, type LucideIcon } from "lucide-react";
+import { Activity, Archive, Bell, CreditCard, Globe, AudioLines, HardDrive, Lock, MonitorSmartphone, Palette, Settings2, UserRound, type LucideIcon } from "lucide-react";
 import { isChatHost } from "@/lib/chatHost";
 import { MasteroMark } from "@/components/icons/MasteroMark";
 
-export type SettingsSectionId = "general" | "notifications" | "privacy" | "account" | "archived" | "devices" | "browser" | "mastero" | "usage" | "storage" | "billing" | "platform";
+export type SettingsSectionId = "general" | "voice" | "notifications" | "privacy" | "account" | "archived" | "devices" | "browser" | "mastero" | "usage" | "storage" | "billing" | "platform";
 export type SettingsSection = { id: SettingsSectionId; label: string; icon: LucideIcon | typeof MasteroMark; words: string };
 type Who = { role?: string | null };
 
@@ -19,6 +19,8 @@ export function settingsSections({ role }: Who): SettingsSection[] {
   const ai = chat || DESKTOP;
   return [
     { id: "general" as const, label: "General", icon: Settings2, words: "appearance theme dark mode light role sidebar code editors vs code cursor windsurf extension" },
+    // (not Classgrid Code: nothing is read aloud there)
+    ...(ai && import.meta.env.VITE_EDITOR !== "1" ? [{ id: "voice" as const, label: "Voices", icon: AudioLines, words: "voices voice mode language talk speak speech read aloud microphone mic test sound accent indian american" }] : []),
     ...(DESKTOP || push ? [{ id: "notifications" as const, label: "Notifications", icon: Bell, words: "notifications sound volume agent grids alerts push" }] : []),
     { id: "privacy" as const, label: "Privacy", icon: Lock, words: "privacy data domain verified identity" },
     { id: "account" as const, label: "Account", icon: UserRound, words: "account password delete role request security whatsapp number verify" },

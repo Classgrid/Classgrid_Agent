@@ -81,6 +81,7 @@ import { SettingsVerifiedDomainCard } from "../components/settings/SettingsVerif
 import { SettingsDesktopNotificationsCard } from "../components/settings/SettingsDesktopNotificationsCard";
 import { isChatHost } from "@/lib/chatHost";
 import { SettingsBrowserSection } from "../components/settings/SettingsBrowserSection";
+import { SettingsVoiceSection } from "../components/settings/SettingsVoiceSection";
 import { SettingsUsageSection } from "../components/settings/SettingsUsageSection";
 import { SettingsStorageSection } from "../components/settings/SettingsStorageSection";
 import { SettingsArchivedChatsSection } from "../components/settings/SettingsArchivedChatsSection";
@@ -207,6 +208,8 @@ export function SharedSettingsPage() {
           )}
         </>
       )}
+
+      {section === "voice" && <SettingsVoiceSection />}
 
       {section === "notifications" && (
         <>
