@@ -12,10 +12,11 @@ export type MicHandlers = {
   onError: (message: string) => void; // the mic was lost while open
 };
 /**
- * stream(fn): every 20 ms frame goes to fn as 16-bit PCM, as it is heard, with no turn finding (the live line finds the
- * turns on the server); the level still goes to onLevel. stream(null) ends it. While streaming, listen() finds no turns.
+ * stream(fn): every 20 ms frame goes to fn as 16-bit PCM with how loud it is (VoiceLevel), as it is heard, with no turn
+ * finding (the live line finds the turns on the server); the level still goes to onLevel. stream(null) ends it. While
+ * streaming, listen() finds no turns.
  */
-export type Mic = { listen: () => void; pause: () => void; close: () => void; stream: (fn: ((pcm: Int16Array) => void) | null) => void };
+export type Mic = { listen: () => void; pause: () => void; close: () => void; stream: (fn: ((pcm: Int16Array, level: number) => void) | null) => void };
 
 const SAMPLE_RATE = 16000;
 const FRAME = 320; // 20 ms
@@ -323,19 +324,20 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
   }
 
   // The live line: every frame as it is heard (its level for the orb on a fixed floor: the server finds the speech)
-  let streamTo: ((pcm: Int16Array) => void) | null = null;
+  let streamTo: ((pcm: Int16Array, level: number) => void) | null = null;
   let streamPeak = 0;
   let streamCount = 0;
   const streamFrame = (frame: Float32Array): void => {
     const samples = toInt16(frame);
-    streamPeak = Math.max(streamPeak, meter.of(samples));
+    const level = meter.of(samples);
+    streamPeak = Math.max(streamPeak, level);
     if (++streamCount >= LEVEL_EVERY) {
       const shown = Math.min(1, Math.sqrt(Math.max(0, streamPeak - 300) / 6000));
       handlers.onLevel(shown > 0.08 ? shown : 0);
       streamCount = 0;
       streamPeak = 0;
     }
-    streamTo?.(samples);
+    streamTo?.(samples, level);
   };
 
   activeNode.port.onmessage = (e: MessageEvent<unknown>): void => {

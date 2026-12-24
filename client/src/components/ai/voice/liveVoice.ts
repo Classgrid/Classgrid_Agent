@@ -16,6 +16,7 @@ export type LiveChoices = { sessionId?: string | null; model?: string; voice?: s
 
 export type LiveEvent =
   | { type: "partial"; text: string }
+  // (hold: only from a server asked without `ownHold`; this app pauses its own voice, see hold() below)
   | { type: "hold" } | { type: "resume" } | { type: "interrupt" }
   | { type: "heard"; text: string; turn: number }
   | { type: "text"; delta: string; turn: number }
@@ -31,9 +32,23 @@ export type LiveEvent =
 export type LiveVoice = {
   readonly open: boolean;
   /** 16 kHz 16-bit mono PCM, about 100 ms a piece. */
-  audio: (pcm: Int16Array) => void;
+  /** sure: this sound must arrive (the person's first word, kept while the voice played), so it is not dropped when the line is busy. */
+  audio: (pcm: Int16Array, sure?: boolean) => void;
   set: (choices: LiveChoices) => void;
   barge: () => void;
+  /**
+   * This app paused its voice because the person began to speak over it (bargeGate.ts); the numbers are for the
+   * server's log. The server answers "interrupt" (they said something) or "resume" (there were no words in it).
+   */
+  hold: (heard: { mic: number; far: number; share: number; room: number; top: number }) => void;
+  /**
+   * This app paused its voice for a sound that ended with the voice (a short word of the person's, a knock, or the
+   * voice itself) and plays on. The moment it kept is sent next, to be heard; `said`: the last words of the voice
+   * that were heard, which are not the person's when they are all that is found in it.
+   */
+  short: (said: string, numbers: { share: number; room: number; top: number }) => void;
+  /** How the gate stood after an answer's voice (for the server's log only). */
+  gate: (numbers: { share: number; room: number; top: number }) => void;
   /** The work handed to the chat has news (done, failed, stopped, waiting for an approval). */
   note: (kind: "done" | "failed" | "stopped" | "approval", text?: string) => void;
   close: () => void;
@@ -92,8 +107,9 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
   const ack = await new Promise<{ ok?: boolean } | null>((resolve) => {
     try {
       // desktop: the talking lane; pieces: the voice as raw sound in pieces, played as they come (a computer's line
-      // carries the raw sound in time)
-      socket.timeout(OPEN_WAIT_MS).emit("voice:start", { ticket, desktop: true, pieces: true, ...clean(choices) }, (err: unknown, answer: { ok?: boolean }) => resolve(err ? null : answer));
+      // carries the raw sound in time); ownHold: this app keeps its own voice out of the microphone it sends and
+      // pauses that voice itself when the person speaks over it (bargeGate.ts), so the server guesses neither
+      socket.timeout(OPEN_WAIT_MS).emit("voice:start", { ticket, desktop: true, pieces: true, ownHold: true, ...clean(choices) }, (err: unknown, answer: { ok?: boolean }) => resolve(err ? null : answer));
     } catch { resolve(null); }
   });
   if (!ack?.ok) return null;
@@ -121,15 +137,19 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
     // (a piece that cannot go out now is dropped, never kept: old sound is of no use)
     // Sent as base64, the same shape the phone sends: the server reads a string or a Buffer, and a raw ArrayBuffer
     // was counted as 0 bytes and thrown away, so Sonic heard nothing and timed out (found 2026-12-24).
-    audio: (pcm) => {
+    audio: (pcm, sure) => {
       if (!open || !pcm.length) return;
       const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
       let binary = "";
       for (let i = 0; i < bytes.length; i += 4096) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 4096) as unknown as number[]);
-      socket.volatile.emit("voice:audio", btoa(binary));
+      // (a volatile piece is thrown away while another is on its way out: several in one moment would lose all but one)
+      (sure ? socket : socket.volatile).emit("voice:audio", btoa(binary));
     },
     set: (next) => { if (open) socket.emit("voice:set", clean(next)); },
     barge: () => { if (open) socket.emit("voice:barge"); },
+    hold: (heard) => { if (open) socket.emit("voice:hold", heard); },
+    short: (said, numbers) => { if (open) socket.emit("voice:short", { said: said.slice(-400), ...numbers }); },
+    gate: (numbers) => { if (open) socket.emit("voice:gate", numbers); },
     note: (kind, text) => { if (open) socket.emit("voice:note", { kind, ...(text ? { text: text.slice(0, 1500) } : {}) }); },
     close: () => { if (!open) return; socket.emit("voice:stop"); shut(null); },
   };

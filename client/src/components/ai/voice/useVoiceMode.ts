@@ -7,13 +7,20 @@ import { getSpeaksAnswers, getVoiceChoice, subscribeVoice, useVoiceChoice } from
 import { getSpokenLanguage, subscribeSpokenLanguage } from "./voicePrefs";
 import { openLiveVoice, type LiveEvent, type LiveVoice, type LiveWork } from "./liveVoice";
 import { createPcmPlayer, type PcmPlayer } from "./pcmPlayer";
+import { BargeGate } from "./bargeGate";
 
 /**
  * Voice to voice in the desktop app (owner, 2026-12-24), in two lanes of the one open chat:
  *
  *  - the talking lane (the live line, liveVoice.ts): the microphone streams to the server, which hears the words and
  *    the end of each turn (Amazon's Sonic) and answers out loud at once with a fast model. Its words and the person's
- *    show live in the voice area (VoiceControls.tsx), never in the chat. Talking over it stops the voice at once.
+ *    show live in the voice area (VoiceControls.tsx), never in the chat. Talking over it stops the voice at once:
+ *    while the voice plays, this app sends silence in place of the microphone (which hears the speakers) until the
+ *    microphone is louder than that voice explains (bargeGate.ts). Then it pauses the voice; when the sound goes on
+ *    with the voice silent it is the person: their words are sent from the first one, and the server says whether
+ *    they were words (the voice is dropped) or only a sound (it plays on). When the sound ended with the voice (a
+ *    short word, a knock, or the voice itself) the voice plays on and only that moment is sent: the server drops the
+ *    voice for a word of the person's in it, never for the voice's own last words.
  *  - the work lane (the chat itself): when the talking model hands work over (`handoff`), it is sent into the open
  *    chat through the panel's normal send (or its queue while the chat is busy), so the model picked in the chat does
  *    it with this computer's files, terminal and approval cards. The line is told how it goes, and when it ends the
@@ -103,6 +110,12 @@ export type VoiceMode = {
 const TRANSCRIBE_MS = 30_000;
 const NOT_SENT_MS = 5_000;
 const PIECE_SAMPLES = 1600; // 100 ms at 16 kHz
+const FRAME_S = 0.02;
+const KEPT_FRAMES = 12; // the microphone's last quarter second while the voice plays: the person's first word is in it
+const KEPT_CHECKING = 60; // ... and all of the moment in which a pause is being checked
+const TAIL_S = 0.1; // a stopped voice is still heard this long (the room, the microphone's own delay), and the sound card's delay more
+const HOLD_LOST_MS = 10_000; // the server never said what a pause was for (it does within 8 s): the voice plays on
+const SILENCE = new Int16Array(320); // one 20 ms frame of nothing
 const DEV = import.meta.env.DEV;
 
 const apiBase = () => import.meta.env.VITE_API_URL || "https://api.classgrid.in";
@@ -225,6 +238,14 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   const timing = useRef<{ heard: number; text: number; sound: number }>({ heard: 0, text: 0, sound: 0 });
   const pcm = useRef<Int16Array>(new Int16Array(PIECE_SAMPLES));
   const pcmFill = useRef(0);
+  // The answer's own voice is kept out of what the microphone sends (bargeGate.ts)
+  const gate = useRef<BargeGate | null>(null);
+  const kept = useRef<{ pcm: Int16Array; level: number }[]>([]); // the microphone's last moment while the voice plays: heard here, not sent
+  const checking = useRef(false); // this app paused the voice: was it the person, or the voice itself? (the gate says)
+  const checkFar = useRef(0);
+  const airLeft = useRef(0); // frames in which a voice that has just ended is still heard
+  const holding = useRef(false); // ... it was the person, and the server was told: it says whether there were words
+  const holdTimer = useRef(0);
 
   const go = useCallback((next: VoicePhase) => { phaseRef.current = next; setPhase(next); }, []);
   const setWayBoth = useCallback((next: VoiceWay) => { wayRef.current = next; setWay(next); }, []);
@@ -234,6 +255,13 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   const hush = useCallback(() => {
     ownReading.current = false;
     closeReading();
+    // (a pause of this app's own ends with the voice, and the microphone kept under that voice is never sent)
+    checking.current = false;
+    holding.current = false;
+    kept.current = [];
+    airLeft.current = 0;
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = 0;
     player.current?.stop();
   }, []);
 
@@ -307,8 +335,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   }, [go, levels, listen, setMute]);
 
   // ── The live line ──
-  const sendPiece = useCallback((frame: Int16Array) => {
-    if (mutedRef.current || !live.current?.open) { pcmFill.current = 0; return; }
+  const pack = useCallback((frame: Int16Array) => {
+    if (!live.current?.open) return;
     let at = 0;
     while (at < frame.length) {
       const take = Math.min(frame.length - at, PIECE_SAMPLES - pcmFill.current);
@@ -319,16 +347,112 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     }
   }, []);
 
+  /** This app's pause of the voice is over: it was told what it was, or the voice was stopped. */
+  const endHold = useCallback(() => {
+    checking.current = false;
+    holding.current = false;
+    kept.current = [];
+    // (the person is being heard, or the voice was stopped for them: the microphone goes out from now on)
+    airLeft.current = 0;
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = 0;
+  }, []);
+
+  /** The kept microphone (from frame `from` on) goes out whole, in the order it was heard. */
+  const sendKept = useCallback((from = 0) => {
+    const frames = kept.current.slice(from);
+    kept.current = [];
+    let length = 0;
+    for (const k of frames) length += k.pcm.length;
+    if (!length) return;
+    const all = new Int16Array(length);
+    let at = 0;
+    for (const k of frames) { all.set(k.pcm, at); at += k.pcm.length; }
+    // (silence that was still waiting to go out would land after these words, in the middle of what is said)
+    pcmFill.current = 0;
+    live.current?.audio(all, true);
+  }, []);
+
+  /** One 20 ms frame of the microphone, with how loud it is. */
+  const sendPiece = useCallback((frame: Int16Array, level: number) => {
+    const line = live.current;
+    const voice = player.current;
+    const g = gate.current;
+    if (mutedRef.current || !line?.open) {
+      // (the microphone is off: a pause that was being checked was for nothing of the person's, the voice plays on)
+      if (checking.current) { endHold(); voice?.resume(); }
+      pcmFill.current = 0;
+      kept.current = [];
+      return;
+    }
+    // The voice is paused for the person and the server knows: the microphone goes out as it is
+    if (holding.current) { g?.heard(level); pack(frame); return; }
+    if (checking.current && voice && g) {
+      // The voice was paused a moment ago. Sound that goes on now, with the voice silent, is the person
+      kept.current.push({ pcm: frame, level });
+      if (kept.current.length > KEPT_CHECKING) kept.current.shift();
+      const person = g.heard(level);
+      if (person === null) { pack(SILENCE); return; }
+      checking.current = false;
+      if (!person) {
+        // It ended with the voice: a short word of theirs, a knock, or the voice itself. The voice plays on, and the
+        // server hears that one moment: a word of the person's in it drops the voice ("interrupt")
+        voice.resume();
+        airLeft.current = 0;
+        line.short(shownText.current, g.numbers());
+        if (DEV) console.info("[voice] a short sound under the voice: it plays on, the server hears that moment");
+        sendKept();
+        return;
+      }
+      // Their words go out from the first one. The server says "interrupt" (words: the voice is dropped) or "resume"
+      // (only a sound: it plays on)
+      holding.current = true;
+      line.hold({ mic: Math.round(level), far: Math.round(checkFar.current), ...g.numbers() });
+      window.clearTimeout(holdTimer.current);
+      holdTimer.current = window.setTimeout(() => { if (holding.current) { endHold(); player.current?.resume(); } }, HOLD_LOST_MS);
+      if (DEV) console.info(`[voice] the person spoke over the voice (microphone ${Math.round(level)}, voice ${Math.round(checkFar.current)})`);
+      sendKept();
+      return;
+    }
+    // Classgrid's voice is in the air while it plays, and a moment longer: the sound card's delay and the room
+    const tail = voice && g ? g.tail(Math.ceil((voice.latency + TAIL_S) / FRAME_S)) : 0;
+    const sounding = !!voice && !!g && voice.audible;
+    if (sounding) airLeft.current = tail;
+    else if (airLeft.current > 0) airLeft.current -= 1;
+    if (!voice || !g || !(sounding || airLeft.current > 0)) {
+      // None of it is in the air: the microphone goes out as it is. A word that was just beginning under the voice's
+      // last moment (when silence went out in its place) goes out from its start.
+      if (g && g.rising > 0 && kept.current.length) sendKept(Math.max(0, kept.current.length - g.rising));
+      kept.current = [];
+      g?.quiet(level);
+      pack(frame);
+      return;
+    }
+    // The microphone hears that voice: silence goes out in its place, so the server never takes it for the person.
+    // What the microphone really heard is kept a moment.
+    kept.current.push({ pcm: frame, level });
+    if (kept.current.length > KEPT_FRAMES) kept.current.shift();
+    pack(SILENCE);
+    const far = voice.farLevel();
+    if (!g.feed(level, far)) return;
+    // Louder than the voice explains: it may be the person. The voice is paused at once; the next frames say
+    checking.current = true;
+    checkFar.current = far;
+    voice.hold();
+    g.paused(sounding ? tail : airLeft.current);
+  }, [endHold, pack, sendKept]);
+
   /** The live line is gone (or was never had): voice mode goes on turn by turn. */
   const toTurns = useCallback((why: string) => {
     live.current = null;
+    endHold();
     player.current?.stop();
     if (phaseRef.current === "off") return;
     if (DEV) console.info("[voice] turn by turn:", why);
     setWayBoth("turns");
     mic.current?.stream(null);
     listen();
-  }, [listen, setWayBoth]);
+  }, [endHold, listen, setWayBoth]);
 
   const showSaid = useCallback((text: string) => {
     shownText.current = text;
@@ -351,11 +475,20 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         if (phaseRef.current === "listening") go("hearing");
         return;
       case "hold": player.current?.hold(); return;
-      case "resume": player.current?.resume(); return;
+      case "resume":
+        // (a pause of this app's own that is still being checked is the gate's to end, not the server's)
+        if (checking.current) return;
+        // (there were no words in what this app paused for: the voice plays on)
+        if (holding.current) endHold();
+        player.current?.resume();
+        return;
       case "interrupt":
         // (the person said something: only the voice stops; the chat's work goes on. The microphone is still open and
         //  streaming, so voice mode goes back to listening at once, or the orb would stay on "Speaking" for ever)
         dropBefore.current = turnNow.current;
+        endHold();
+        // (the person's words were in what was sent: none of it was the voice itself)
+        gate.current?.person();
         player.current?.stop();
         turnText.current = "";
         shownText.current = "";
@@ -425,7 +558,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         return;
       default:
     }
-  }, [go, setMute, showSaid, youSaid]);
+  }, [endHold, go, setMute, showSaid, youSaid]);
 
   const openLine = useCallback(async (my: number) => {
     const line = await openLiveVoice(
@@ -444,6 +577,9 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     words.current?.abort();
     words.current = null;
     hush();
+    endHold();
+    kept.current = [];
+    gate.current = null;
     live.current?.close();
     live.current = null;
     player.current?.close();
@@ -462,7 +598,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     // (the spoken lines stay in the chat's flow until another chat is opened)
     youLine.current = null;
     sayLine.current = null;
-  }, [go, hush, levels, setMute, setWayBoth]);
+  }, [endHold, go, hush, levels, setMute, setWayBoth]);
 
   const start = useCallback(async () => {
     if (phaseRef.current !== "off") return;
@@ -475,6 +611,9 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     turnNow.current = 0;
     dropBefore.current = 0;
     seen.current.clear();
+    endHold();
+    kept.current = [];
+    gate.current = new BargeGate();
     // (an answer that is already on the screen is not read out: only what comes from now on)
     lastRead.current = opts.current.generating ? null : opts.current.answer?.id ?? null;
     go("starting");
@@ -502,6 +641,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
               // (the voice is over: the rest of the words show, and the next words are listened for)
               if (turnEnded.current && turnText.current) showSaid(turnText.current);
               if (phaseRef.current === "speaking") go(turnEnded.current ? "listening" : "thinking");
+              // (for the server's log: how the microphone stood against this voice)
+              if (gate.current) live.current?.gate(gate.current.numbers());
             }
           },
           () => {
@@ -525,7 +666,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       setWayBoth(null);
       toast.error(e instanceof Error ? e.message : "The microphone could not start. Try again.");
     }
-  }, [end, go, heardTurn, hush, levels, listen, openLine, sendPiece, setMute, setWayBoth, showSaid]);
+  }, [end, endHold, go, heardTurn, hush, levels, listen, openLine, sendPiece, setMute, setWayBoth, showSaid]);
 
   // ── The chat's own answer ──
   // Turn by turn: it began (the microphone waits) and it finished (it is read). Live: the line is told how the work
@@ -659,6 +800,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       if (now === "speaking" || now === "thinking") {
         // (only the voice: the chat's work goes on)
         dropBefore.current = turnNow.current;
+        endHold();
         live.current?.barge();
         player.current?.stop();
         go("listening");
@@ -678,7 +820,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     } else if (now === "listening") {
       toggleMute();
     }
-  }, [go, hush, listen, toggleMute]);
+  }, [endHold, go, hush, listen, toggleMute]);
 
   const answerStopped = useCallback(() => {
     if (phaseRef.current === "thinking" && wayRef.current === "turns") skip.current = true;

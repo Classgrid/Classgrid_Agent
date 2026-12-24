@@ -55,6 +55,32 @@
 //   server → phone   voice:event  handoff { id, request, chat, queued? }   send this into the open chat
 //                                 stop_work { id, chat }                  the person asked to stop the chat's work
 // None of these exist for a phone that does not send `desktop: true`: its talk is exactly as before.
+//
+// An app that pauses its own voice (owner, 2026-12-25: "the voice gets cut when I have not said anything", "speaking
+// to interrupt does not work while the sound is playing"). A computer's microphone hears its speakers, and from here
+// that sound and the words made of it cannot be told from the person's: a pause for every sound of the answer's own
+// voice, a stop for a misheard word of it, and the person's own "stop" lost among its words. The app knows what it is
+// playing, so it opens with `ownHold: true` (the desktop app's bargeGate.ts) and then:
+//   - it sends silence in place of the microphone while its voice is in the air, so nothing of that voice is heard here;
+//   - when the microphone is louder than that voice explains, it pauses the voice itself; when the sound then goes
+//     on with the voice silent (so it cannot be that voice), it says so:
+//       phone → server   voice:hold { mic?, far?, share?, room?, top? }   (the numbers: the log)
+//     and sends the microphone from just before that moment. Whatever words come are the person's: words →
+//     "interrupt" and a turn for them, none → "resume". No word is compared with the answer's own here: a short
+//     "stop" or "no" is often one of the answer's last words too, and was thrown away as its echo;
+//   - when the sound ended with the voice (a short word of the person's, a knock, or the voice itself) the app plays
+//     on and sends that one moment of its microphone to be heard, after
+//       phone → server   voice:short { said?, share?, room? }   said: the last words of the voice that were heard
+//     A word or two found in that moment that are all among `said` are the voice's own and stop nothing; any other
+//     words are the person's ("interrupt", and a turn for them); none: nothing happens, the voice is playing. "That
+//     moment" is what is heard from then until its words are decided, as long as nothing loud follows it: after it
+//     the app sends silence (the voice is playing) or a quiet room, so speech that follows is the person, and then
+//     every word is theirs, also the voice's own;
+//   - this server's clock of the sound is not asked for such a talk, and no "hold" is sent to it.
+//       phone → server   voice:gate { share, room, top }   how its microphone stood against an answer's voice (the log)
+//
+// The log (the same day: "the failure point is not visible"): one short line for each of speech start, what was
+// heard, an echo rejected, hold, resume and interrupt, with the talk's state at that moment.
 import crypto from "node:crypto";
 import redis from "../config/redis.js";
 import { cleanWork, noteText, NOTE_KINDS } from "./voice-desktop.service.js";
@@ -70,6 +96,15 @@ const FALSE_HOLDS = 2; // an answer paused this many times for nothing (a phone 
 const NO_HOLD_MS = 60 * 1000; // ...is not paused again for this long: words still stop it, a sound does not
 const NO_HOLD_DESKTOP_MS = 15 * 1000; // (the desktop app: shorter, a laptop's speakers are heard by its microphone often)
 const OWN_WORDS_SHARE = 0.5; // words so far that are this much the answer's own are its voice coming back, not the person
+const HOLD_EVERY_MS = 300; // an app that pauses its own voice says so at most this often
+const SHORT_START_MS = 2500; // a short moment sent by such an app is heard to begin within this long (it comes all at once) ...
+const SHORT_MAX_MS = 6000; // ... and its words are decided within this long
+const SHORT_SPOKE_LEVEL = 300; // sound after that moment at this level or more (16-bit, 100 ms), or 2.5 times the app's room,
+const SHORT_SPOKE_PIECES = 2; // ... in this many pieces: the person is speaking
+const SHORT_OWN_WORDS = 3; // ... and at most this many of the voice's own words are in it
+const KEPT_BYTES = 64000; // ... and it, or the moment sent with a pause, is kept whole for the live words (2 s)
+const KEPT_MS = 2000;
+const PIECE_BYTES = 3200; // 100 ms of the microphone's sound
 const IDLE_END_MS = 10 * 60 * 1000; // nothing said for this long: the line is closed (the phone's own hearing costs nothing)
 const MAX_HEARD_CHARS = 4000;
 const NO_WORDS = /^[\s.,!?…\-]*$/;
@@ -123,6 +158,7 @@ const cleanChoices = (o, before = {}) => {
         if (typeof o.pieces === "boolean") next.pieces = o.pieces;
         // (the desktop app's own fields; a phone never sends them)
         if (o.desktop === true) next.desktop = true;
+        if (o.ownHold === true) next.ownHold = true; // (the app pauses its own voice: see the top of this file)
         if (typeof o.muted === "boolean") next.muted = o.muted;
         if (o.work !== undefined) next.work = cleanWork(o.work);
         if (o.voiceAudio === "mp3" || o.voiceAudio === "pcm") next.voiceAudio = o.voiceAudio; // (the sound the phone can play: compressed or raw)
@@ -174,7 +210,7 @@ async function realDeps() {
 }
 
 /**
- * One live talk. `emit(event)` sends to the phone. Returns { audio(chunk), set(choices), barge(), close(reason) }.
+ * One live talk. `emit(event)` sends to the phone. Returns { audio(chunk), set(choices), barge(), hold(o), short(o), gate(o), close(reason) }.
  * `deps` are the real parts unless a test gives its own.
  */
 export function createTalk({ emit, io = null, userId, issuedAtMs = null, website = false, choices = {}, deps, onClosed = null }) {
@@ -185,6 +221,14 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     let playingUntil = 0; // when the sound sent for it has been played on the phone, about
     let held = false, heldAt = 0, resumeTimer = null, holdTimer = null, idleTimer = null;
     let falseHolds = 0, noHoldUntil = 0;
+    // An app that pauses its own voice has paused it for the person (voice:hold)
+    let heldByApp = false, holdToldAt = 0;
+    // ... or it sent a short moment that may hold that voice (voice:short): when, the voice's last words, and whether
+    // what Sonic is hearing now is that moment
+    let shortAt = 0, shortToldAt = 0, shortWords = null, shortNow = false;
+    let shortBornAt = 0, shortSpoke = 0, shortRoom = 0, pieceOfKept = false; // ... and the loud pieces that followed it
+    let keptUntil = 0; // the moment such an app kept is on its way: all of it is for the live words
+    let personSpeaking = false, echoTold = false, gateToldAt = 0;
     let speechStartedAt = 0, lastUser = null;
     let pending = []; // what was heard and not yet given to a turn: { heard, seconds, at }
     let early = null; // the next turn's checks, read while the person speaks: { key, at, user, block, reads }
@@ -194,24 +238,57 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // The live hearing of the words so far: `wordsOn` while what is being said is given to it
     let liveWords = null, wordsOff = !deps.openLiveWords, wordsOn = false, wordsSeconds = 0;
     const playing = (slack = 0) => Date.now() < playingUntil + slack;
+    const appPauses = () => set.ownHold === true;
+    // (the answer's voice may be in the microphone, by this server's clock: never asked of an app that keeps it out)
+    const echoRisk = (slack = 0) => !appPauses() && playing(slack);
+    // The log: what happened, and how the talk stood at that moment
+    const who = String(userId).slice(-6);
+    const clip = (text) => JSON.stringify(String(text || "").slice(0, 80));
+    const num = (v) => (typeof v === "number" && Number.isFinite(v) ? Math.round(v * 1000) / 1000 : "-");
+    const log = (what) => console.log(`[voice live] ${who}: ${what} | turn ${turnNo}, ${running && !running.stopped ? "writing" : "not writing"}, ${held ? (heldByApp ? "paused by the app" : "paused") : "not paused"}, sound ${(Math.max(0, playingUntil - Date.now()) / 1000).toFixed(1)} s left by the clock${appPauses() ? ", the app pauses itself" : ""}`);
+    const echoNoted = (text, where) => { if (!echoTold) { echoTold = true; log(`echo rejected (${where}) ${clip(text)}`); } };
     let chain = Promise.resolve();
     const openedAt = Date.now();
     const used = { speechIn: 0, speechOut: 0, textIn: 0, textOut: 0 };
     let rate = { at: 0, bytes: 0 };
     const send = (event) => { if (!closed) emit(event); };
-    const resume = () => {
+    const resume = (why = "no words came") => {
         clearTimeout(resumeTimer); resumeTimer = null;
         clearTimeout(holdTimer); holdTimer = null;
         if (held) {
+            log(`resume sent (${why})`);
             held = false;
             // (the sound stood still while it was paused: it ends that much later)
             if (heldAt && playingUntil > heldAt) playingUntil += Date.now() - heldAt;
             heldAt = 0;
+            const byApp = heldByApp;
+            heldByApp = false;
             send({ type: "resume" });
-            // (paused for nothing, again and again: this phone hears its own speaker, so the pausing rests a while)
-            if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + (set.desktop ? NO_HOLD_DESKTOP_MS : NO_HOLD_MS); }
+            // (paused for nothing, again and again: this phone hears its own speaker, so the pausing rests a while.
+            // Not for an app that pauses its own voice: its pause was for a sound that is not that voice)
+            if (!byApp && ++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + (set.desktop ? NO_HOLD_DESKTOP_MS : NO_HOLD_MS); }
         }
     };
+    // Whether words that were heard are the answer's own voice come back, by this server's clock of the sound (isEcho).
+    // An app that pauses its own voice sends none of that voice, so its words are the person's: only "no words at all"
+    // is nothing said. But for the short moment it sends when a sound ended with the voice (voice:short): a word or
+    // two of it that are all among the voice's last words are that voice.
+    const endShort = () => { shortAt = 0; shortWords = null; shortNow = false; shortSpoke = 0; };
+    // (from the moment it is sent, also before Sonic says it began: the live words can be quicker than Sonic)
+    const shortLive = () => {
+        if (!appPauses() || !shortWords && !shortAt && !shortNow) return false;
+        const now = Date.now();
+        return now - shortBornAt < SHORT_MAX_MS && (shortNow || (shortAt > 0 && now - shortAt < SHORT_START_MS));
+    };
+    const ownOfShort = (h) => shortLive() && shortSpoke < SHORT_SPOKE_PIECES && !heldByApp && !!shortWords && h.length <= SHORT_OWN_WORDS && h.every((w) => shortWords.has(w));
+    // How loud a piece of the microphone's sound is (16-bit, every fourth sample)
+    const levelOf = (bytes) => {
+        let sum = 0, count = 0;
+        for (let at = 0; at + 1 < bytes.length; at += 8) { const x = bytes.readInt16LE(at); sum += x * x; count += 1; }
+        return count ? Math.sqrt(sum / count) : 0;
+    };
+    const appComesBack = (text) => { const h = words(text); return !h.length || ownOfShort(h); };
+    const comesBack = (text) => (appPauses() ? appComesBack(text) : playing(ECHO_AFTER_MS) && isEcho(text, lastSaid));
     // The desktop app (owner, 2026-12-25: "interrupt not working"): real words said over an answer stop it the moment
     // they are heard (the words so far), not when the whole sentence and its silence are over. Words that are mostly
     // the answer's own are its voice coming back through the microphone and stop nothing.
@@ -223,12 +300,15 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     };
     const cutIn = (text) => {
         if (closed || !set.desktop || set.muted) return false;
-        if (!((running && !running.stopped) || held || playing(ECHO_AFTER_MS))) return false;
-        if (ownWords(text)) return false;
+        if (!((running && !running.stopped) || held || echoRisk(ECHO_AFTER_MS) || shortLive())) return false;
+        if (appPauses() ? comesBack(text) : ownWords(text)) { echoNoted(text, "words so far"); return false; }
+        log(`interrupt sent (words so far) ${clip(text)}`);
         clearTimeout(resumeTimer); resumeTimer = null;
         clearTimeout(holdTimer); holdTimer = null;
         if (held) falseHolds = 0;
         held = false; heldAt = 0;
+        heldByApp = false;
+        endShort();
         if (running) running.stop();
         send({ type: "interrupt" });
         lastSaid = "";
@@ -276,8 +356,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
         if (!soFar || NO_WORDS.test(soFar)) return;
         cutIn(soFar);
-        if (playing(300) && !held) return;
-        if (playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid)) return;
+        if (echoRisk(300) && !held) return;
+        if (comesBack(soFar)) return;
         send({ type: "partial", text: [...pending.map((p) => p.heard), soFar].join(" ").slice(0, MAX_HEARD_CHARS) });
     };
     const endWords = () => {
@@ -312,7 +392,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // The words so far: never of the answer's own voice (a phone that hears its speaker), never after the words came
     const soFar = async () => {
         if (closed || !speaking || sofarBusy || sofarCount >= SOFAR_MAX || soundBytes < SOFAR_MIN_BYTES || soundBytes >= SOUND_MAX_BYTES) return;
-        if (playing(300) && !held && !set.desktop) return;
+        if (echoRisk(300) && !held && !set.desktop) return;
         const mine = saying;
         sofarBusy = true;
         sofarCount++;
@@ -320,8 +400,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             const text = String(await deps.wordsSoFar(Buffer.concat(sound)) || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             if (closed || mine !== saying || !text || NO_WORDS.test(text)) return;
             cutIn(text);
-            if (playing(300) && !held) return;
-            if (playing(ECHO_AFTER_MS) && isEcho(text, lastSaid)) return;
+            if (echoRisk(300) && !held) return;
+            if (comesBack(text)) return;
             send({ type: "partial", text });
         } catch (e) {
             console.warn("[voice live] the words so far were not heard:", String(e?.message || e).slice(0, 160));
@@ -338,6 +418,13 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     const ears = deps.openEars({
         onSpeechStart() {
             if (closed || set.muted) return;
+            personSpeaking = true;
+            echoTold = false;
+            // (what begins after an app's short moment was sent is that moment, until its words are decided)
+            if (shortAt > 0 && Date.now() - shortAt < SHORT_START_MS) shortNow = true;
+            else if (!shortLive()) endShort();
+            shortAt = 0;
+            log(shortNow ? "speech start (the short moment the app sent)" : "speech start");
             if (!speechStartedAt) speechStartedAt = Date.now();
             clearTimeout(resumeTimer); resumeTimer = null;
             prepare();
@@ -355,7 +442,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (!sofarTimer) { sofarTimer = setInterval(() => { prepare(); soFar(); }, SOFAR_EVERY_MS); sofarTimer.unref?.(); }
             }
             // An answer's voice is playing: the phone pauses it until it is known whether words were said
-            if (playing(300) && !held && Date.now() >= noHoldUntil) {
+            // (never an app that pauses its own voice: it has, if this was the person; see hold())
+            if (echoRisk(300) && !held && Date.now() >= noHoldUntil) {
+                log("hold sent");
                 held = true;
                 heldAt = Date.now();
                 send({ type: "hold" });
@@ -364,6 +453,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             }
         },
         onSpeechEnd() {
+            personSpeaking = false;
             speaking = false;
             quietAt = Date.now();
             stopSoFar();
@@ -375,10 +465,11 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         onHeard(text) {
             if (closed) return;
             // (the microphone was switched off: words still being heard are dropped, never answered)
-            if (set.muted) { speechStartedAt = 0; speaking = false; stopSoFar(); dropSound(); if (wordsOn) liveWords?.cut(); resume(); return; }
+            if (set.muted) { personSpeaking = false; speechStartedAt = 0; speaking = false; stopSoFar(); dropSound(); if (wordsOn) liveWords?.cut(); resume("the microphone is off"); return; }
             const heard = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             const startedAt = speechStartedAt;
             speechStartedAt = 0;
+            personSpeaking = false;
             speaking = false;
             stopSoFar();
             dropSound();
@@ -386,11 +477,23 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             // so a person who talks on sees those words too)
             if (wordsOn) { liveWords?.cut(); quietAt = Date.now(); }
             // Nothing said, or the answer's own voice came back through the microphone: the answer plays on
-            if (!heard || NO_WORDS.test(heard) || (playing(ECHO_AFTER_MS) && isEcho(heard, lastSaid))) { resume(); if (set.desktop) drainNotes(); return; }
+            const none = !heard || NO_WORDS.test(heard);
+            if (none || comesBack(heard)) {
+                log(none ? "heard no words" : `echo rejected (heard) ${clip(heard)}`);
+                echoTold = false;
+                endShort();
+                resume(none ? "no words came" : "it was the answer's own voice");
+                if (set.desktop) drainNotes();
+                return;
+            }
+            log(`heard ${clip(heard)}`);
+            echoTold = false;
             clearTimeout(resumeTimer); resumeTimer = null;
             clearTimeout(holdTimer); holdTimer = null;
             const wasHeld = held;
             held = false; heldAt = 0;
+            heldByApp = false;
+            endShort();
             if (wasHeld) falseHolds = 0;
             idle();
             // How long the person spoke, by this server's clock (never the phone's word): from when Sonic said they
@@ -400,7 +503,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (running) running.stop();
             // (a paused answer is behind this server's clock on the phone: it is dropped there too)
             // (the desktop app always: its player may still hold sound this server's clock thinks is over)
-            if (running || wasHeld || playing(ECHO_AFTER_MS) || set.desktop) send({ type: "interrupt" });
+            if (running || wasHeld || playing(ECHO_AFTER_MS) || set.desktop) { log("interrupt sent (heard)"); send({ type: "interrupt" }); }
             lastSaid = "";
             playingUntil = 0;
             pending.push({ heard, seconds, at: Date.now() });
@@ -421,7 +524,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             if (soFar && !NO_WORDS.test(soFar)) cutIn(soFar);
             // (never the answer's own voice coming back)
-            if (soFar && !(playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid))) send({ type: "partial", text: soFar });
+            if (soFar && !comesBack(soFar)) send({ type: "partial", text: soFar });
         },
         onUsage(tokens) {
             for (const k of Object.keys(used)) used[k] += Number(tokens?.[k]) || 0;
@@ -523,6 +626,18 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (closed || set.muted) return;
             const size = typeof chunk === "string" ? Math.floor(chunk.length * 0.75) : Buffer.isBuffer(chunk) ? chunk.length : 0;
             if (!size || size > MAX_CHUNK_BYTES) return;
+            // (an app that pauses its own voice sends the moment it kept as one piece: heard in pieces of the usual size)
+            if (appPauses() && size > PIECE_BYTES * 2) {
+                const all = typeof chunk === "string" ? Buffer.from(chunk, "base64") : chunk;
+                pieceOfKept = true;
+                try { for (let at = 0; at < all.length; at += PIECE_BYTES) this.audio(all.subarray(at, Math.min(all.length, at + PIECE_BYTES))); } finally { pieceOfKept = false; }
+                return;
+            }
+            // (sound at the level of speech after an app's short moment: the person is speaking, it is not that moment alone)
+            if (!pieceOfKept && shortSpoke < SHORT_SPOKE_PIECES && shortLive()) {
+                const piece = typeof chunk === "string" ? Buffer.from(chunk, "base64") : chunk;
+                if (levelOf(piece) >= Math.max(SHORT_SPOKE_LEVEL, shortRoom * 2.5)) shortSpoke += 1;
+            }
             // (a second's worth of sound a second, with room for a burst after a slow moment of the network)
             const now = Date.now();
             if (now - rate.at >= 1000) rate = { at: now, bytes: 0 };
@@ -543,21 +658,25 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (soundBytes < SOUND_MAX_BYTES) { sound.push(bytes); soundBytes += bytes.length; }
             } else {
                 before.push(bytes); beforeBytes += bytes.length;
-                while (before.length > 1 && beforeBytes - before[0].length >= BEFORE_BYTES) beforeBytes -= before.shift().length;
+                // (the moment an app kept comes all at once and is longer than that: none of it is dropped)
+                const most = Date.now() < keptUntil ? KEPT_BYTES : BEFORE_BYTES;
+                while (before.length > 1 && beforeBytes - before[0].length >= most) beforeBytes -= before.shift().length;
             }
         },
         set(next) {
             if (closed) return;
-            const spoke = set.language, wasDesktop = set.desktop === true;
+            const spoke = set.language, wasDesktop = set.desktop === true, wasOwnHold = set.ownHold === true;
             set = cleanChoices(next, set);
-            // (a talk is the desktop app's from its start, or never)
+            // (a talk is the desktop app's from its start, or never; the same for an app that pauses its own voice)
             if (wasDesktop) set.desktop = true; else delete set.desktop;
+            if (wasOwnHold) set.ownHold = true; else delete set.ownHold;
             // (switched off: what was heard and not yet answered is dropped)
             if (set.muted) {
                 pending = []; stopSoFar(); dropSound();
                 speechStartedAt = 0; speaking = false;
                 // (an answer paused for the person's sound plays on at once: nothing more of theirs is coming)
-                if (held) { held = false; if (heldAt && playingUntil > heldAt) playingUntil += Date.now() - heldAt; heldAt = 0; clearTimeout(resumeTimer); resumeTimer = null; clearTimeout(holdTimer); holdTimer = null; send({ type: "resume" }); }
+                personSpeaking = false;
+                if (held) { log("resume sent (the microphone was switched off)"); held = false; heldByApp = false; if (heldAt && playingUntil > heldAt) playingUntil += Date.now() - heldAt; heldAt = 0; clearTimeout(resumeTimer); resumeTimer = null; clearTimeout(holdTimer); holdTimer = null; send({ type: "resume" }); }
                 drainNotes();
             }
             // (another language was picked: the live words are heard in it from the next thing said)
@@ -578,11 +697,56 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             drainNotes();
             return true;
         },
+        // An app that pauses its own voice has paused it: the person began to speak over it (bargeGate.ts). From here
+        // on it is a pause like this server's own: their words drop the answer, no words and it plays on.
+        hold(o) {
+            // (one pause at a time, and never one after the other without end: each is a line in the log)
+            if (closed || !appPauses() || heldByApp || Date.now() - holdToldAt < HOLD_EVERY_MS) return;
+            holdToldAt = Date.now();
+            // (the microphone is off: nothing of the person's is coming, so the voice plays on at once)
+            if (set.muted) { send({ type: "resume" }); return; }
+            heldByApp = true;
+            endShort();
+            if (!speaking && !wordsOn) { before = []; beforeBytes = 0; keptUntil = Date.now() + KEPT_MS; }
+            if (!held) { held = true; heldAt = Date.now(); }
+            log(`hold by the app (microphone ${num(o?.mic)}, voice ${num(o?.far)}, share ${num(o?.share)}, room ${num(o?.room)})`);
+            clearTimeout(holdTimer);
+            holdTimer = setTimeout(() => resume("paused too long"), HOLD_MAX_MS);
+            // (Sonic has not said that the person began: when it never does, it was only a sound)
+            clearTimeout(resumeTimer);
+            resumeTimer = personSpeaking ? null : setTimeout(() => resume("no speech followed"), HOLD_WAIT_MS);
+        },
+        // How that app's microphone stood against an answer's voice, for the log: when speaking over the voice does
+        // not stop it, `top` says how far under the line the person was (1 = on it) and `share` why
+        // That app paused its voice for a sound that ended with the voice, and plays on. The moment it kept comes next:
+        // a short word of the person's is in it, or only the voice itself.
+        short(o) {
+            if (closed || !appPauses() || set.muted || heldByApp || Date.now() - shortToldAt < HOLD_EVERY_MS) return;
+            shortToldAt = Date.now();
+            const said = words(typeof o?.said === "string" ? o.said.slice(-400) : "");
+            shortWords = said.length ? new Set(said) : null;
+            // (a second one while the first is still being heard is the same moment, longer)
+            if (!shortLive()) { shortSpoke = 0; shortNow = false; }
+            shortAt = Date.now();
+            shortBornAt = shortAt;
+            shortRoom = Number.isFinite(Number(o?.room)) ? Math.min(4000, Math.max(0, Number(o.room))) : 0;
+            // (what was kept for the live words until now is the silence sent in place of the voice)
+            if (!speaking && !wordsOn) { before = []; beforeBytes = 0; keptUntil = Date.now() + KEPT_MS; }
+            log(`a short sound under the voice: the app played on and sends it to be heard (share ${num(o?.share)}, room ${num(o?.room)})`);
+        },
+        gate(o) {
+            if (closed || !appPauses() || Date.now() - gateToldAt < 1000) return;
+            gateToldAt = Date.now();
+            log(`the app's gate after the voice: share ${num(o?.share)}, room ${num(o?.room)}, the microphone came to ${num(o?.top)} of the line`);
+        },
         barge() {
             if (closed) return;
+            log("stopped by hand");
             clearTimeout(resumeTimer); resumeTimer = null;
             clearTimeout(holdTimer); holdTimer = null;
             held = false; heldAt = 0;
+            heldByApp = false;
+            endShort();
             lastSaid = "";
             playingUntil = 0;
             if (running) running.stop();
@@ -625,6 +789,9 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
     socket.on("voice:audio", (chunk) => { talk?.audio(chunk); });
     socket.on("voice:set", (opts) => { talk?.set(opts); });
     socket.on("voice:barge", () => { talk?.barge(); });
+    socket.on("voice:hold", (o) => { talk?.hold(o); });
+    socket.on("voice:short", (o) => { talk?.short(o); });
+    socket.on("voice:gate", (o) => { talk?.gate(o); });
     socket.on("voice:note", (o) => { talk?.note(o?.kind, o?.text); });
     socket.on("voice:stop", () => { talk?.close("stopped"); });
     socket.on("disconnect", () => { talk?.close("disconnected"); });

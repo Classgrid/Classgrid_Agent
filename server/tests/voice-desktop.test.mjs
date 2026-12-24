@@ -7,6 +7,12 @@
 //   - talking over the answer stops only the voice: nothing stops the chat's work, whose end is still told afterwards
 //   - a note turn only for a hand-off this talk made; an approval card is told once
 //   - the microphone switched off: words still being heard are dropped
+//   - an app that pauses its own voice (`ownHold`): this server pauses nothing for a sound and takes no words for the
+//     answer's own by its clock; the app's pause is ended by words ("interrupt", and a turn for them) or by none
+//     ("resume", also when the sound never ends: after eight seconds); a short reply made of the answer's own last
+//     words is the person's; a short moment the app sends while it plays on (voice:short): the voice's own last words
+//     in it stop nothing, any other word is the person's, and it is heard in pieces of the usual size; one pause at a
+//     time however often the app says it; it is the talk's from its start or never; each of these is one line in the log
 //   - the language allowlist: only the apps' languages, as their base code; anything else is today's request
 // Run: node --experimental-test-module-mocks --test tests/voice-desktop.test.mjs
 import test, { mock } from "node:test";
@@ -19,11 +25,11 @@ const { sttLanguage } = await import("../src/utils/stt-language.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function talkWith({ choices, answer = null } = {}) {
-    const events = [], turns = [];
+function talkWith({ choices, answer = null, more = {} } = {}) {
+    const events = [], turns = [], sound = [];
     let ears = null;
     const deps = {
-        openEars: (h) => { ears = h; return { audio() {}, close() {} }; },
+        openEars: (h) => { ears = h; return { audio(chunk) { sound.push(chunk); }, close() {} }; },
         sonicHears: () => true,
         loadUser: async () => ({ _id: "u1", email: "a@b.c" }),
         accessBlock: async () => null,
@@ -37,9 +43,10 @@ function talkWith({ choices, answer = null } = {}) {
             line.write({ type: "text", delta: "Sure." });
             line.end();
         },
+        ...more,
     };
     const talk = createTalk({ emit: (e) => events.push(e), userId: "u1", choices, deps });
-    return { talk, events, turns, ears: () => ears, types: () => events.map((e) => e.type) };
+    return { talk, events, turns, sound, ears: () => ears, types: () => events.map((e) => e.type) };
 }
 
 test("a phone's talk is exactly as before: no desktop fields, no talk memory, and it cannot turn into a desktop talk", async () => {
@@ -316,4 +323,403 @@ test("the language allowlist: the apps' languages as their base code; anything e
     assert.equal(sttLanguage("EN-gb"), "en");
     assert.equal(sttLanguage("ja-JP"), "ja");
     for (const bad of [undefined, null, "", "auto", "xx-YY", "en_IN", "<script>", "e".repeat(30), 42, { code: "en" }]) assert.equal(sttLanguage(bad), null, String(bad));
+});
+
+// A desktop talk whose app pauses its own voice. The answer: one long sentence and 6 s of its voice.
+const SAID = "The capital of Japan is Tokyo, a city of fourteen million people.";
+function ownHoldTalk(more = {}, deps = {}) {
+    return talkWith({
+        more: deps,
+        choices: { desktop: true, ownHold: true, ...more },
+        answer: async ({ line }) => {
+            line.write({ type: "text", delta: SAID });
+            line.write({ type: "audio", index: 0, data: Buffer.alloc(24000 * 2 * 6).toString("base64"), sampleRate: 24000 });
+            line.end();
+        },
+    });
+}
+
+test("an app that pauses its own voice: a sound pauses nothing from here, and words are never taken for the answer's own by the clock", async () => {
+    const t = ownHoldTalk();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    // (by this server's clock the voice is playing; the app sends silence meanwhile, so whatever is heard is the person)
+    t.ears().onSpeechStart();
+    assert.equal(t.types().includes("hold"), false, "no pause is sent: the app pauses itself");
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("");
+    assert.equal(t.types().includes("resume"), false, "and nothing was paused, so nothing plays on");
+    // The person repeats the answer's words: that is the person, and it is answered
+    t.ears().onSpeechStart();
+    t.ears().onHeard("the capital of japan is tokyo");
+    assert.deepEqual(t.types().slice(-2), ["interrupt", "partial"]);
+    await sleep(20);
+    assert.equal(t.turns.length, 2);
+    assert.equal(t.turns[1].turn.body.text, "the capital of japan is tokyo");
+    t.talk.close();
+});
+
+test("the app paused its voice for the person: their first words drop the answer and are answered; no words, and it plays on", async () => {
+    const t = ownHoldTalk();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    const before = t.events.length;
+    t.talk.hold({ mic: 2300, far: 4100, share: 0.04, room: 30, top: 0.4 });
+    assert.equal(t.events.length, before, "the app has paused already: nothing is sent back for it");
+    t.ears().onSpeechStart();
+    t.ears().onPartial("wait");
+    assert.equal(t.types().at(-2), "interrupt", "the first word drops the paused answer");
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("wait stop");
+    await sleep(20);
+    assert.equal(t.turns.length, 2);
+    assert.equal(t.turns[1].turn.body.text, "wait stop", "the next turn starts from what the person said");
+    assert.equal(t.types().includes("resume"), false);
+    t.talk.close();
+
+    // Only a sound: Sonic says nothing at all about it
+    const quiet = ownHoldTalk();
+    quiet.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    quiet.talk.hold({});
+    await sleep(1300);
+    assert.equal(quiet.types().includes("resume"), false, "it waits a moment for the words");
+    await sleep(400);
+    assert.equal(quiet.types().at(-1), "resume");
+    assert.equal(quiet.turns.length, 1);
+    // ... or Sonic heard it begin and end and no words came of it (a cough): a moment after it ended
+    quiet.talk.hold({});
+    quiet.ears().onSpeechStart();
+    await sleep(1700);
+    assert.equal(quiet.types().filter((x) => x === "resume").length, 1, "not played over a sound that is still going on");
+    quiet.ears().onSpeechEnd();
+    await sleep(1300);
+    assert.equal(quiet.types().filter((x) => x === "resume").length, 1, "its words may still come");
+    await sleep(400);
+    assert.equal(quiet.types().filter((x) => x === "resume").length, 2);
+    assert.equal(quiet.turns.length, 1);
+    quiet.talk.close();
+});
+
+test("the app's pause never lasts: a sound that does not end plays the voice on after eight seconds", async () => {
+    const t = ownHoldTalk();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    // (the person was already speaking when the voice began and the app paused it)
+    t.ears().onSpeechStart();
+    t.talk.hold({});
+    await sleep(7600);
+    assert.equal(t.types().includes("resume"), false, "paused while the sound goes on");
+    await sleep(600);
+    assert.equal(t.types().at(-1), "resume");
+    // ... and words that come after that are still the person's
+    t.ears().onHeard("go on");
+    assert.deepEqual(t.types().slice(-2), ["interrupt", "partial"]);
+    t.talk.close();
+});
+
+test("after the app's pause every word is the person's: a short reply made of the answer's own last words stops it and is answered", async () => {
+    for (const reply of ["people", "fourteen million", "a city of fourteen million people"]) {
+        const t = ownHoldTalk();
+        t.ears().onHeard("what is the capital of japan");
+        await sleep(20);
+        t.talk.hold({});
+        t.ears().onSpeechStart();
+        t.ears().onPartial(reply);
+        assert.equal(t.types().at(-2), "interrupt", `"${reply}" (so far) drops the answer`);
+        t.ears().onSpeechEnd();
+        t.ears().onHeard(reply);
+        await sleep(20);
+        assert.equal(t.turns.length, 2, `"${reply}" is answered`);
+        assert.equal(t.turns[1].turn.body.text, reply);
+        assert.equal(t.types().includes("resume"), false);
+        t.talk.close();
+    }
+});
+
+test("a short sound under the voice, sent while the app plays on: the voice's own last words in it stop nothing, the person's short word does", async () => {
+    const said = "The capital of Japan is Tokyo, a city of fourteen million people.";
+    // Only the voice itself was in it
+    const t = ownHoldTalk();
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    t.talk.short({ said, share: 0.2, room: 30 });
+    const before = t.events.length;
+    t.ears().onSpeechStart();
+    t.ears().onPartial("million people");
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("million people");
+    await sleep(20);
+    assert.equal(t.events.length, before, "nothing is stopped, shown or answered");
+    assert.equal(t.turns.length, 1);
+    // ... and that was that moment only: the same words said afterwards are the person's
+    t.ears().onSpeechStart();
+    t.ears().onHeard("million people");
+    await sleep(20);
+    assert.equal(t.turns.length, 2);
+    t.talk.close();
+
+    // The person's short word: it stops the answer from its first hearing and is answered
+    const s = ownHoldTalk();
+    s.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    s.talk.short({ said });
+    s.ears().onSpeechStart();
+    s.ears().onPartial("stop");
+    assert.equal(s.types().at(-2), "interrupt", "the first hearing of it drops the answer");
+    s.ears().onSpeechEnd();
+    s.ears().onHeard("stop");
+    await sleep(20);
+    assert.equal(s.turns.length, 2);
+    assert.equal(s.turns[1].turn.body.text, "stop");
+    s.talk.close();
+
+    // The voice's own words in it, heard to the end only a long while later: still that moment, still nothing
+    const late = ownHoldTalk();
+    late.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    late.talk.short({ said });
+    late.ears().onSpeechStart();
+    late.ears().onPartial("fourteen million");
+    late.ears().onSpeechEnd();
+    await sleep(2700);
+    const lateBefore = late.events.length;
+    late.ears().onHeard("fourteen million");
+    await sleep(20);
+    assert.equal(late.events.length, lateBefore);
+    assert.equal(late.turns.length, 1);
+    late.talk.close();
+
+    // No words at all came of it: nothing happens (the voice is playing). Then the person speaks (sound at the
+    // level of speech follows that moment): what they say is theirs, also a word that the voice had just said
+    const speech = () => { const b = Buffer.alloc(3200); for (let at = 0; at < b.length; at += 2) b.writeInt16LE(at % 4 ? 2000 : -2000, at); return b.toString("base64"); };
+    const silence = Buffer.alloc(3200).toString("base64");
+    const moment = Buffer.alloc(3200 * 7, 3).toString("base64"); // (the kept moment, as one piece: it is not "what follows")
+    const q = ownHoldTalk();
+    q.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    q.talk.short({ said });
+    q.talk.audio(moment);
+    const quiet = q.events.length;
+    for (let i = 0; i < 12; i++) q.talk.audio(silence);
+    await sleep(1200);
+    assert.equal(q.events.length, quiet);
+    for (let i = 0; i < 4; i++) q.talk.audio(speech());
+    q.ears().onSpeechStart();
+    q.ears().onHeard("people");
+    assert.deepEqual(q.types().slice(-2), ["interrupt", "partial"], "the person spoke after that moment");
+    await sleep(20);
+    assert.equal(q.turns.length, 2);
+    assert.equal(q.turns[1].turn.body.text, "people");
+    q.talk.close();
+
+    // ... and the same when their reply is heard as one with that moment (Sonic waits 1.75 s before it ends one)
+    const q2 = ownHoldTalk();
+    q2.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    q2.talk.short({ said });
+    q2.talk.audio(moment);
+    q2.ears().onSpeechStart();
+    q2.ears().onPartial("million");
+    assert.equal(q2.turns.length, 1);
+    for (let i = 0; i < 4; i++) q2.talk.audio(speech());
+    q2.ears().onHeard("million people");
+    await sleep(20);
+    assert.equal(q2.turns.length, 2, "speech followed the moment: these words are the person's");
+    q2.talk.close();
+
+    // The voice itself twice in a row (a second short moment while the first is still being heard): still nothing;
+    // and its words stop nothing either when the live words have them before Sonic says anything began
+    const two = ownHoldTalk();
+    two.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    two.talk.short({ said });
+    two.talk.audio(moment);
+    const twoBefore = two.events.length;
+    two.ears().onPartial("a city of");
+    two.ears().onSpeechStart();
+    await sleep(350);
+    two.talk.short({ said });
+    two.talk.audio(moment);
+    for (let i = 0; i < 6; i++) two.talk.audio(silence);
+    two.ears().onPartial("million people");
+    two.ears().onSpeechEnd();
+    two.ears().onHeard("million people");
+    await sleep(20);
+    assert.equal(two.events.length, twoBefore);
+    assert.equal(two.turns.length, 1);
+    two.talk.close();
+
+    // Sonic says it began only a second later (a busy moment): it is still that moment
+    const slow = ownHoldTalk();
+    slow.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    slow.talk.short({ said, room: 40 });
+    slow.talk.audio(moment);
+    await sleep(1000);
+    slow.ears().onSpeechStart();
+    slow.ears().onHeard("fourteen million people");
+    await sleep(20);
+    assert.equal(slow.turns.length, 1);
+    slow.talk.close();
+
+    // The person goes on right after the short sound and the app pauses for them: that pause counts (it is answered
+    // with "resume" when no words come), and every word is theirs
+    const h = ownHoldTalk();
+    h.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    h.talk.short({ said });
+    await sleep(100);
+    h.talk.hold({});
+    await sleep(1700);
+    assert.equal(h.types().at(-1), "resume", "a pause right after a short sound is not lost");
+    await sleep(320);
+    h.talk.short({ said });
+    h.talk.hold({});
+    h.ears().onSpeechStart();
+    h.ears().onHeard("people");
+    await sleep(20);
+    assert.equal(h.turns.length, 2);
+    h.talk.close();
+
+    // A talk that does not pause its own voice knows nothing of it: the same words are answered there
+    const old = talkWith({ choices: { desktop: true }, answer: async ({ line }) => { line.write({ type: "text", delta: SAID }); line.end(); } });
+    old.ears().onHeard("hello");
+    await sleep(20);
+    old.talk.short({ said });
+    old.ears().onSpeechStart();
+    old.ears().onHeard("million people");
+    await sleep(20);
+    assert.equal(old.turns.length, 2);
+    old.talk.close();
+});
+
+test("the moment an app kept reaches the live words whole, however long Sonic takes to say the person began", async () => {
+    const opened = [];
+    const openLiveWords = () => {
+        const mine = { got: [] };
+        opened.push(mine);
+        return { audio: (c) => mine.got.push(c), cut() {}, close() {}, alive: () => true, seconds: () => 0 };
+    };
+    for (const how of ["short", "hold"]) {
+        opened.length = 0;
+        const t = ownHoldTalk({}, { openLiveWords });
+        t.ears().onHeard("what is the capital of japan");
+        await sleep(20);
+        // (silence in place of the voice, then the moment: 0.9 s as one piece, then half a second more before Sonic speaks)
+        for (let i = 0; i < 10; i++) t.talk.audio(Buffer.alloc(3200, 0).toString("base64"));
+        if (how === "short") t.talk.short({ said: SAID }); else t.talk.hold({});
+        t.talk.audio(Buffer.alloc(28800, 7).toString("base64"));
+        for (let i = 0; i < 5; i++) t.talk.audio(Buffer.alloc(3200, 9).toString("base64"));
+        t.ears().onSpeechStart();
+        const got = Buffer.concat(opened.at(-1).got);
+        assert.equal(got.length, 28800 + 16000, `${how}: all of the moment and what followed, none of the silence before it`);
+        assert.equal(got[0], 7);
+        t.talk.close();
+    }
+});
+
+test("the moment an app kept is sent as one piece and heard in pieces of the usual size; a talk without it hears every piece as it came", async () => {
+    const t = ownHoldTalk();
+    const big = Buffer.alloc(3200 * 4 + 640, 1).toString("base64");
+    t.talk.audio(big);
+    assert.deepEqual(t.sound.map((c) => c.length), [3200, 3200, 3200, 3200, 640]);
+    t.talk.audio(Buffer.alloc(3200).toString("base64"));
+    assert.equal(typeof t.sound.at(-1), "string", "a usual piece goes on as it came");
+    t.talk.close();
+    const old = talkWith({ choices: { desktop: true } });
+    old.talk.audio(big);
+    assert.deepEqual(old.sound, [big]);
+    old.talk.close();
+});
+
+test("pausing its own voice is the talk's from its start or never; the microphone off: the voice plays on at once; one pause at a time", async () => {
+    // A desktop talk that did not ask for it: voice:hold does nothing, voice:set cannot switch it on, and a sound is
+    // paused from here as before
+    const t = talkWith({
+        choices: { desktop: true },
+        answer: async ({ line }) => { line.write({ type: "text", delta: SAID }); line.write({ type: "audio", index: 0, data: Buffer.alloc(24000 * 2 * 6).toString("base64"), sampleRate: 24000 }); line.end(); },
+    });
+    t.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    const before = t.events.length;
+    t.talk.hold({});
+    t.talk.gate({ share: 0.1, room: 30, top: 0.2 });
+    t.talk.set({ ownHold: true });
+    assert.equal(t.events.length, before);
+    t.ears().onSpeechStart();
+    assert.equal(t.types().at(-1), "hold");
+    t.talk.close();
+
+    const off = ownHoldTalk();
+    off.ears().onHeard("what is the capital of japan");
+    await sleep(20);
+    off.talk.hold({});
+    off.talk.set({ muted: true });
+    assert.equal(off.types().at(-1), "resume");
+    await sleep(320);
+    off.talk.hold({}); // (a pause that crossed the switch on its way)
+    assert.deepEqual(off.types().slice(-2), ["resume", "resume"]);
+    // An app that says it again and again is answered once
+    const sent = off.events.length;
+    for (let i = 0; i < 50; i++) off.talk.hold({ mic: i });
+    assert.equal(off.events.length, sent);
+    off.talk.close();
+});
+
+test("the log: one line each for speech start, what was heard, an echo rejected, hold, resume and interrupt, with the talk's state", async () => {
+    const lines = [];
+    const real = console.log;
+    console.log = (...a) => { lines.push(a.join(" ")); };
+    try {
+        const t = ownHoldTalk();
+        t.ears().onHeard("what is the capital of japan");
+        await sleep(20);
+        t.talk.hold({ mic: 2300.4, far: 4100, share: 0.04, room: 30, top: 0.4 });
+        for (let i = 0; i < 50; i++) t.talk.hold({ mic: "x".repeat(5000), far: NaN }); // (one pause, one line)
+        t.ears().onSpeechStart();
+        t.ears().onHeard("");
+        t.talk.gate({ share: 0.04, room: 30, top: 0.4 });
+        await sleep(320);
+        t.talk.short({ said: SAID, share: 0.2, room: 30 });
+        t.ears().onSpeechStart();
+        t.ears().onHeard("million people");
+        await sleep(320);
+        t.talk.hold({});
+        t.ears().onSpeechStart();
+        t.ears().onPartial("wait");
+        t.ears().onHeard("wait stop");
+        await sleep(20);
+        t.talk.barge();
+        t.talk.close();
+        // ... and a talk that is paused from here
+        const p = talkWith({ choices: { desktop: true }, answer: async ({ line }) => { line.write({ type: "text", delta: SAID }); line.write({ type: "audio", index: 0, data: Buffer.alloc(24000 * 2 * 6).toString("base64"), sampleRate: 24000 }); line.end(); } });
+        p.ears().onHeard("hello");
+        await sleep(20);
+        p.ears().onSpeechStart();
+        p.ears().onHeard("the capital of japan is tokyo");
+        p.ears().onSpeechStart();
+        p.ears().onHeard("");
+        p.talk.close();
+    } finally {
+        console.log = real;
+    }
+    const mine = lines.filter((l) => l.startsWith("[voice live] u1: "));
+    const has = (re) => assert.ok(mine.some((l) => re.test(l)), `${re} in\n${mine.join("\n")}`);
+    has(/speech start \| turn 1, not writing, paused by the app, sound \d\.\d s left by the clock, the app pauses itself$/);
+    has(/heard "what is the capital of japan" \|/);
+    has(/hold by the app \(microphone 2300\.4, voice 4100, share 0\.04, room 30\) \|/);
+    assert.equal(mine.filter((l) => /hold by the app/.test(l)).length, 2, "a pause said fifty times over is one line");
+    assert.ok(mine.every((l) => l.length < 400), "nothing an app sends makes a long line");
+    has(/a short sound under the voice: the app played on and sends it to be heard \(share 0\.2, room 30\) \|/);
+    has(/echo rejected \(heard\) "million people" \| turn 1, not writing, not paused, sound \d\.\d s left by the clock, the app pauses itself$/);
+    has(/the app's gate after the voice: share 0\.04, room 30, the microphone came to 0\.4 of the line \|/);
+    has(/interrupt sent \(words so far\) "wait" \|/);
+    has(/interrupt sent \(heard\) \|/);
+    has(/stopped by hand \|/);
+    has(/hold sent \| turn 1, not writing, not paused, sound \d\.\d s left by the clock$/);
+    has(/echo rejected \(heard\) "the capital of japan is tokyo" \|/);
+    has(/resume sent \(it was the answer's own voice\) \|/);
+    has(/heard no words \|/);
+    has(/resume sent \(no words came\) \|/);
 });
