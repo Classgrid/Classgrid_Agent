@@ -1,0 +1,168 @@
+// Voice to voice in the desktop app (owner, 2026-12-24): two lanes in the one open chat.
+//
+//   the talking lane   the live line (voice-live.service.js) with `desktop: true`: a fast model that is not the chat's
+//                      picked model answers out loud at once. It does not write into the chat: what is said is shown
+//                      in the voice area only, and kept for the next turns of this talk (the talk's own memory).
+//   the work lane      the chat's own answer, by the model picked in the chat, sent through the desktop app's normal
+//                      send: this computer's files, terminal and approval cards, written in the chat as any answer.
+//
+// The talking model decides itself whether to answer or to hand the request to the work lane (hand_to_chat). The
+// hand-off is an event to the desktop app (`handoff`), which sends it into the open chat. The app tells the line how
+// the work is going (`work`), so the talking model can say truthfully what is happening, and when the work ends the
+// app asks for a short spoken summary (a note turn). Only the desktop app sends `desktop: true`; a phone, which never
+// does, gets the phone's voice turn exactly as before.
+//
+// This file talks to no database and no service (tests/voice-desktop.test.mjs).
+import crypto from "node:crypto";
+
+const WORK_STATES = new Set(["idle", "running", "waiting", "done", "failed", "stopped"]);
+const MAX_REQUEST_CHARS = 4000;
+const MAX_HANDOFFS_A_TURN = 2;
+export const NOTE_KINDS = new Set(["done", "failed", "stopped", "approval"]);
+const NOTE_MAX_CHARS = 1500;
+
+const text = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+/** How the work lane is going, as the desktop app said it (untrusted: anything else is null). */
+export function cleanWork(o) {
+    if (!o || typeof o !== "object" || !WORK_STATES.has(o.state)) return null;
+    const out = { state: o.state };
+    const step = text(o.step, 160), request = text(o.request, 500), result = text(o.result, NOTE_MAX_CHARS);
+    if (step) out.step = step;
+    if (request) out.request = request;
+    if (result) out.result = result;
+    return out;
+}
+
+/** A note turn's text: an update from the work lane, never words of the person's. null for an unknown kind. */
+export function noteText(kind, detail = "") {
+    if (!NOTE_KINDS.has(kind)) return null;
+    const said = text(detail, NOTE_MAX_CHARS);
+    const what = {
+        done: "the work you started for the user has finished.",
+        failed: "the work you started for the user stopped with an error.",
+        stopped: "the work you started for the user was stopped.",
+        approval: "the work you started for the user is waiting for them to allow a step on the card on screen.",
+    }[kind];
+    const tell = kind === "approval"
+        ? "Tell the user once, in one short sentence, in the first person, like \"I need your OK on the card on screen.\""
+        : "Tell the user in one or two short spoken sentences, in the first person (\"It's done: ...\"), what came of it. Do not read the whole answer: it is written in the chat.";
+    return `[Update from the work, not said by the user: ${what}${said ? ` What was written: ${said}` : ""}] ${tell}`;
+}
+
+export const DESKTOP_VOICE_TOOLS = [
+    {
+        name: "hand_to_chat",
+        description: "Start work in the open chat of the Classgrid desktop app. It is done on this computer, with its files, the terminal, code, documents and apps, for long or multi-step work, with a card on screen when a step needs the user's OK, and the full result is written in the chat. Use it only when the request needs this computer or is too big to answer by talking; ordinary talk you answer yourself. Write the request whole and clear, as the user meant it, with what was said before that it needs. First say one short sentence in the first person, like \"Okay, I'll make that file now.\", then call this tool in the same answer; afterwards do not say it again. Never say it is done until you are told it is.",
+        input_schema: {
+            type: "object",
+            properties: {
+                request: { type: "string", description: "What to do, in full." },
+                same_task: { type: "boolean", description: "true only when this changes or adds to the work that is running right now (\"also add a footer to that page\"). A new, different task is false: it waits until the running work has finished." },
+            },
+            required: ["request"],
+        },
+    },
+    {
+        name: "stop_chat_work",
+        description: "Stop the work running in the chat. Only when the user clearly asks to stop or cancel that work. The user talking over you, or saying stop to your own voice, is not a request to stop the work.",
+        input_schema: { type: "object", properties: {} },
+    },
+];
+
+/** The lines the talking model gets in place of the phone's tool lines. */
+export function desktopPromptLines(work) {
+    const now = work?.state === "running" ? `Right now the work is running${work.request ? ` on: "${work.request}"` : ""}${work.step ? ` (current step: ${work.step})` : ""}. It is not done yet.`
+        : work?.state === "waiting" ? `Right now the work is waiting for the user to allow a step on the card on screen${work.request ? ` (the work: "${work.request}")` : ""}.`
+            : work?.state === "done" ? `The last work has finished${work.result ? `; what was written: ${work.result}` : ""}.`
+                : work?.state === "failed" ? `The last work stopped with an error${work.result ? `: ${work.result}` : ""}.`
+                    : work?.state === "stopped" ? "The last work was stopped." : "No work is running right now.";
+    return [
+        "You are Classgrid, talking with the user out loud in the Classgrid desktop app. To the user you are one assistant: work on their computer is started with hand_to_chat and done in the open chat, and you speak of it in the first person (\"I'm making that file now\", \"I'm still on it, I'm editing the page now\", \"It's done\"). Never say \"the main model\", \"the other model\", \"I passed it on\" or the like; only if the user asks directly which model does the work, answer honestly: a model they picked in the chat does it while you talk with them.",
+        "Answer ordinary talk, questions and anything you can do well by talking yourself, at once: that is the fastest. Use hand_to_chat only for what needs this computer (files, folders, the terminal, code, documents, apps), the web, the user's account, or long multi-step work: say one short sentence first in the first person (like \"Okay, I'll make that file now.\"), then call hand_to_chat with the full request, and do not repeat yourself after it. The user can keep talking with you while the work runs, and you answer them as usual.",
+        "Only one piece of work runs at a time. A new, different task while work runs: answer it yourself by talking when you can; otherwise start it with hand_to_chat and it waits until the running work has finished, and you say so truthfully (\"I'll do that next, after this finishes.\"). A change or addition to the running work itself goes through hand_to_chat with same_task true. Use stop_chat_work only when the user clearly asks to stop that work.",
+        "About the work, say only what is true from what you are told here: its state and current step, never invented, never that it is done or what it found before you are told. Give progress when the user asks; do not keep talking about it on your own.",
+        now,
+    ];
+}
+
+/**
+ * Who speaks in the desktop app's voice mode, by the model picked in the chat (owner, 2026-12-24). One list, here: a
+ * strong model that starts to answer fast speaks itself (and does the work in the chat too); anything else, and a
+ * picked model the voice turn cannot ask (`canSpeak`: Bedrock's models, a model turned off), has the fast voice model
+ * speak ("": the voice turn's own default, DeepSeek V4.1 Flash with its stand-ins) and pass work to the picked model.
+ */
+export const SPEAKS_ITSELF = [/^claude-/i, /^gpt-/i, /^grok-/i];
+export function speakerFor(picked, canSpeak = () => true) {
+    const id = typeof picked === "string" ? picked.trim() : "";
+    return id && SPEAKS_ITSELF.some((r) => r.test(id)) && canSpeak(id) ? id : "";
+}
+
+/**
+ * The first words sooner (owner's measurements, 2026-12-24: on the fast voice model about 1.1 to 1.9 s passed between
+ * its first text and its first voice, waiting for the first sentence to end): the opening clause of the first
+ * sentence is voiced as soon as it is written, at a natural break (a comma, a semicolon, a colon or a dash after at
+ * least three words), and the rest of that sentence follows when it ends. Only the first sentence of a turn; nothing
+ * is ever cut in the middle of a clause. Wraps askModel's onText and onSentence.
+ */
+export function firstClauseSplitter(onSentence, onText) {
+    let buf = "", spoken = "", done = false;
+    const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+    return {
+        onText: (piece) => {
+            onText?.(piece);
+            if (done || !onSentence) return;
+            buf += String(piece || "");
+            if (buf.length > 400) { done = true; return; }
+            const m = /^\s*((?:\S+\s+){2,}?\S*?[^\s\d][,;:\u2013\u2014])\s/u.exec(buf);
+            if (!m || m[1].length < 12 || m[1].length > 160) return;
+            done = true;
+            spoken = norm(m[1]);
+            onSentence(spoken);
+        },
+        onSentence: (sentence) => {
+            if (!onSentence) return;
+            if (!spoken) { done = true; onSentence(sentence); return; }
+            const whole = norm(sentence);
+            const rest = whole.startsWith(spoken) ? whole.slice(spoken.length).trim() : whole;
+            spoken = "";
+            if (rest) onSentence(rest);
+        },
+    };
+}
+
+/**
+ * The talking model's tools for one desktop turn. `write(event)` sends to the desktop app; `work()` is the work lane
+ * as last told; `chat()` the open chat's id. Returns runTool(tool) -> { content, is_error?, event? }.
+ */
+export function desktopTools({ write, work = () => null, chat = () => "", makeId = () => crypto.randomUUID() }) {
+    let handed = 0;
+    return async (tool) => {
+        if (tool?.name === "hand_to_chat") {
+            const request = String(tool.input?.request || "").trim().slice(0, MAX_REQUEST_CHARS);
+            if (!request) return { content: "No request was given.", is_error: true };
+            if (handed >= MAX_HANDOFFS_A_TURN) return { content: "Enough work was started in this turn. Wait for it before starting more.", is_error: true };
+            handed += 1;
+            const busy = ["running", "waiting"].includes(work()?.state);
+            // One task at a time: a new task while work runs waits in the chat's queue; only a change to the running
+            // task itself goes to it (`joins`)
+            const joins = busy && tool.input?.same_task === true;
+            const id = makeId();
+            write({ type: "handoff", id, request, chat: String(chat() || ""), ...(busy ? (joins ? { joins: true } : { queued: true }) : {}) });
+            return {
+                content: joins
+                    ? "Added to the work that is running now. Say nothing more about it unless the user asks."
+                    : busy
+                        ? "Other work is still running, so this waits until it has finished, and then it starts; it is not lost. Tell the user truthfully in one short sentence, in the first person: \"I'll do that next, after this finishes.\""
+                        : "Started: the work is running now. You already told the user, so say nothing more about it unless they ask. You will be told when it is done.",
+                event: { handoff: id },
+            };
+        }
+        if (tool?.name === "stop_chat_work") {
+            if (!["running", "waiting"].includes(work()?.state)) return { content: "No work is running now.", is_error: true };
+            write({ type: "stop_work", id: makeId(), chat: String(chat() || "") });
+            return { content: "The work is being stopped. Tell the user in one short sentence, in the first person (\"Okay, I've stopped it.\")." };
+        }
+        return { content: "This tool is not available.", is_error: true };
+    };
+}

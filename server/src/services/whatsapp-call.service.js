@@ -599,6 +599,35 @@ export async function geminiVoiceAnswer({ system, tools, messages, noTools = fal
     return readVoiceAnswer(res, { model, sent, signal, onSentence, onText, thinkingApart: true });
 }
 
+/**
+ * A spoken answer from a model on Amazon Bedrock (GPT, Grok: services/bedrock.service.js), in the same shape as
+ * fallbackVoiceAnswer's (owner, 2026-12-24: a GPT or Grok picked in the desktop app's chat speaks itself in voice
+ * mode). bedrockFetch takes the OpenAI-shaped request, asks Bedrock in its own shape and hands back an OpenAI stream,
+ * as it does for the chat loop; it also counts the answer on the month's Bedrock limit, and throws BedrockCapError
+ * when that limit is reached. Its least thinking (noThinkingFor: "none", which a model that cannot stop thinking
+ * takes as "low"). `model` is Classgrid's id ("gpt-6.2-sol").
+ */
+export async function bedrockVoiceAnswer({ system, tools, messages, noTools = false, onSentence = null, onText = null, signal = null, model }) {
+    const { bedrockFetch } = await import("./bedrock.service.js");
+    const sent = toOpenAiMessages(system, messages);
+    const res = await bedrockFetch("", {
+        method: "POST",
+        body: JSON.stringify({
+            model,
+            // (its thinking is written inside this too)
+            max_tokens: 2048,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...noThinkingFor(model),
+            messages: sent,
+            tools: tools.map(toOpenAiTool),
+            tool_choice: noTools ? "none" : "auto",
+        }),
+        signal: stopAfter(45000, signal),
+    });
+    return readVoiceAnswer(res, { model, sent, signal, onSentence, onText });
+}
+
 async function fallbackTurn(call, { noTools = false, onSentence = null } = {}) {
     const ask = { system: systemPrompt(call.user, call), tools: CALL_TOOLS, messages: call.messages, noTools, onSentence };
     let answer;

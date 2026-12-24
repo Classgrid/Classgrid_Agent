@@ -254,7 +254,9 @@ router.post('/transcribe', isAuthenticated, upload.single('audio'), async (req, 
         const voiceGate = await voiceInputAllowed(req.user);
         if (!voiceGate.allowed) return res.status(429).json({ error: voiceGate.error, code: "voice_input_cap_reached" });
         const { transcribeAudioDetailed } = await import("../services/ai/voice.service.js");
-        const heard = await transcribeAudioDetailed(file.buffer, file.mimetype || 'audio/webm');
+        // (the desktop app's voice mode sends the "Language you speak" it has picked; nothing sent is today's request)
+        const language = typeof req.body?.language === "string" ? req.body.language : undefined;
+        const heard = await transcribeAudioDetailed(file.buffer, file.mimetype || 'audio/webm', language ? { language } : {});
         countVoiceInput(req.user, voiceGate, heard.seconds);
         chargeListening(req.user, voiceGate, heard.seconds); // (the sound that was turned into text, as credits)
 

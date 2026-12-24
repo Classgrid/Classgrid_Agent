@@ -84,7 +84,7 @@ import { voiceIdFor, speakerGenderNote } from "../services/voice-choices.js";
 import { isWebsite } from "../utils/client-app.js";
 import { spokenText, voiceReplyGate, countVoiceReply, chargeSpeech } from "./ai-speak.controller.js";
 import { generateSessionTitle, touchChat, TITLE_REFRESH_EVERY, CF_PICKER_MODELS, MODEL_DISPLAY_NAMES } from "./ai-chat.controller.js";
-import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
+import { fallbackVoiceAnswer, claudeVoiceAnswer, geminiVoiceAnswer, bedrockVoiceAnswer, runAgentTask, ASK_CLASSGRID_TOOL, FALLBACK_MODEL } from "../services/whatsapp-call.service.js";
 import { isGeminiModel } from "../services/gemini.service.js";
 import { isGoogleDeepseekModel, pickedDeepseek } from "../services/google-deepseek.service.js";
 import { isCfNeuronCapError } from "../services/cf-neuron-cap.service.js";
@@ -106,6 +106,7 @@ const VOICE_MODEL = FALLBACK_MODEL; // "@cf/deepseek-ai/deepseek-v4.1-flash-1017
 import { runVoiceTurn, toVoiceMessages, VOICE_AUDIO } from "../services/voice-turn.service.js";
 import { streamAudioFor } from "../services/speak-pieces.service.js";
 import { noteVoiceCut, takeVoiceCut, voiceCutNote, AGENT_AGAIN_NOTE } from "../services/voice-cut.service.js";
+import { DESKTOP_VOICE_TOOLS, desktopPromptLines, desktopTools, cleanWork, firstClauseSplitter, speakerFor } from "../services/voice-desktop.service.js";
 
 const MAX_HEARD_CHARS = 4000; // one spoken turn (the recogniser gives a sentence or two)
 // One spoken turn sent as sound: at most a minute, at least a fifth of a second (shorter is a click, not a word)
@@ -152,9 +153,27 @@ function languageName(code) {
 }
 
 // The call's short spoken prompt (whatsapp-call.service.js systemPrompt), for the phone's voice mode
-function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, voice = "" } = {}) {
+// `desktop`: the desktop app's talking lane (services/voice-desktop.service.js): { work } in place of the phone's lines
+// about its tools and about the talk being saved. Left out, the phone's prompt exactly as before.
+function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, voice = "", desktop = null } = {}) {
     const now = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata", dateStyle: "full", timeStyle: "short" });
     const spoken = languageName(language);
+    if (desktop) {
+        return [
+            ...desktopPromptLines(desktop.work).slice(0, 1),
+            `User: ${user.name || "unknown name"} (${user.email}). Time: ${now} (India).`,
+            voiceOn
+                ? "What you say is read out by a text-to-speech voice, sentence by sentence, while you are still writing. Answer like a person on a call: short, natural spoken sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time."
+                : "The user is speaking to you and reads your answer on the screen (the voice is switched off). Answer like a person on a call: short, natural sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time.",
+            spoken
+                ? `The user picked ${spoken} in this app's language menu ("Language you speak"): that is the language of this talk. Reply in ${spoken}, also when their words reach you in another language. Speak another language only when the user asks you to. A mix with English words is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.`
+                : "Reply in the language the user spoke last; a mix with English is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.",
+            voiceOn ? speakerGenderNote(voice) : "",
+            "What you get is what a speech recogniser heard, so a word can be wrong: go by what the user most likely meant, and ask when it is unclear.",
+            ...desktopPromptLines(desktop.work).slice(1),
+            memory ? `Earlier in this chat (a summary of its older messages):\n${memory}` : "",
+        ].filter(Boolean).join("\n");
+    }
     return [
         "You are Classgrid AI, talking with a Classgrid user in voice mode of the Classgrid phone app.",
         `User: ${user.name || "unknown name"} (${user.email}). Time: ${now} (India).`,
@@ -194,10 +213,14 @@ async function limitUsedText(user, backAt) {
     return `${used} ${free ? "Move to Pro or Max for more." : "Top up AI credits to keep going."}`;
 }
 
-// The models voice mode can answer with: the chat picker's (ai-chat.controller.js), Claude included
-// (not the models on Amazon Bedrock: a voice turn asks its model directly, in the OpenAI shape, and Bedrock's address
-// speaks its own; a Bedrock model picked in the chat leaves voice mode on Auto's voice model)
-export const isVoiceModel = (id) => typeof id === "string" && (CLAUDE_CHAT_MODELS.has(id) || (CF_PICKER_MODELS.has(id) && CF_PICKER_MODELS.get(id) !== "bedrock"));
+// The models voice mode can answer with: every model of the chat picker (ai-chat.controller.js), Claude included.
+// (until 2026-12-24 not the models on Amazon Bedrock, GPT and Grok among them: a picked one left voice mode on Auto's
+// voice model. Owner, that day: "all Bedrock and Gemini and GCP and all will speak, none of it will skip". A Bedrock
+// model is asked through bedrockVoiceAnswer, which puts the request into Bedrock's own shape.)
+export const isVoiceModel = (id) => typeof id === "string" && (CLAUDE_CHAT_MODELS.has(id) || CF_PICKER_MODELS.has(id));
+// (a model of the picker that is on Amazon Bedrock: the picker's own mark, so this file loads nothing of Bedrock's
+// until such a model is asked)
+const isBedrockModel = (id) => typeof id === "string" && CF_PICKER_MODELS.get(id) === "bedrock";
 
 
 // Plans on: the plan's number of new chats per window and per week (a chat itself has no message limit). The same
@@ -219,7 +242,7 @@ function trimHistory(history) {
 }
 
 // The reads a voice turn's checks stand on (each one a database read), all asked for at the same time.
-function turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel }) {
+function turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel, desktop = false }) {
     const reads = {
         // Fails closed: if the usage check itself errors, the turn is not run
         // A turn starts whenever anything is left: no guess of its size refuses it (owner, 2026-11-16: limits
@@ -230,7 +253,8 @@ function turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoic
         gate: wantsVoice && elevenLabsEnabled()
             ? voiceReplyGate(user).catch((e) => { console.error("[voice turn] voice reply check failed:", e.message); return { allowed: false, body: { error: "The voice is not available right now, so this answer is text only.", code: "voice_unavailable" } }; })
             : null,
-        chatsRefusal: isNew ? newChatRefusal(user, userEmail) : null,
+        // (the desktop app's talking lane makes no chat: its words stay in the voice area)
+        chatsRefusal: isNew && !desktop ? newChatRefusal(user, userEmail) : null,
         grid: isNew ? null : gridLabelMap(sessionId).catch(() => null),
         offModels: isVoiceModel(askedModel) ? disabledModels().catch(() => []) : [],
         // (for every turn, not only one with a picked model: the plan's messages a day are checked below)
@@ -257,7 +281,8 @@ async function answerRoute(model, offModels) {
     let answerModel = model, claudeByCap = false;
     const capSwitches = CLAUDE_CHAT_MODELS.has(answerModel) ? null
         : await import("../services/cap-fallback.service.js").then((m) => m.claudeSwitches()).catch(() => ({ claudeOff: false, disabled: offModels || [] }));
-    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel)) {
+    // (a Bedrock model is not on Cloudflare either: Cloudflare's used-up day does not move it)
+    if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel) && !isBedrockModel(answerModel)) {
         const capFallback = await import("../services/cap-fallback.service.js");
         const same = await capFallback.sameModelWhenCapped(answerModel, capSwitches || {}).catch(() => null);
         const gemini = same ? null : await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
@@ -272,7 +297,10 @@ async function answerRoute(model, offModels) {
 }
 
 const pickedOf = (askedModel, offModels) => (isVoiceModel(askedModel) && !(offModels || []).includes(askedModel) ? askedModel : "");
-const turnKey = (userId, body) => [String(userId), body?.sessionId ? String(body.sessionId).trim() : "", pickedDeepseek(typeof body?.model === "string" ? body.model.trim() : ""), body?.speak !== false].join("|");
+// The model a turn asked for. The desktop app's talking lane: the picked model itself when it is one that speaks
+// itself (voice-desktop.service.js speakerFor: Claude), else the fast voice model (VOICE_MODEL and its stand-ins).
+const askedModelOf = (body) => (body?.desktop === true ? speakerFor(body?.model, isVoiceModel) : pickedDeepseek(typeof body?.model === "string" ? body.model.trim() : ""));
+const turnKey = (userId, body) => [String(userId), body?.sessionId ? String(body.sessionId).trim() : "", askedModelOf(body), body?.speak !== false, body?.desktop === true].join("|");
 // How old a turn's prepared reads may be when its words arrive (a long sentence is asked for again while it is said)
 const EARLY_MAX_MS = 20000;
 
@@ -288,8 +316,8 @@ export function prepareVoiceTurn(user, body = {}) {
     const userId = String(user._id);
     const userEmail = user.email || "";
     const sessionId = body.sessionId ? String(body.sessionId).trim() : "";
-    const askedModel = pickedDeepseek(typeof body.model === "string" ? body.model.trim() : "");
-    const reads = turnReads({ user, userId, orgId: user.organization_id || null, userEmail, sessionId, isNew: !sessionId, wantsVoice: body.speak !== false, askedModel });
+    const askedModel = askedModelOf(body);
+    const reads = turnReads({ user, userId, orgId: user.organization_id || null, userEmail, sessionId, isNew: !sessionId, wantsVoice: body.speak !== false, askedModel, desktop: body.desktop === true });
     const early = {
         key: turnKey(userId, body), at: Date.now(), reads,
         inputGate: voiceInputAllowed(user),
@@ -325,6 +353,11 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const userEmail = user.email || "";
     const cleanHeard = (t) => String(t || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
     let heard = cleanHeard(body.text);
+    // The desktop app's talking lane (services/voice-desktop.service.js): only on the live line, only when the app said
+    // so. It talks with the fast voice model, hands work to the chat, and writes nothing into the chat itself.
+    // `turn.note`: a turn the line started for an update from the work lane (no words of the person's in it).
+    const desktop = turn.live === true && body.desktop === true;
+    const isNote = desktop && turn.note === true;
     const early = turn.live && turn.early && turn.early.key === turnKey(userId, body) && Date.now() - turn.early.at <= EARLY_MAX_MS ? turn.early : null;
     // The turn as sound (no text): its length is known now, its words once the speech to text has answered (it runs
     // at the same time as the checks below, so listening on the server costs the answer no extra wait)
@@ -381,13 +414,13 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const isNew = !sessionId;
     const wantsVoice = body.speak !== false;
     // (there is one DeepSeek V4.1 Flash to pick: a pick of its Google Cloud id is that one)
-    const askedModel = pickedDeepseek(typeof body.model === "string" ? body.model.trim() : "");
+    const askedModel = desktop ? speakerFor(body.model, isVoiceModel) : pickedDeepseek(typeof body.model === "string" ? body.model.trim() : "");
 
     // ── Before the answer: the same checks as a typed message, all at the same time (each is a database read) ──
     let check, session, gate, chatsRefusal, history, grid, offModels, plan;
     try {
         // (a live turn's were asked for when the person began to speak: prepareVoiceTurn)
-        const reads = early?.reads ?? turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel });
+        const reads = early?.reads ?? turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoice, askedModel, desktop });
         [check, session, gate, chatsRefusal, history, grid, offModels, plan] = await Promise.all([
             reads.check,
             reads.session,
@@ -509,6 +542,16 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // The chat: made now when this is its first message, then the user's words are saved in it
     let userSaved = Promise.resolve();
     const setup = (async () => {
+        // The desktop app's talking lane: its words are shown in the voice area and kept in the talk, never saved in
+        // the chat (the work lane writes there; two writers in one chat would break its order)
+        if (desktop) {
+            if (!isNote) write({ type: "heard", text: heard });
+            if (notice) write(notice);
+            const waiting = held;
+            held = null;
+            for (const event of waiting) write(event);
+            return;
+        }
         if (isNew) {
             const row = await createSession(userEmail, heard.length > 50 ? heard.substring(0, 47) + "..." : heard, false);
             if (!row?.id) throw new Error("the chat was not made");
@@ -554,19 +597,26 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // 2026-11-15: "I said pick the model, not fallback. The user decides, as per their plan"). There is no backup
     // model and no switch: if it fails, the turn ends with model_failed and the user says it again or picks another.
     // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
-    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || "") });
+    const work = desktop ? cleanWork(body.work) : null;
+    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || ""), desktop: desktop ? { work } : null });
     // The answer before this one was cut because the user spoke over it: the AI is told that this is no request to
     // cancel, and that work which did not finish is done again without asking (services/voice-cut.service.js)
-    const cut = isNew ? null : await takeVoiceCut(sessionId);
-    const messages = toVoiceMessages(cut ? [...trimHistory(history), { role: "system", content: voiceCutNote(cut) }] : trimHistory(history), said);
+    const cut = isNew || desktop ? null : await takeVoiceCut(sessionId);
+    // (the desktop talking lane: the chat, then what was said in this talk so far, which only the line keeps)
+    const recent = desktop && Array.isArray(turn.recent) ? turn.recent.filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") : [];
+    const messages = toVoiceMessages(cut ? [...trimHistory(history), { role: "system", content: voiceCutNote(cut) }] : [...trimHistory(history), ...recent], said);
     // (which model answers today, and the switches for its stand-ins: answerRoute above)
     const route = await (early?.route ?? answerRoute(picked || VOICE_MODEL, offModels));
     let answerModel = route.answerModel;
     const capSwitches = route.capSwitches;
     if (route.claudeByCap) claudeByCap = true;
     let modelFailed = false; // the model could not answer (the turn ends with model_failed)
+    let firstAsk = true;
     const askModel = async ({ messages: conversation, noTools, onSentence, onText }) => {
-        const ask = { system, tools: VOICE_TOOLS, messages: conversation, noTools, onSentence, onText, signal: abort.signal };
+        // (the desktop talking lane: the first sentence's opening clause is voiced as soon as it is written)
+        if (desktop && firstAsk) ({ onSentence, onText } = firstClauseSplitter(onSentence, onText));
+        firstAsk = false;
+        const ask = { system, tools: desktop ? DESKTOP_VOICE_TOOLS : VOICE_TOOLS, messages: conversation, noTools, onSentence, onText, signal: abort.signal };
         if (marks.asked === undefined) marks.asked = Date.now() - startedAt;
         try {
             try {
@@ -574,7 +624,9 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                     ? await claudeVoiceAnswer({ ...ask, model: answerModel })
                     : isGeminiModel(answerModel)
                         ? await geminiVoiceAnswer({ ...ask, model: answerModel })
-                        : await fallbackVoiceAnswer({ ...ask, model: answerModel });
+                        : isBedrockModel(answerModel)
+                            ? await bedrockVoiceAnswer({ ...ask, model: answerModel })
+                            : await fallbackVoiceAnswer({ ...ask, model: answerModel });
             } catch (e) {
                 // Cloudflare's cap had no room for this request (or was reached in the middle of the turn), or the
                 // Cloudflare model failed (an error, a timeout): Claude Haiku answers it and the rest of the turn
@@ -643,7 +695,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
             }).catch((e) => console.error("[voice turn] token charge failed:", e.message));
         }
         AiUsageLog.create({
-            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : isGeminiModel(model) || isGoogleDeepseekModel(model) ? "google" : "cloudflare", model, feature: "chat_ai",
+            organization_id: orgId || null, userId, provider: String(model).startsWith("claude-") ? "anthropic" : isGeminiModel(model) || isGoogleDeepseekModel(model) ? "google" : isBedrockModel(model) ? "bedrock" : "cloudflare", model, feature: "chat_ai",
             promptTokens: usage?.prompt_tokens || 0, completionTokens: usage?.completion_tokens || 0, totalTokens: (usage?.prompt_tokens || 0) + (usage?.completion_tokens || 0), success: true,
             metadata: { poolTokens: credits, voiceTurn: true, ...(usage?.cache_read_input_tokens !== undefined ? { cacheReadTokens: usage.cache_read_input_tokens, cacheWriteTokens: usage.cache_creation_input_tokens } : {}) },
         }).catch((err) => console.error("AiUsageLog Error:", err));
@@ -730,11 +782,14 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
 
     // ── The tools: the full Agent, as this user, through the normal chat route (its own checks, credits and saved
     // chat), as on the call ──
+    // (the desktop talking lane's own tools: the hand-off to the chat and stopping its work)
+    const desktopRun = desktop ? desktopTools({ write, work: () => work, chat: () => sessionId }) : null;
     const runTool = async (tool, { cutOff }) => {
         // A tool request cut off by the answer length limit has a broken input: ask the AI to try again
         if (cutOff) return { content: "Your request was cut off before it was complete. Try again, shorter.", is_error: true };
         await setup; // the chat exists, and what the user said is in it
         await userSaved;
+        if (desktopRun) return desktopRun(tool);
         if (tool.name === "ask_classgrid") {
             const request = String(tool.input?.request || "").trim();
             if (!request) return { content: "No request was given.", is_error: true };
@@ -772,13 +827,14 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     const logged = { live: !!turn.live, pieces: !!turn.pieces && !compressed, heardAt: turn.heardAt };
     const finish = async (turn, failed = false) => {
         await setup.catch(() => {});
-        if (!sessionId) return {};
+        if (!sessionId && !desktop) return {};
         await userSaved.catch(() => {});
         const note = failed ? FAILED_NOTE : turn.aborted ? STOPPED_NOTE : "";
         let messageId = null;
         // (cut by the user speaking over it: the chat's next voice turn is told what that was)
-        if (!failed) await noteVoiceCut(sessionId, turn);
-        if (turn.text || turn.steps.length) {
+        if (!failed && !desktop) await noteVoiceCut(sessionId, turn);
+        // (the desktop talking lane is not saved in the chat: everything after this, the counts and charges, is)
+        if (!desktop && (turn.text || turn.steps.length)) {
             const content = note ? `${turn.text}${turn.text ? "\n\n" : ""}${note}` : turn.text;
             // (with the tools it used, the chat screen shows them as steps, as for any answer)
             const steps = turn.steps.map((s, i) => ({ id: `${Date.now()}-${i}`, type: "tool", tool: s.tool, title: s.tool === "ask_classgrid" ? "Asked the Classgrid Agent" : s.tool, details: String(s.args?.request || s.args?.task || ""), args: s.args, status: s.error ? "error" : "success", result: s.result }));
@@ -794,7 +850,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                 if (turn.text) import("../services/user-push.service.js").then((m) => m.pushSharedChat({ sessionId, fromEmail: sender.email, text: turn.text, answer: true })).catch(() => {});
             }
         }
-        touchChat(userEmail, sessionId);
+        if (!desktop) touchChat(userEmail, sessionId);
         const spoke = turn.spoken.sentences > 0;
         if (spoke) countVoiceReply(user, gate);
         if (spoke) chargeSpeech(user, gate, turn.spoken.characters); // (the characters that were voiced, as credits)

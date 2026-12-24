@@ -982,6 +982,11 @@ const userSchema = new mongoose.Schema(
     input_settings: {
         follow_up: { type: String, enum: ["queue", "now"] },
     },
+    // The voice Classgrid speaks in (a key of services/voice-choices.js), the same in the phone app, the website and the
+    // desktop app (owner, 2026-12-24). Not set = never picked: Classgrid's own voice.
+    voice_settings: {
+        voice: { type: String },
+    },
     // Where each chat started: in the desktop app (or Classgrid Code), or on the website. A chat is listed only where it
     // started; the two never show each other's chats (owner, 2026-11-04)
     desktop_chat_ids: { type: [String], default: [] },

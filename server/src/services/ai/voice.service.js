@@ -105,6 +105,7 @@ import fs from 'fs';
 import path from 'path';
 import { cfAiFetch } from "../cf-neuron-cap.service.js";
 import * as eleven from "../elevenlabs.service.js";
+import { sttLanguage } from "../../utils/stt-language.js";
 
 /**
  * transcribeAudio
@@ -126,14 +127,19 @@ const guessSeconds = (buffer, mimetype) => Math.max(1, Math.round((buffer?.lengt
  * words that is the answer: Cloudflare's Whisper is not asked, because for silence it writes "Thank you." and the AI
  * then answered a question nobody asked. Whisper is used only when ElevenLabs itself fails; an empty result from it
  * is "no words" too, not an error. timeoutMs: how long ElevenLabs may take before Whisper is tried.
+ * language: the "Language you speak" the person picked ("mr-IN"): ElevenLabs gets its base code ("mr") when it is one
+ * the apps offer (utils/stt-language.js); none, or one not on that list, is today's request, the language left to find.
+ * (Cloudflare's Whisper, the backup, still finds the language itself.)
  */
-export const transcribeAudioDetailed = async (buffer, mimetype = 'audio/webm', { speechOnly = false, timeoutMs } = {}) => {
+export const transcribeAudioDetailed = async (buffer, mimetype = 'audio/webm', { speechOnly = false, timeoutMs, language } = {}) => {
     if (eleven.elevenLabsEnabled()) {
         try {
+            const languageCode = sttLanguage(language);
             const { text, seconds } = await eleven.speechToText(buffer, {
                 mimeType: mimetype,
                 ...(speechOnly ? { tagAudioEvents: false } : {}),
                 ...(timeoutMs ? { timeoutMs } : {}),
+                ...(languageCode ? { language: languageCode } : {}),
             });
             if (text) return { text, seconds: seconds || guessSeconds(buffer, mimetype), by: "elevenlabs" };
             if (speechOnly) return { text: "", seconds: seconds || guessSeconds(buffer, mimetype), by: "elevenlabs" };

@@ -66,7 +66,7 @@ const voiceAnswer = async ({ system, messages, onSentence, onText, signal }) => 
     await onSentence?.(text);
     return { model: "test-model", content: [{ type: "text", text }], text, tools: [], cutOff: false, usage: { prompt_tokens: 100, completion_tokens: 8 }, aborted: false };
 };
-named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: voiceAnswer, claudeVoiceAnswer: voiceAnswer, geminiVoiceAnswer: voiceAnswer, runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
+named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: voiceAnswer, claudeVoiceAnswer: voiceAnswer, geminiVoiceAnswer: voiceAnswer, bedrockVoiceAnswer: voiceAnswer, runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
     log.agent.push(question);
     // (work that goes on until the talk stops it)
     if (knobs.agentHangs) return new Promise((resolve) => { if (signal?.aborted) resolve({ aborted: true }); else signal?.addEventListener("abort", () => resolve({ aborted: true })); });

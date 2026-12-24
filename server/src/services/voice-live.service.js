@@ -46,8 +46,18 @@
 //     "ChatGPT shows it as soon as I speak the first word". Sonic still says when the person began and stopped and
 //     gives the words the answer is made from. Without that hearing: about every two seconds, as before);
 //   - a phone that can (`pieces`) gets each sentence's voice as it is made, not when the whole sentence is ready.
+//
+// The desktop app (owner, 2026-12-24) opens the same line with `desktop: true` (services/voice-desktop.service.js):
+//   phone → server   voice:start { ..., desktop: true }   the talking lane: the fast voice model, hand-offs to the chat
+//                    voice:set    { work?, muted? }   how the chat's own work is going; the microphone switched off
+//                    voice:note   { kind, text? }   the work handed to the chat finished / failed / was stopped / waits for
+//                                                 an approval: the talking model says so in a short turn of its own
+//   server → phone   voice:event  handoff { id, request, chat, queued? }   send this into the open chat
+//                                 stop_work { id, chat }                  the person asked to stop the chat's work
+// None of these exist for a phone that does not send `desktop: true`: its talk is exactly as before.
 import crypto from "node:crypto";
 import redis from "../config/redis.js";
+import { cleanWork, noteText, NOTE_KINDS } from "./voice-desktop.service.js";
 
 const TICKET_TTL_S = 60;
 const ticketKey = (id) => `voice:live:ticket:${id}`;
@@ -71,6 +81,7 @@ const SOFAR_WAIT_MS = 6000;
 const BEFORE_BYTES = 19200; // the sound kept from just before Sonic says the person began (0.6 s): the first word is in it
 const SOUND_MAX_BYTES = 32000 * HEARD_SECONDS_MAX;
 const SOUND_STALE_MS = 3000; // sound that was never followed by words is dropped when the person speaks again this much later
+const RECENT_KEPT = 12; // the desktop talking lane: what was said in this talk, kept for its next turns (it is not in the chat)
 
 /** A ticket for one socket to open one live talk. Kept in Redis: the request and the socket can be on two processes. */
 export async function makeLiveTicket({ userId, socketId, issuedAtMs = null, website = false }) {
@@ -108,6 +119,10 @@ const cleanChoices = (o, before = {}) => {
         }
         if (typeof o.speak === "boolean") next.speak = o.speak;
         if (typeof o.pieces === "boolean") next.pieces = o.pieces;
+        // (the desktop app's own fields; a phone never sends them)
+        if (o.desktop === true) next.desktop = true;
+        if (typeof o.muted === "boolean") next.muted = o.muted;
+        if (o.work !== undefined) next.work = cleanWork(o.work);
         if (o.voiceAudio === "mp3" || o.voiceAudio === "pcm") next.voiceAudio = o.voiceAudio; // (the sound the phone can play: compressed or raw)
     }
     return next;
@@ -192,12 +207,30 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             if (++falseHolds >= FALSE_HOLDS) { falseHolds = 0; noHoldUntil = Date.now() + NO_HOLD_MS; }
         }
     };
-    const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "", ...(set.voiceAudio ? { voiceAudio: set.voiceAudio } : {}) });
+    const bodyNow = () => ({ sessionId: set.sessionId || "", voice: set.voice || "", language: set.language || "", speak: set.speak !== false, model: set.model || "", ...(set.voiceAudio ? { voiceAudio: set.voiceAudio } : {}), ...(set.desktop ? { desktop: true, work: set.work || null } : {}) });
+    // (what the checks read ahead depend on: not how the chat's work is going)
+    const keyOf = (body) => JSON.stringify({ ...body, work: undefined });
+    // The desktop talking lane: what was said in this talk (it is not saved in the chat), the hand-offs whose end has not
+    // been told yet, and whether their approval card was told
+    const recent = [];
+    let handoffsOpen = 0, approvalTold = false;
+    // Notes from the work lane wait for the person: never said while they speak, or before their words are answered
+    // ({ said, again }: again = it was cut once before it was heard and is said one more time, never more)
+    let notesWaiting = [], noteChained = false;
+    const personBusy = () => speaking || pending.length > 0 || (speechStartedAt && Date.now() - speechStartedAt < 10000);
+    const drainNotes = () => {
+        if (closed || !set.desktop || noteChained || !notesWaiting.length || running || personBusy()) return;
+        const n = notesWaiting.shift();
+        noteChained = true;
+        chain = chain.then(() => (closed ? null : runTurn(++turnNo, n.said, 0, Date.now(), n)))
+            .catch((e) => console.error("[voice live] note turn failed:", e))
+            .finally(() => { noteChained = false; drainNotes(); });
+    };
     // The turn that is coming: the person's row, a blocked account, and the turn's own checks are read now
     const prepare = () => {
         if (closed || !deps.prepareTurn) return;
         const body = bodyNow();
-        const key = JSON.stringify(body);
+        const key = keyOf(body);
         if (early && early.key === key && Date.now() - early.at < EARLY_AGAIN_MS) return;
         const user = Promise.resolve().then(() => deps.loadUser(userId));
         const mine = {
@@ -211,7 +244,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     };
     // The words so far, live: never of the answer's own voice (a phone that hears its speaker)
     const showWords = (text) => {
-        if (closed || !wordsOn) return;
+        if (closed || !wordsOn || set.muted) return;
         const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
         if (!soFar || NO_WORDS.test(soFar)) return;
         if (playing(300) && !held) return;
@@ -273,7 +306,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
 
     const ears = deps.openEars({
         onSpeechStart() {
-            if (closed) return;
+            if (closed || set.muted) return;
             if (!speechStartedAt) speechStartedAt = Date.now();
             clearTimeout(resumeTimer); resumeTimer = null;
             prepare();
@@ -302,12 +335,15 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             speaking = false;
             quietAt = Date.now();
             stopSoFar();
+            if (set.desktop && notesWaiting.length) { const t = setTimeout(drainNotes, HOLD_WAIT_MS + 300); t.unref?.(); }
             if (closed || !held) return;
             clearTimeout(resumeTimer);
             resumeTimer = setTimeout(resume, HOLD_WAIT_MS);
         },
         onHeard(text) {
             if (closed) return;
+            // (the microphone was switched off: words still being heard are dropped, never answered)
+            if (set.muted) { speechStartedAt = 0; speaking = false; stopSoFar(); dropSound(); if (wordsOn) liveWords?.cut(); resume(); return; }
             const heard = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             const startedAt = speechStartedAt;
             speechStartedAt = 0;
@@ -318,7 +354,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             // so a person who talks on sees those words too)
             if (wordsOn) { liveWords?.cut(); quietAt = Date.now(); }
             // Nothing said, or the answer's own voice came back through the microphone: the answer plays on
-            if (!heard || NO_WORDS.test(heard) || (playing(ECHO_AFTER_MS) && isEcho(heard, lastSaid))) { resume(); return; }
+            if (!heard || NO_WORDS.test(heard) || (playing(ECHO_AFTER_MS) && isEcho(heard, lastSaid))) { resume(); if (set.desktop) drainNotes(); return; }
             clearTimeout(resumeTimer); resumeTimer = null;
             clearTimeout(holdTimer); holdTimer = null;
             const wasHeld = held;
@@ -343,10 +379,12 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (closed || !pending.length) return null;
                 const said = pending;
                 pending = [];
+                if (set.muted) return null; // (switched off while they waited: dropped)
                 return runTurn(++turnNo, said.map((p) => p.heard).join(" ").slice(0, MAX_HEARD_CHARS), Math.min(HEARD_SECONDS_MAX, said.reduce((n, p) => n + p.seconds, 0)), said[said.length - 1].at);
             }).catch((e) => console.error("[voice live] turn failed:", e));
         },
         onPartial(text) {
+            if (set.muted) return;
             const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
             // (never the answer's own voice coming back)
             if (soFar && !(playing(ECHO_AFTER_MS) && isEcho(soFar, lastSaid))) send({ type: "partial", text: soFar });
@@ -361,14 +399,18 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // (made now, so the first thing said is heard from its first word)
     wordsNow();
 
-    async function runTurn(no, heard, heardSeconds, heardAt) {
+    // note: a turn for an update from the desktop app's work lane (voice:note), not for words of the person's
+    async function runTurn(no, heard, heardSeconds, heardAt, note = false) {
         if (closed) return;
         // (the checks read while these words were said, when they are of this chat, model and voice, and new enough)
         const body = bodyNow();
-        const ahead = early && early.key === JSON.stringify(body) && Date.now() - early.at <= EARLY_MAX_MS ? early : null;
+        const ahead = !note && early && early.key === keyOf(body) && Date.now() - early.at <= EARLY_MAX_MS ? early : null;
+        let turnSaid = "", cut = false;
+        // (a note whose moment has passed: the person began to speak meanwhile. It waits for them again)
+        if (note && personBusy()) { notesWaiting.unshift(note); return; }
         early = null;
         let ended = false, onLineClose = null;
-        const me = { no, stop() { if (ended) return; ended = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
+        const me = { no, stop() { if (ended) return; ended = true; cut = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
         running = me;
         const line = {
             refuse: (status, payload) => { if (!ended && !closed) emit({ type: "error", turn: no, status, ...payload }); },
@@ -379,7 +421,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             write(event) {
                 if (ended || closed) return;
                 if (event.type === "session" && event.sessionId) set.sessionId = String(event.sessionId);
-                if (event.type === "text" && typeof event.delta === "string") lastSaid += event.delta;
+                if (event.type === "text" && typeof event.delta === "string") { lastSaid += event.delta; turnSaid += event.delta; }
+                if (event.type === "handoff" && set.desktop) { handoffsOpen += 1; approvalTold = false; }
                 // (the sound as base64: how long it plays, after what was sent before it. Raw 16-bit sound by its
                 // samples, a compressed sentence by its bit rate: "mp3_24000_48" is 48 thousand bits a second)
                 if (event.type === "audio" && typeof event.data === "string" && event.data) {
@@ -404,6 +447,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             await deps.answerVoiceTurn({
                 user, io, website, live: true, heardSeconds, heardAt, pieces: set.pieces === true, early: prepared,
                 body: { ...body, text: heard },
+                ...(set.desktop ? { recent: recent.slice(), ...(note ? { note: true } : {}) } : {}),
             }, line, voiceInput);
         } catch (e) {
             console.error("[voice live] turn error:", e);
@@ -412,6 +456,16 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             try { voiceInput?.settle(); } catch (e) { console.error("[voice live] voice input not settled:", e.message); }
             line.end();
             if (running === me) running = null;
+            // (the desktop talking lane remembers this exchange itself: it is not in the chat. An answer the person
+            // spoke over is marked so, as they may not have heard all of it)
+            if (set.desktop) {
+                const answer = turnSaid.trim().slice(0, MAX_HEARD_CHARS);
+                recent.push({ role: "user", content: heard }, ...(answer ? [{ role: "assistant", content: cut ? `${answer} [cut off: the user spoke over this, so they may not have heard all of it]` : answer }] : []));
+                while (recent.length > RECENT_KEPT) recent.shift();
+                // (a note stopped before it was heard is said once more, after the person's turn)
+                if (note && cut && !note.again) notesWaiting.unshift({ said: note.said, again: true });
+                queueMicrotask(drainNotes);
+            }
         }
     }
 
@@ -432,7 +486,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
 
     return {
         audio(chunk) {
-            if (closed) return;
+            if (closed || set.muted) return;
             const size = typeof chunk === "string" ? Math.floor(chunk.length * 0.75) : Buffer.isBuffer(chunk) ? chunk.length : 0;
             if (!size || size > MAX_CHUNK_BYTES) return;
             // (a second's worth of sound a second, with room for a burst after a slow moment of the network)
@@ -460,12 +514,35 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         },
         set(next) {
             if (closed) return;
-            const spoke = set.language;
+            const spoke = set.language, wasDesktop = set.desktop === true;
             set = cleanChoices(next, set);
+            // (a talk is the desktop app's from its start, or never)
+            if (wasDesktop) set.desktop = true; else delete set.desktop;
+            // (switched off: what was heard and not yet answered is dropped)
+            if (set.muted) {
+                pending = []; stopSoFar(); dropSound();
+                speechStartedAt = 0; speaking = false;
+                // (an answer paused for the person's sound plays on at once: nothing more of theirs is coming)
+                if (held) { held = false; clearTimeout(resumeTimer); resumeTimer = null; clearTimeout(holdTimer); holdTimer = null; send({ type: "resume" }); }
+                drainNotes();
+            }
             // (another language was picked: the live words are heard in it from the next thing said)
             if (set.language !== spoke) { endWords(); wordsOn = false; }
             // A language Sonic does not hear was picked in the middle of the talk: the phone hears it its own way
             if (!deps.sonicHears(set.language)) close("language");
+        },
+        // The desktop app's work lane has news: the talking model says it in a short turn of its own. Only for a
+        // hand-off this talk made and whose end was not told yet (an approval card once per hand-off), so the app
+        // cannot start turns of its own at will.
+        note(kind, detail) {
+            if (closed || !set.desktop || !NOTE_KINDS.has(kind) || handoffsOpen < 1) return false;
+            if (kind === "approval") { if (approvalTold) return false; approvalTold = true; }
+            else { handoffsOpen -= 1; approvalTold = false; }
+            const said = noteText(kind, typeof detail === "string" ? detail : "");
+            idle();
+            notesWaiting.push({ said, again: false });
+            drainNotes();
+            return true;
         },
         barge() {
             if (closed) return;
@@ -514,6 +591,7 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
     socket.on("voice:audio", (chunk) => { talk?.audio(chunk); });
     socket.on("voice:set", (opts) => { talk?.set(opts); });
     socket.on("voice:barge", () => { talk?.barge(); });
+    socket.on("voice:note", (o) => { talk?.note(o?.kind, o?.text); });
     socket.on("voice:stop", () => { talk?.close("stopped"); });
     socket.on("disconnect", () => { talk?.close("disconnected"); });
 }

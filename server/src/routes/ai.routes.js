@@ -81,7 +81,7 @@ import {
 import { streamAskAi, clientToolResult, pcToolResult, localJobDone, turnEvents, turnCommand, turnStop, getWorkingChats, getChatHelpers, getChatSessions, getChatSession, getChatSessionMessages, uploadChatImage, takeChatOnline, updateChatSession, archiveChatSession, deleteChatSession, shareChatSession, reopenChatSession, createPublicShare, getPublicShares, deletePublicShares, getPublicShare, submitAiFeedback, getAgentReviews, updateAgentReviewStatus, processAgentReviewsCron, deleteAgentReview, bulkDeleteAgentReviews, generateImage, getMyGeneratedImages, deleteGeneratedImage, getMyUsage, getOrgUsage, getSkills, createSkill, updateSkill, deleteSkill, getPreferences, updatePreferences } from "../controllers/ai-chat.controller.js";
 
 import { getFavicon } from "../controllers/ai-favicon.controller.js";
-import { speakAnswer, listVoices } from "../controllers/ai-speak.controller.js";
+import { speakAnswer, listVoices, getVoiceChoice, setVoiceChoice } from "../controllers/ai-speak.controller.js";
 import { voiceTurn, voiceLiveStart } from "../controllers/ai-voice.controller.js";
 import { getPlanOverview, getUsageHistory } from "../controllers/ai-plan-overview.controller.js";
 import multer from "multer";
@@ -137,6 +137,9 @@ router.post("/feedback", isAuthenticated, submitAiFeedback);
 router.post("/speak", isAuthenticated, requireChatOnboarding, speakAnswer);
 // The voices a user can pick for answers read aloud (voice mode in the phone app)
 router.get("/voices", isAuthenticated, listVoices);
+// The voice picked on this account, the same on every device
+router.get("/voice-choice", isAuthenticated, getVoiceChoice);
+router.put("/voice-choice", isAuthenticated, setVoiceChoice);
 // The phone app's fast voice mode: what the user said in, one stream out with the answer's text and the voice of
 // every sentence as soon as it is ready (as fast as the WhatsApp voice call; ai-voice.controller.js)
 router.post("/voice/turn", isAuthenticated, requireChatOnboarding, voiceTurn);

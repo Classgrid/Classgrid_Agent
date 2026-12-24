@@ -3,6 +3,7 @@
 // voice reply of the day: the plan's voice_replies_per_day while plans are on, otherwise the super admin's global
 // setting global_voice_replies_per_day. One reading is at most voice_reply_max_chars characters (global setting);
 // a longer answer is read up to its last full sentence inside that length. Nothing here is fixed in code.
+import User from "../models/User.js";
 import GlobalAiConfig from "../models/GlobalAiConfig.js";
 import AiUsageLog from "../models/AiUsageLog.js";
 import { textToSpeech, elevenLabsEnabled, TTS_MODEL } from "../services/elevenlabs.service.js";
@@ -47,6 +48,32 @@ function cutToSentence(text, max) {
 
 // GET /api/ai/voices: the voices the user can pick (voice-choices.js)
 export const listVoices = (req, res) => res.json({ voices: publicVoiceChoices(), enabled: elevenLabsEnabled() });
+
+// GET /api/ai/voice-choice: the voice picked on this account, on any of its devices (null: never picked)
+export const getVoiceChoice = async (req, res) => {
+    try {
+        const row = await User.findById(req.user._id).select("voice_settings").lean();
+        const key = row?.voice_settings?.voice;
+        res.set("Cache-Control", "no-store");
+        res.json({ voice: VOICE_CHOICES.some((v) => v.key === key) ? key : null }); // (a voice taken off the list counts as none)
+    } catch (e) {
+        console.error("[voice choice] could not be read:", e.message);
+        res.status(500).json({ error: "Your voice could not be loaded. Try again.", code: "voice_choice_failed" });
+    }
+};
+
+// PUT /api/ai/voice-choice { voice }: the phone app, the website and the desktop app all save the pick here
+export const setVoiceChoice = async (req, res) => {
+    const choice = VOICE_CHOICES.find((v) => v.key === req.body?.voice);
+    if (!choice) return res.status(400).json({ error: "Unknown voice.", code: "unknown_voice" });
+    try {
+        await User.updateOne({ _id: req.user._id }, { $set: { "voice_settings.voice": choice.key } });
+        res.json({ success: true, voice: choice.key });
+    } catch (e) {
+        console.error("[voice choice] could not be saved:", e.message);
+        res.status(500).json({ error: "Your voice could not be saved. Try again.", code: "voice_choice_failed" });
+    }
+};
 
 // A voice's short sample for the picker: a fixed sentence, made once per voice and kept in memory, not counted as a
 // voice reply (the app plays it when a voice is tapped)
