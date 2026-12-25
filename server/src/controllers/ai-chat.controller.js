@@ -80,7 +80,7 @@ import {
 } from "../services/ai-chat.service.js";
 import { getHistory, getHistoryCount, appendToHistory, invalidateHistoryCache, getChatTranscript, getCompaction, setCompaction } from "../services/ai-chat-history.service.js";
 import { hiddenStepText, wrapDesktopMemory, recordChatStep } from "../utils/hidden-step-text.js";
-import { cleanChatTitle } from "../utils/chat-title.js";
+import { cleanChatTitle, voiceWorkOf } from "../utils/chat-title.js";
 import { needsCompaction, compactedDepth, historyChars, freedTokens, compactedLine, compactionNote, COMPACTING_LABEL } from "../utils/chat-compaction.js";
 import { byLastActivity } from "../utils/chat-order.js";
 import { canAccessSession, gridLabelMap, gridProfilesText, getSharedSessionsFor, leaveSharedChat, sharedChatIdsFor } from "../services/ai-chat-grid.service.js";
@@ -3012,17 +3012,19 @@ export const streamAskAi = async (req, res) => {
         if (startsChat) {
             let initialTitle = body.question;
             let skipAutoTitle = false;
-            
+            const voiceWork = voiceWorkOf(body.question);
+
             if (CONNECTED_APP_NOTE.test(initialTitle.trim())) {
                 const match = initialTitle.match(/connected (.*?)! Please/);
                 initialTitle = match ? `${match[1]} Connected` : "Integration Connected";
                 skipAutoTitle = true;
-            } else if (initialTitle.trim().startsWith("[SYSTEM: Work handed over by this chat's voice mode")) {
-                // (voice mode started this chat: it is named after the work asked for, not "System Event")
-                const end = initialTitle.indexOf("]\n");
-                const work = (end >= 0 ? initialTitle.slice(end + 2) : "").replace(/\s+/g, " ").trim() || "Voice chat";
+            } else if (voiceWork !== null) {
+                // (voice mode started this chat: it is named after the work asked for, not "System Event", and then
+                // gets its short title like a typed chat, made from that work alone. Owner, 2026-12-25: every chat
+                // had a name but the ones voice mode started, which kept the first words of the work and "...")
+                const work = voiceWork || "Voice chat";
                 initialTitle = work.length > 50 ? work.substring(0, 47) + "..." : work;
-                skipAutoTitle = true;
+                if (!voiceWork) skipAutoTitle = true;
             } else if (initialTitle.trim().startsWith("[SYSTEM:")) {
                 initialTitle = "System Event";
                 skipAutoTitle = true;
@@ -3053,7 +3055,9 @@ export const streamAskAi = async (req, res) => {
                     // A file sent without text arrives as "Please analyze the attached file(s)." — give the titler the
                     // file names too, or it titles the chat "No Files Provided"
                     const fileNames = (body.fileUrls || []).map((u) => String(u).split(/[?#]/)[0].split('/').pop().replace(/^\d{10,}-/, '').replace(` ${INLINE_IMAGE_NOTE}`, '')).filter(Boolean);
-                    const titleInput = fileNames.length ? `${body.question}\nAttached files: ${fileNames.join(', ')}` : body.question;
+                    // (work handed over by voice: the title is made from the work, never from the note in front of it)
+                    const asked = voiceWork || body.question;
+                    const titleInput = fileNames.length ? `${asked}\nAttached files: ${fileNames.join(', ')}` : asked;
                     setTimeout(() => generateSessionTitle(sessionId, titleInput, req.user?._id).catch(console.error), 5000);
                 }
 

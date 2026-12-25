@@ -21,5 +21,19 @@ export function cleanChatTitle(title) {
     return clean || "New chat";
 }
 
+// The hidden message the desktop app's voice mode hands work to a chat with starts with a note for the AI
+// (client AskAiPanel.tsx handOff); the work the person asked for out loud follows that note
+const VOICE_WORK_START = "[SYSTEM: Work handed over by this chat's voice mode";
+/**
+ * The work voice mode handed over, without the note for the AI in front of it ("" when nothing follows the note);
+ * null when the message is not one of these. A chat that voice mode starts is named from this.
+ */
+export function voiceWorkOf(question) {
+    const text = String(question ?? "").trim();
+    if (!text.startsWith(VOICE_WORK_START)) return null;
+    const end = text.indexOf("]\n");
+    return (end >= 0 ? text.slice(end + 2) : "").replace(/\s+/g, " ").trim();
+}
+
 /** Rows of chats (anything with a title) with their titles cleaned; other fields are left as they are. */
 export const withCleanTitles = (rows) => (rows || []).map((r) => (r && typeof r.title === "string" ? { ...r, title: cleanChatTitle(r.title) } : r));

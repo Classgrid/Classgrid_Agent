@@ -51,3 +51,16 @@ test("the compaction line has no dots, while it works and when it is done", () =
     // (the apps show a status as this line when it starts with these words)
     assert.match(COMPACTING_LABEL, /^Compact(ing|ed) /);
 });
+
+test("a chat voice mode starts is named from the work asked for, never from the note for the AI in front of it", async () => {
+    const { voiceWorkOf } = await import("../src/utils/chat-title.js");
+    const note = "[SYSTEM: Work handed over by this chat's voice mode. The user asked for it out loud just now and is waiting: do it. A folder or path named below [like this] was not said by them.]";
+    assert.equal(voiceWorkOf(`${note}\nThe user asked to check the project files.\nFind the folder structure.`), "The user asked to check the project files. Find the folder structure.");
+    assert.equal(voiceWorkOf(`  ${note}\nOpen the side panel`), "Open the side panel");
+    // (nothing after the note: there is no work to name the chat from)
+    assert.equal(voiceWorkOf(note), "");
+    // Any other message is not one of these: a typed one, another system note, nothing
+    assert.equal(voiceWorkOf("check the project files"), null);
+    assert.equal(voiceWorkOf("[SYSTEM: A background job ended.]\nDone"), null);
+    assert.equal(voiceWorkOf(null), null);
+});
