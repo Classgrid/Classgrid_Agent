@@ -7954,6 +7954,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                     </div>
                   )}
 
+                  {/* (Studio: the text and the mic's timer share this part, so the timer starts where the text starts,
+                      under the attached files and pasted texts, never over them) */}
+                  <div className={studioBox ? "relative" : "contents"}>
                   <RichChatInput
                     id="ask-ai-input"
                     name="askAiQuestion"
@@ -8045,7 +8048,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                   />
 
                   {isRecording && (
-                    <div className={cn("flex items-center pointer-events-none z-10", !studioBox ? "absolute left-14 right-4 top-4" : recBelow ? "relative mx-[18px] mt-1 h-[26px]" : "absolute inset-x-[18px] top-[15px] h-[26px]")}>
+                    <div className={cn("flex items-center pointer-events-none z-10", !studioBox ? "absolute left-14 right-4 top-4" : recBelow ? "relative mx-[18px] mt-1 h-[26px]" : cn("absolute inset-x-[18px] h-[26px]", attachedFiles.length > 0 ? "top-3" : "top-[15px]"))}>
                       <div className="w-2 h-2 bg-foreground rounded-full animate-pulse mr-3 shrink-0" />
                       <span className="text-sm font-mono mr-3 text-foreground shrink-0">
                         {Math.floor(recordingTime / 60)}:{(recordingTime % 60).toString().padStart(2, '0')}
@@ -8053,6 +8056,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                       <LiveWaveform stream={micStream} level={editorLevel} />
                     </div>
                   )}
+                  </div>
 
                   {/* The buttons. Studio's box: one row under the text ("+" on the left; the shield, the model, the
                       mic and send on the right), each a round 36px button. The other boxes: laid over the box's foot */}
