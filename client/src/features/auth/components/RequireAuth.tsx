@@ -64,12 +64,23 @@ import { OAUTH_CONSENT_PATH, peekOAuthConsentReturn, rememberOAuthConsentReturn 
 import { isChatHost } from "@/lib/chatHost";
 import { PENDING_SEND_PATH, peekPendingSend } from "@/lib/pendingSend";
 import { Spinner } from "@/components/marketing_ui/spinner";
+import { clearAfterSignIn, peekAfterSignIn, rememberAfterSignIn } from "@/lib/afterSignIn";
+
+// The website only (not the desktop app, not Classgrid Code's panel): a shared link is opened after the sign-in
+const WEBSITE = import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1";
 
 export function RequireAuth() {
   const location = useLocation();
   const { data: user, isLoading, isFetching } = useCurrentUser();
   const [isFinalizing, setIsFinalizing] = useState(false);
   const path = location.pathname;
+
+  // Signed in with a shared link waiting (a doc or a published page opened signed out, lib/afterSignIn.ts): it is
+  // opened below, once, and forgotten here
+  const sharedLink = WEBSITE && user && !user.needsChatOnboarding && !user.mustResetPassword ? peekAfterSignIn() : null;
+  useEffect(() => {
+    if (sharedLink) clearAfterSignIn();
+  }, [sharedLink]);
 
   useEffect(() => {
     if (user?.isProvisional && !isFinalizing && path.includes("/admin/dashboard")) {
@@ -114,6 +125,8 @@ export function RequireAuth() {
     if (!isRescueAuth) {
       // The login page always finishes on "/", so remember an MCP/OAuth consent URL to come back to
       if (path === OAUTH_CONSENT_PATH) rememberOAuthConsentReturn(`${location.pathname}${location.search}`);
+      // ... and a shared doc's link (/docs/<id>), which is opened after the sign-in (only a shared link is kept)
+      else if (WEBSITE) rememberAfterSignIn(`${location.pathname}${location.search}`);
       return (
         <Navigate
           to={getLoginPathForPath(location.pathname)}
@@ -157,6 +170,10 @@ export function RequireAuth() {
   if (user && path !== OAUTH_CONSENT_PATH) {
     const consentReturn = peekOAuthConsentReturn();
     if (consentReturn) return <Navigate to={consentReturn} replace />;
+  }
+  // Signed in after a shared link asked for the sign-in: open that link, not the chat
+  if (sharedLink && sharedLink !== `${location.pathname}${location.search}`) {
+    return <Navigate to={sharedLink} replace />;
   }
   // Signed in with a message from the website waiting to be sent (?q=...&send=1, lib/pendingSend.ts): Studio sends it,
   // so go there whatever page was asked for

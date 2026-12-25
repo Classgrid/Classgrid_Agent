@@ -77,6 +77,7 @@ import { s3Client, BUCKET_NAME, CDN_BASE_URL } from "../config/s3Client.js";
 import { checkAndRegisterDevice, getDeviceFingerprint } from "../services/device-fingerprint.service.js";
 import { liftEndedBlock } from "../utils/account-block.js";
 import { signUserToken, renewUserToken, nameSessionIfUnnamed, adoptLegacyToken, revokeSid, afterSessionEnded, isDeviceLimitError, deviceLimitBody, renewalKind, tokenStillSignedIn } from "../services/user-session.service.js";
+import { fromWebsite, signInLifetime, signInCookieMs } from "../utils/sign-in-lifetime.js";
 import { getUserAccessBlock } from "../middleware/auth.middleware.js";
 
 export async function uploadBase64ToS3(base64String, folder, filenamePrefix) {
@@ -378,12 +379,15 @@ const isMobileApp = (req) => {
     return false;
 };
 
-// How long a sign-in token lasts: phone app 365 days, "Remember Me" 7 days, else 24 hours
-const tokenLifetime = (req, rememberMe) => {
-    if (req && isMobileApp(req)) return "365d"; // Mobile app: 365 days (like Instagram)
-    if (rememberMe) return "7d"; // Desktop "Remember Me": 7 days
-    return "24h"; // Desktop default: 24 hours
-};
+// How long a sign-in token lasts: the phone app and the website 365 days (the website since 2026-12-25, the owner's
+// word: a person stays signed in until they log out themselves; every visit moves the year on through /api/auth/me);
+// anything else "Remember Me" 7 days, else 24 hours (utils/sign-in-lifetime.js)
+const signInFrom = (req, rememberMe) => ({
+    mobileApp: !!req && isMobileApp(req),
+    website: !!req && fromWebsite({ origin: req.headers?.origin, referer: req.headers?.referer, oauthState: req.oauthState }),
+    rememberMe: rememberMe === true,
+});
+const tokenLifetime = (req, rememberMe) => signInLifetime(signInFrom(req, rememberMe));
 const tokenPayload = (user, rememberMe) => ({ id: user._id, role: user.role, organizationId: user.organization_id || null, rememberMe: rememberMe === true });
 
 // Helper: Token Generator (standardized — all tokens carry id, role, organizationId)
@@ -463,12 +467,8 @@ export const generateEditorToken = (user, req = null, editor = {}) => signUserTo
 const setTokenCookie = (res, token, req = null, rememberMe = false) => {
     const isProd = process.env.NODE_ENV === "production";
 
-    let maxAge = 24 * 60 * 60 * 1000; // 24 hours (desktop default)
-    if (req && isMobileApp(req)) {
-        maxAge = 365 * 24 * 60 * 60 * 1000; // 365 days (mobile)
-    } else if (rememberMe) {
-        maxAge = 7 * 24 * 60 * 60 * 1000;   // 7 days (remember me)
-    }
+    // (the same time as the token: phone app and website 365 days, "Remember Me" 7 days, else 24 hours)
+    const maxAge = signInCookieMs(signInFrom(req, rememberMe));
 
     // In production, scope cookie to .classgrid.in so it works across all subdomains
     // and can be properly cleared on logout from any subdomain

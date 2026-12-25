@@ -35,6 +35,10 @@ import { fetchWithRescue, navigateWithRescue } from "@/lib/rescue";
 import { LoginGridBackground } from "../components/LoginGridBackground";
 import { peekOAuthConsentReturn } from "@/features/oauth/lib/oauthReturn";
 import { WHATSAPP_HELLO_TEXT, WHATSAPP_HELP_NUMBER_SHOWN, whatsappHelloLink } from "@/lib/whatsappVerify";
+import { rememberAfterSignIn } from "@/lib/afterSignIn";
+
+// The website only (not the desktop app's sign-in, not an editor's panel)
+const WEBSITE = import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1";
 
 // How this browser last logged in (shown as a "Last used" tag) and whether it has logged in before (greeting).
 // The server sets this cookie only after a login really succeeded, so a click that never finished doesn't count.
@@ -541,6 +545,29 @@ function LoginContent() {
   // with their email and name already in; a link that ran out or was used shows its reason on the first step.
   const { invite } = useParams<{ invite?: string }>();
   const [inviteBusy, setInviteBusy] = useState(() => !!invite);
+
+  // The website: a shared link that sent a signed-out visitor here (/login?next=/p/<id>) is kept for after the
+  // sign-in, whichever way they sign in (lib/afterSignIn.ts; only a shared page or doc is kept)
+  useEffect(() => {
+    if (WEBSITE) rememberAfterSignIn(searchParams.get("next"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // The website: this browser holds a sign-in, so the page waits for the check below instead of showing the sign-in
+  // form for a moment and then leaving (4 seconds at most: a server that does not answer never hides the form)
+  const [checkingSignIn, setCheckingSignIn] = useState(() => {
+    if (!WEBSITE || invite) return false;
+    try {
+      const query = new URLSearchParams(window.location.search);
+      if (query.get("error") || query.get("onboard") === "true" || query.get("logout") === "success") return false;
+      if (loadOnboarding() || pendingEditorSignIn()) return false;
+      return !!localStorage.getItem("token");
+    } catch { return false; }
+  });
+  useEffect(() => {
+    if (!checkingSignIn) return;
+    const timer = setTimeout(() => setCheckingSignIn(false), 4000);
+    return () => clearTimeout(timer);
+  }, [checkingSignIn]);
   // The sign-up came from the let-in link (the verified step says so instead of "OTP Verified")
   const [fromInvite, setFromInvite] = useState(false);
   const inviteRan = useRef(false);
@@ -678,7 +705,19 @@ function LoginContent() {
     apiClient.get("/api/auth/me")
       .then((res: any) => {
         const me = res?.data?.user || res?.data;
-        if (cancelled || !me?.needsChatOnboarding) return;
+        if (cancelled) return;
+        // The website: a person who is signed in already is not asked to sign in again; the chat opens, or the
+        // shared link that sent them here (owner, 2026-12-25). Not with an error to show (a wrong account, the
+        // device limit), not for an editor's sign-in (it has its own page) and not on a sign-up link.
+        if (me && (me._id || me.id) && !me.needsChatOnboarding) {
+          if (WEBSITE && !searchParams.get("error") && !pendingEditorSignIn() && !invite) {
+            if (res.data?.token) localStorage.setItem("token", res.data.token);
+            window.location.replace("/");
+            return;
+          }
+        }
+        setCheckingSignIn(false);
+        if (!me?.needsChatOnboarding) return;
         const [first = "", ...rest] = String(me.name || "").trim().split(/\s+/);
         setEmail(me.email || "");
         setFirstName(first);
@@ -687,7 +726,7 @@ function LoginContent() {
         setMode("signup");
         setStep("whatsapp");
       })
-      .catch(() => { /* not signed in: normal sign-in page */ });
+      .catch(() => { setCheckingSignIn(false); /* not signed in: normal sign-in page */ });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1233,7 +1272,7 @@ function LoginContent() {
     );
   }
 
-  if (status === "loading" || (status === "authenticated" && !urlError)) {
+  if (checkingSignIn || status === "loading" || (status === "authenticated" && !urlError)) {
     return (
       <div className="min-h-screen bg-background text-foreground flex items-center justify-center">
         <Spinner className="w-6 h-6 text-muted-foreground" />
