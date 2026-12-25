@@ -454,7 +454,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     listen();
   }, [endHold, listen, setWayBoth]);
 
-  const showSaid = useCallback((text: string) => {
+  const putSaid = useCallback((text: string) => {
     shownText.current = text;
     setSaid(text);
     if (!text.trim()) return;
@@ -462,6 +462,41 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     const id = putLine(sayLine.current?.turn === turn ? sayLine.current.id : null, "classgrid", text, false);
     sayLine.current = { id, turn };
   }, [putLine]);
+  // A sentence is written word by word while its sound plays (owner, 2026-12-25: a whole sentence appearing at once
+  // did not look like typing). `full`: the text once the sentence is all written.
+  const typing = useRef<{ timer: number; full: string } | null>(null);
+  const stopTyping = useCallback((finish: boolean) => {
+    const t = typing.current;
+    if (!t) return;
+    window.clearInterval(t.timer);
+    typing.current = null;
+    if (finish) putSaid(t.full);
+  }, [putSaid]);
+  const showSaid = useCallback((text: string) => {
+    stopTyping(false);
+    putSaid(text);
+  }, [putSaid, stopTyping]);
+  /** `seconds`: how long the sentence's sound is (0 when not known: an ordinary speaking pace). */
+  const typeSaid = useCallback((sentence: string, turn: number, seconds: number) => {
+    stopTyping(true); // (the sentence before it, if its last words were still to come)
+    if (shownText.current.includes(sentence)) return;
+    const base = shownText.current ? `${shownText.current} ` : "";
+    const parts = sentence.split(/\s+/).filter(Boolean);
+    if (parts.length < 2) { putSaid(`${base}${sentence}`); return; }
+    const each = Math.min(450, Math.max(70, ((seconds > 0 ? seconds * 0.9 : parts.length * 0.33) * 1000) / parts.length));
+    let shown = 1;
+    putSaid(`${base}${parts[0]}`);
+    const timer = window.setInterval(() => {
+      if (turn < turnNow.current || turn <= dropBefore.current || phaseRef.current === "off") { stopTyping(false); return; }
+      // (the voice is paused: the words wait with it)
+      const p = player.current;
+      if (p && p.playing && !p.audible) return;
+      shown += 1;
+      if (shown >= parts.length) { stopTyping(true); return; }
+      putSaid(`${base}${parts.slice(0, shown).join(" ")}`);
+    }, each);
+    typing.current = { timer, full: `${base}${sentence}` };
+  }, [putSaid, stopTyping]);
 
   const onLive = useCallback((e: LiveEvent) => {
     if (phaseRef.current === "off") return;
@@ -490,6 +525,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         // (the person's words were in what was sent: none of it was the voice itself)
         gate.current?.person();
         player.current?.stop();
+        stopTyping(false);
         turnText.current = "";
         shownText.current = "";
         sayLine.current = null;
@@ -514,9 +550,10 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         if (turn > turnNow.current) { turnNow.current = turn; turnText.current = ""; showSaid(""); turnEnded.current = false; }
         if (!getSpeaksAnswers()) return;
         const sentence = typeof (e as { text?: unknown }).text === "string" ? String((e as { text?: string }).text) : "";
-        const reveal = () => {
+        const reveal = (seconds = 0) => {
           if (turn < turnNow.current || turn <= dropBefore.current) return;
-          if (sentence && !shownText.current.includes(sentence)) showSaid(`${shownText.current}${shownText.current ? " " : ""}${sentence}`);
+          // (a compressed sentence is one file, so its length is the sentence's; a raw piece is only its first part)
+          if (sentence) typeSaid(sentence, turn, e.encoding === "mp3" ? seconds : 0);
         };
         if (e.failed || !e.data) { reveal(); return; }
         player.current?.push(e.data, e.sampleRate || 24000, (e.part ?? 0) === 0 ? reveal : undefined, e.encoding);
@@ -558,7 +595,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         return;
       default:
     }
-  }, [endHold, go, setMute, showSaid, youSaid]);
+  }, [endHold, go, setMute, showSaid, stopTyping, typeSaid, youSaid]);
 
   const openLine = useCallback(async (my: number) => {
     const line = await openLiveVoice(
@@ -593,12 +630,13 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     setMute(false);
     setNotice("");
     setHeard("");
+    stopTyping(false);
     shownText.current = "";
     setSaid("");
     // (the spoken lines stay in the chat's flow until another chat is opened)
     youLine.current = null;
     sayLine.current = null;
-  }, [endHold, go, hush, levels, setMute, setWayBoth]);
+  }, [endHold, go, hush, levels, setMute, setWayBoth, stopTyping]);
 
   const start = useCallback(async () => {
     if (phaseRef.current !== "off") return;

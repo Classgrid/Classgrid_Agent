@@ -4605,7 +4605,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     send: (text: string) => { void askQuestion(text, { files: [], pasted: [] }); },
     handOff: (request: string, how: "now" | "queue" | "join") => {
       // (saved with the "[SYSTEM:" start every app hides, so it stays hidden when the chat is opened again)
-      const text = `[SYSTEM: Work handed over by this chat's voice mode. The user asked for it out loud just now and is waiting: do it. This message is from Classgrid's voice mode, not typed by the user.]\n${request}`;
+      // (the person is at the desktop app: a server started in a project's cloud workspace cannot be opened on their
+      //  computer; owner, 2026-12-25: "when it is on the PC, don't let it run on the cloud")
+      const text = `[SYSTEM: Work handed over by this chat's voice mode. The user asked for it out loud just now and is waiting: do it. This message is from Classgrid's voice mode, not typed by the user. The user is at the Classgrid desktop app on their own computer: anything to run, start or open (an app, a dev server, a site, a file) is run and opened on that computer, where they can see it, never in the cloud workspace, unless they ask for the cloud by name. A folder or path named below that is not on their computer was not said by them: use the project's copy on their computer.]\n${request}`;
       // (waits hidden for the running answer to end, like every other message only for the AI)
       const waitHidden = () => { waitingHiddenRef.current.push({ text, gen: chatGenRef.current }); };
       if (how === "queue") { waitHidden(); return; }
@@ -5009,6 +5011,21 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     }
     if (!userScrolledUpRef.current) pinChatToBottom();
   }, [messages.length, thinking, open, pinChatToBottom]);
+
+  // Voice mode: something the person just said brings the view down to it, as a sent message does (their spoken lines
+  // are not in `messages`, so the rule above never saw them and the view stayed up once it had been moved; owner,
+  // 2026-12-25). What Classgrid says follows only while the reader has not moved up.
+  const spokenCount = voiceLines.reduce((n, l) => n + (l.who === "you" ? 1 : 0), 0);
+  const prevSpokenCountRef = useRef(0);
+  useEffect(() => {
+    const more = spokenCount > prevSpokenCountRef.current;
+    prevSpokenCountRef.current = spokenCount;
+    if (!open || !more) return;
+    userScrolledUpRef.current = false;
+    upIntentAtRef.current = 0;
+    setShowScrollButton(false);
+    pinChatToBottom();
+  }, [spokenCount, open, pinChatToBottom]);
 
   // Adaptive drain: reveals buffered stream text at a steady base pace, and speeds up
   // when a burst lands so the screen never trails the stream by more than ~CATCH_UP_MS.

@@ -10,10 +10,11 @@
  */
 export type PcmPlayer = {
   /**
-   * onStart: called when this piece begins to be heard (the words shown follow the voice). encoding "mp3": a
+   * onStart: called when this piece begins to be heard, with its length in seconds (0 when it could not be
+   * played): the words shown follow the voice. encoding "mp3": a
    * compressed file (its own sample rate is in it); anything else: raw 16-bit sound at `sampleRate`.
    */
-  push: (base64: string, sampleRate?: number, onStart?: () => void, encoding?: string) => void;
+  push: (base64: string, sampleRate?: number, onStart?: (seconds: number) => void, encoding?: string) => void;
   hold: () => void;
   resume: () => void;
   stop: () => void;
@@ -79,7 +80,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
   const say = (now: boolean) => { if (on !== now) { on = now; onPlaying(now); } };
   const over = () => { if (!sources.size && !decoding) { say(false); firstTold = false; } };
   /** One piece to the speakers, right after the one before it. */
-  const play = (c: AudioContext, buffer: AudioBuffer, levels: Float32Array, onStart?: () => void) => {
+  const play = (c: AudioContext, buffer: AudioBuffer, levels: Float32Array, onStart?: (seconds: number) => void) => {
     const src = c.createBufferSource();
     src.buffer = buffer;
     src.connect(c.destination);
@@ -89,7 +90,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
     played.push({ at, end: nextAt, levels });
     sources.add(src);
     if (onStart) {
-      const t = window.setTimeout(() => { timers.delete(t); onStart(); }, Math.max(0, (at - c.currentTime) * 1000));
+      const t = window.setTimeout(() => { timers.delete(t); onStart(buffer.duration); }, Math.max(0, (at - c.currentTime) * 1000));
       timers.add(t);
     }
     if (!firstTold) { firstTold = true; onFirstSound?.(); }
@@ -122,7 +123,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
           if (mine !== run) return;
           decoding -= 1;
           // (a sentence whose sound cannot be decoded is still shown, and the voice goes on with the next one)
-          if (!buffer || !buffer.length) { onStart?.(); over(); return; }
+          if (!buffer || !buffer.length) { onStart?.(0); over(); return; }
           play(c, buffer, levelsOf(buffer.getChannelData(0), buffer.sampleRate, 32768), onStart);
         });
         return;
