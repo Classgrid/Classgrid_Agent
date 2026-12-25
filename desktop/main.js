@@ -85,11 +85,26 @@ function serveLocalFile(req, res) {
   });
 }
 
+// "Export as PDF" (a file's menu in Studio's Files tab): the page our screens made for the open file is handed to the
+// window that prints it at /__pdf/<secret>/<id>, on the app's own address, so its styles, fonts and pictures load as
+// they do in the app. The secret is new each time the app starts, a page is there only while it is being printed,
+// and nothing in it may run (script-src 'none').
+const PDF_PREFIX = `/__pdf/${require("node:crypto").randomBytes(16).toString("hex")}/`;
+const pdfPages = new Map();
+function servePdfPage(req, res) {
+  let html;
+  try { html = pdfPages.get(new URL(req.url, APP_URL).pathname.slice(PDF_PREFIX.length)); } catch { html = undefined; }
+  if (html === undefined) { res.writeHead(404); return res.end(); }
+  res.writeHead(200, { "Content-Type": MIME[".html"], "Cache-Control": "no-store", "Content-Security-Policy": "script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'self'" });
+  res.end(html);
+}
+
 // Serves ./app; any path that isn't a file gets index.html (the screens do their own routing)
 function startScreenServer() {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       if (req.url.startsWith(FILE_PREFIX)) return serveLocalFile(req, res);
+      if (req.url.startsWith(PDF_PREFIX)) return servePdfPage(req, res);
       let urlPath;
       try { urlPath = decodeURIComponent(new URL(req.url, APP_URL).pathname); } catch { urlPath = "/"; }
       let file = path.normalize(path.join(APP_DIR, urlPath));
@@ -336,6 +351,52 @@ ipcMain.handle("cg:openPath", (_e, file) => {
 // The folder with the videos of the AI using the browser
 ipcMain.handle("cg:openRecordings", () => shell.openPath(require("./recorder").folder()));
 ipcMain.handle("cg:showInFolder", (_e, file) => { const full = path.resolve(String(file || "")); if (fs.existsSync(full)) shell.showItemInFolder(full); });
+// File Explorer's own icon, as this Windows draws it (the "Show in File Explorer" row of a file's menu). null on a
+// computer that has none.
+let explorerIcon;
+ipcMain.handle("cg:explorerIcon", async () => {
+  if (explorerIcon !== undefined) return explorerIcon;
+  if (process.platform !== "win32") return (explorerIcon = null);
+  try {
+    const img = await app.getFileIcon(path.join(process.env.SystemRoot || process.env.windir || "C:\\Windows", "explorer.exe"), { size: "normal" });
+    explorerIcon = img.isEmpty() ? null : img.toDataURL();
+  } catch { explorerIcon = null; }
+  return explorerIcon;
+});
+// "Export as PDF" (a file's menu in Studio's Files tab; owner, 2026-12-25): Windows' own Save as window first, then
+// the page ({ name, html }, made by our screens: client studioFilePdf.ts) is drawn in a window nobody sees and
+// printed to the picked file, on A4 with its colours. Returns { file }, { canceled } or { error }.
+ipcMain.handle("cg:savePdf", async (_e, req) => {
+  const id = require("node:crypto").randomBytes(8).toString("hex");
+  let page = null;
+  try {
+    const html = String(req?.html || "");
+    if (!html) return { error: "nothing to print" };
+    const safe = `${(String(req?.name || "file").replace(/\.pdf$/i, "").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "").slice(0, 150)) || "file"}.pdf`;
+    const r = await dialog.showSaveDialog(win, { title: "Export as PDF", buttonLabel: "Export", defaultPath: path.join(app.getPath("downloads"), safe), filters: [{ name: "PDF file", extensions: ["pdf"] }] });
+    if (r.canceled || !r.filePath) return { canceled: true };
+    pdfPages.set(id, html);
+    page = new BrowserWindow({ show: false, width: 900, height: 1200, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    page.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    page.webContents.on("will-navigate", (e) => e.preventDefault());
+    await page.loadURL(APP_URL + PDF_PREFIX + id);
+    // The fonts and the pictures first, 15 seconds at the most: a picture that never comes does not hold the PDF up
+    const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+    const ready = await Promise.race([
+      page.webContents.executeJavaScript(`Promise.all([document.fonts.ready, ...[...document.images].map((i) => (i.complete ? null : new Promise((ok) => { i.addEventListener("load", ok); i.addEventListener("error", ok); })))]).then(() => true)`).then(() => true, () => false),
+      wait(15000).then(() => false),
+    ]);
+    if (!ready) await wait(1200);
+    const pdf = await page.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, pageSize: "A4" });
+    fs.writeFileSync(r.filePath, pdf);
+    return { file: r.filePath };
+  } catch (err) {
+    return { error: String(err?.message || err) };
+  } finally {
+    pdfPages.delete(id);
+    try { page?.destroy(); } catch { /* already gone */ }
+  }
+});
 // Library (desktop only): a Library file saved on this computer, in Downloads\Classgrid Library, then opened in its
 // default app, in a chosen app (Photos, Paint, or Windows' own "Open with" list), or shown in File Explorer.
 // Only https files, only documents/pictures/media (never programs). Returns { file } or { error }.

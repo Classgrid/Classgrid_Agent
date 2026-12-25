@@ -269,7 +269,8 @@ export function StudioMarkdownBody({ text, html = true, mdx = false, onOpenFile,
         const lang = (/language-([^\s]+)/.exec(cls)?.[1] || "").toLowerCase();
         const raw = textOf(isValidElement(el) ? (el.props as { children?: ReactNode }).children : children).replace(/\n$/, "");
         if (lang === "mermaid") return <div className="not-prose my-4" {...lines}><MermaidViewer chart={raw} plainError /></div>;
-        return <div className="not-prose my-4" {...lines}><CodeBlockShiki language={lang || "text"} rawCode={raw} /></div>;
+        // (data-code-lang: "Export as PDF" colours a block the page has not coloured yet, one far below the view)
+        return <div className="not-prose my-4" data-code-lang={lang || "text"} {...lines}><CodeBlockShiki language={lang || "text"} rawCode={raw} /></div>;
       },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       table: ({ children, node: _node, ...rest }: any) => <div className="w-full overflow-x-auto"><table {...rest}>{children}</table></div>,

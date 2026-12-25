@@ -23,6 +23,10 @@ contextBridge.exposeInMainWorld("classgridDesktop", {
   fileInfo: (file) => ipcRenderer.invoke("cg:fileInfo", file),
   openPath: (file) => ipcRenderer.invoke("cg:openPath", file),
   showInFolder: (file) => ipcRenderer.invoke("cg:showInFolder", file),
+  // A file's menu in Studio's Files tab: File Explorer's own icon (a data: picture, or null), and "Export as PDF"
+  // ({ name, html } -> { file }, { canceled } or { error })
+  explorerIcon: () => ipcRenderer.invoke("cg:explorerIcon"),
+  savePdf: (req) => ipcRenderer.invoke("cg:savePdf", req),
   // Library: save a Library file to Downloads\Classgrid Library, then open / open with / show it ({ url, name, size, action })
   libraryFile: (req) => ipcRenderer.invoke("cg:libraryFile", req),
   openRecordings: () => ipcRenderer.invoke("cg:openRecordings"),

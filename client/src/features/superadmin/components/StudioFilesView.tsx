@@ -29,6 +29,38 @@ import { addCodeNote, CODE_COMMENTS_SAVED_EVENT, lineLabel, removeCodeNote, upda
 import { listLocalFiles, localFolderOf, readLocalFile } from "../utils/localProject";
 import { openFileInViewer } from "./studioFileView";
 import { Spinner } from "@/components/marketing_ui/spinner";
+import { toast } from "sonner";
+import { StudioFileFindBar, type FindState } from "./StudioFileFindBar";
+import { FIND_MOST, findInLines, findPattern, firstMatchFrom, type LineMatch } from "./studioFileFind";
+import { clearFind, paintFind, rangesInCode, rangesInPage, showRange } from "./studioFileFindDom";
+import { pdfNameOf, pdfPageOfCode, pdfPageOfMarkdown } from "./studioFilePdf";
+
+// What the open file's menu asks the desktop app for (desktop/preload.js): the file shown in File Explorer, File
+// Explorer's own icon, and the page saved as a PDF
+type DesktopFiles = {
+  showInFolder?: (file: string) => Promise<unknown>;
+  explorerIcon?: () => Promise<string | null>;
+  savePdf?: (req: { name: string; html: string }) => Promise<{ file?: string; canceled?: boolean; error?: string }>;
+};
+const desktopApp = (): DesktopFiles | undefined => (window as unknown as { classgridDesktop?: DesktopFiles }).classgridDesktop;
+
+// "Search" in the open file's menu: what the view found for the bar's words. `of` is the view's own list of places
+// (`at` belongs to that list only: a view with a newer list has no place yet).
+type Found = { of: unknown; count: number; more: boolean; at: number };
+type FindProps = { findRe: RegExp | null; found: Found; onFound: (of: unknown, count: number, more: boolean, at: number) => void };
+const NO_LINES: { matches: LineMatch[]; more: boolean } = { matches: [], more: false };
+const NO_PLACES: { ranges: Range[]; more: boolean; again: boolean } = { ranges: [], more: false, again: false };
+
+// The menu's "Export as PDF" icon: a file with the PDF mark, drawn like the menu's other icons
+function PdfIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden className={className}>
+      <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z" />
+      <path d="M14 2v4a2 2 0 0 0 2 2h4" />
+      <path d="M8.5 17.5c1.6-2.4 2.7-5 3.2-8 .6 3 2 5.2 4.3 6.4-2.8.1-5.3.6-7.5 1.6Z" />
+    </svg>
+  );
+}
 
 const backendUrl = import.meta.env.VITE_API_URL || "https://api.classgrid.in";
 const EASE = [0.22, 1, 0.36, 1] as const;
@@ -181,6 +213,23 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
   const [writing, setWriting] = useState<Set<string>>(new Set());
   const localFolder = useRef<string | null>(null); // set when the project is a folder on this computer (desktop app)
   const [changed, setChanged] = useState<Set<string>>(new Set());
+  // "Search" in the open file's menu (owner, 2026-12-25): the bar's words and switches, and what the view found
+  const [find, setFind] = useState<FindState>({ open: false, query: "", matchCase: false, wholeWord: false, regex: false });
+  const [findFocus, setFindFocus] = useState(0);
+  const [found, setFound] = useState<Found>({ of: null, count: 0, more: false, at: 0 });
+  const findRe = useMemo(() => (find.open ? findPattern(find) : null), [find.open, find.query, find.matchCase, find.wholeWord, find.regex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onFound = useCallback((of: unknown, count: number, more: boolean, at: number) => setFound({ of, count, more, at }), []);
+  const stepFind = (by: 1 | -1) => setFound((f) => (f.count ? { ...f, at: (f.at + by + f.count) % f.count } : f));
+  const goFind = useRef(false); // "Search" was just picked: the closing menu gives the cursor to the bar, not to its own button
+  const openFind = () => { goFind.current = true; setFind((f) => ({ ...f, open: true })); setFindFocus((n) => n + 1); };
+  // File Explorer's own icon for "Show in File Explorer", as this Windows draws it (desktop app)
+  const [explorerIcon, setExplorerIcon] = useState<string | null>(null);
+  useEffect(() => {
+    let off = false;
+    desktopApp()?.explorerIcon?.().then((icon) => { if (!off && icon) setExplorerIcon(icon); }).catch(() => { /* the folder icon stays */ });
+    return () => { off = true; };
+  }, []);
+  const pdfBusy = useRef(false);
 
   const load = useCallback(async () => {
     if (!projectId) return;
@@ -411,6 +460,26 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  // "Export as PDF" (desktop app): a markdown file showing as a page is saved as that page, any other text file as
+  // its code in colour with line numbers. Windows' own Save as window asks where.
+  const exportPdf = async () => {
+    const app = desktopApp();
+    const f = file;
+    if (!f || f.content === undefined || !app?.savePdf || pdfBusy.current) return;
+    pdfBusy.current = true;
+    try {
+      const page = MARKDOWN_FILE.test(f.path) && !mdCode ? boxRef.current?.querySelector<HTMLElement>("[data-md-page] article") : null;
+      const html = page ? await pdfPageOfMarkdown(page, f.path.split("/").pop() || f.path) : await pdfPageOfCode(f.path, f.content);
+      const done = await app.savePdf({ name: pdfNameOf(f.path), html });
+      const saved = done?.file;
+      if (saved) toast.success("Exported as PDF", { description: saved, action: app.showInFolder ? { label: "Show in folder", onClick: () => { void app.showInFolder!(saved); } } : undefined });
+      else if (done?.error) toast.error("Could not export the PDF");
+    } catch {
+      toast.error("Could not export the PDF");
+    } finally {
+      pdfBusy.current = false;
+    }
+  };
   const githubUrl = file && listing?.source === "github" && listing.repo
     ? `https://github.com/${listing.repo}/blob/${encodeURIComponent(listing.branch || "main").replace(/%2F/g, "/")}/${file.path.split("/").map(encodeURIComponent).join("/")}`
     : null;
@@ -420,6 +489,13 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
   if (!projectId) {
     return <Message title="No project picked" text="Pick a project above the chat input to see its files here." />;
   }
+
+  // The desktop app's own rows of the file menu: the file's full path on this computer for "Show in File Explorer"
+  // (a folder project only), and whether this app can save a PDF
+  const app = desktopApp();
+  const ownFolder = app?.showInFolder ? localFolder.current || localFolderOf(projectId) : null;
+  const explorerPath = file && ownFolder ? `${String(ownFolder).replace(/[\\/]+$/, "")}\\${file.path.replace(/\//g, "\\")}` : null;
+  const hasText = !!file && file.content !== undefined && !file.loading && !file.error;
 
   const showTree = !file || treeShown;
   // The folder list stays next to the code on a narrow pane too (it takes at most part of the width there)
@@ -492,7 +568,16 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
                 </button>
               </DropdownMenuTrigger>
               {/* (the look of the chat's own menus, StudioChatMenu.tsx: the same card, rows and icons; owner, 2026-12-25) */}
-              <DropdownMenuContent align="end" sideOffset={6} className={`w-52 ${FILE_MENU_CARD}`}>
+              <DropdownMenuContent
+                align="end"
+                sideOffset={6}
+                className={`${app ? "w-60" : "w-52"} ${FILE_MENU_CARD}`}
+                finalFocus={() => {
+                  if (!goFind.current) return true;
+                  goFind.current = false;
+                  return boxRef.current?.querySelector<HTMLElement>("[data-file-find]") || true;
+                }}
+              >
                 {file.content !== undefined && (
                   <DropdownMenuItem onClick={copy} className={FILE_MENU_ITEM}><Copy className={FILE_MENU_ICON} strokeWidth={2} /> Copy Content</DropdownMenuItem>
                 )}
@@ -500,6 +585,18 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
                   <DropdownMenuItem onClick={download} className={FILE_MENU_ITEM}><Download className={FILE_MENU_ICON} strokeWidth={2} /> Download File</DropdownMenuItem>
                 )}
                 <DropdownMenuItem onClick={copyPath} className={FILE_MENU_ITEM}><Link2 className={FILE_MENU_ICON} strokeWidth={2} /> Copy Path</DropdownMenuItem>
+                {/* (desktop app; owner, 2026-12-25: "add save pdf, show in folder and search inside the file, highlighted") */}
+                {hasText && app?.savePdf && (
+                  <DropdownMenuItem onClick={exportPdf} className={FILE_MENU_ITEM}><PdfIcon className={FILE_MENU_ICON} /> Export as PDF</DropdownMenuItem>
+                )}
+                {hasText && app && (
+                  <DropdownMenuItem onClick={openFind} className={FILE_MENU_ITEM}><Search className={FILE_MENU_ICON} strokeWidth={2} /> Search</DropdownMenuItem>
+                )}
+                {explorerPath && (
+                  <DropdownMenuItem onClick={() => { void app?.showInFolder?.(explorerPath); }} className={FILE_MENU_ITEM}>
+                    {explorerIcon ? <img src={explorerIcon} alt="" aria-hidden className="size-4" /> : <FolderOpen className={FILE_MENU_ICON} strokeWidth={2} />} Show in File Explorer
+                  </DropdownMenuItem>
+                )}
                 {githubUrl && (
                   <>
                     <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
@@ -537,9 +634,21 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
           >
             <FileTabs paths={openPaths} active={file.path} onShow={showTab} onClose={closeTab} />
             <PathBar path={file.path} projectName={projectName || "Project"} tree={tree} onOpen={openFile} />
+            {find.open && (
+              <StudioFileFindBar
+                find={find}
+                onChange={(patch) => setFind((f) => ({ ...f, ...patch }))}
+                count={found.count}
+                more={found.more}
+                at={found.at}
+                onStep={stepFind}
+                onClose={() => setFind((f) => ({ ...f, open: false }))}
+                focusKey={findFocus}
+              />
+            )}
             {file.content !== undefined && !file.loading && !file.error && MARKDOWN_FILE.test(file.path) && !mdCode
-              ? <MarkdownPage key={file.path} text={file.content} path={file.path} onOpen={openFile} folder={localFolder.current || localFolderOf(projectId)} projectId={projectId} />
-              : <CodeView file={file} projectId={projectId} />}
+              ? <MarkdownPage key={file.path} text={file.content} path={file.path} onOpen={openFile} folder={localFolder.current || localFolderOf(projectId)} projectId={projectId} findRe={findRe} found={found} onFound={onFound} />
+              : <CodeView file={file} projectId={projectId} findRe={findRe} found={found} onFound={onFound} />}
           </motion.div>
         )}
 
@@ -823,7 +932,7 @@ const isOldVersion = (e: unknown) => /dynamically imported module|Importing a mo
 // new window, never in the app's own window.
 // (pictures of a cloud project's markdown pages, read once from the server: project and path -> the picture's address)
 const cloudPictures = new Map<string, Promise<string | null>>();
-function MarkdownPage({ text, path, onOpen, folder, projectId }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null; projectId: string }) {
+function MarkdownPage({ text, path, onOpen, folder, projectId, findRe, found, onFound }: { text: string; path: string; onOpen: (path: string) => void; folder?: string | null; projectId: string } & FindProps) {
   // A path written in the page ("./logo.png", "../docs/a.md", "/README.md") as a path of the project; ".." never
   // leaves the project
   const inProject = (rel: string): string | null => {
@@ -920,9 +1029,52 @@ function MarkdownPage({ text, path, onOpen, folder, projectId }: { text: string;
     addCodeNote({ kind: "comment", path, startLine: draft.start, endLine: draft.end, text: draft.text.trim(), code: codeOf(draft.start, draft.end), projectId });
     setDraft(null);
   };
+  // "Search": the bar's words are looked for in the words the page shows, and every place is marked. The page fills
+  // in after it opens (code is coloured, charts and pictures come), so the places are read again then, and the person
+  // stays on the one they were at (`again`).
+  const [places, setPlaces] = useState(NO_PLACES);
+  useEffect(() => {
+    const root = boxRef.current?.querySelector<HTMLElement>("article");
+    if (!findRe || !root) { setPlaces(NO_PLACES); return; }
+    let timer = 0;
+    const read = (again: boolean) => { timer = 0; setPlaces({ ...rangesInPage(root, findRe, FIND_MOST), again }); };
+    read(false);
+    const watch = new MutationObserver(() => { if (!timer) timer = window.setTimeout(() => read(true), 150); });
+    watch.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["open"] });
+    return () => { watch.disconnect(); if (timer) clearTimeout(timer); };
+  }, [findRe, text]);
+  const placeAt = found.of === places.ranges ? found.at : -1;
+  const lastPlace = useRef(0);
+  if (placeAt >= 0) lastPlace.current = placeAt;
+  const placeShown = useRef<Range | null>(null); // the place the page was last moved to
+  useLayoutEffect(() => {
+    const { ranges, more, again } = places;
+    const box = boxRef.current;
+    let start = 0;
+    if (again) {
+      start = Math.min(lastPlace.current, Math.max(ranges.length - 1, 0));
+      placeShown.current = ranges[start] || null; // (the page only filled in: it is not moved)
+    } else if (box && ranges.length) {
+      // the first place at or below the top of what is in view (the places are in the page's order)
+      const top = box.getBoundingClientRect().top;
+      let lo = 0, hi = ranges.length;
+      while (lo < hi) { const mid = (lo + hi) >> 1; if (ranges[mid]!.getBoundingClientRect().bottom <= top) lo = mid + 1; else hi = mid; }
+      start = lo < ranges.length ? lo : 0;
+    }
+    onFound(ranges, ranges.length, more, start);
+  }, [places, onFound]);
+  useLayoutEffect(() => {
+    const { ranges } = places;
+    const box = boxRef.current;
+    if (!box || !ranges.length) { clearFind(); return; }
+    const now = placeAt >= 0 ? ranges[placeAt] || null : null;
+    paintFind(now ? ranges.filter((r) => r !== now) : ranges, now);
+    if (now && placeShown.current !== now) { showRange(box, now); placeShown.current = now; }
+  }, [places, placeAt]);
+  useLayoutEffect(() => () => clearFind(), []);
   const smallBtn = "h-7 px-3 rounded-md border border-border text-[12px] text-foreground hover:bg-secondary transition-colors disabled:opacity-50 disabled:pointer-events-none";
   return (
-    <div ref={boxRef} onMouseUp={readSelection} className="relative flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
+    <div ref={boxRef} data-md-page onMouseUp={readSelection} className="relative flex-1 min-h-0 overflow-auto bg-white dark:bg-[#1e1e1e] px-8 py-6">
       <StudioMarkdownBody text={text} mdx={/\.mdx$/i.test(path)} onOpenFile={(rel) => { const p = inProject(rel); if (p) onOpen(p); }} pictureUrl={pictureUrl} />
       {/* The small bar over selected words, the same as over selected lines in the code view */}
       <AnimatePresence>
@@ -975,7 +1127,7 @@ function MarkdownPage({ text, path, onOpen, folder, projectId }: { text: string;
   );
 }
 
-function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
+function CodeView({ file, projectId, findRe, found, onFound }: { file: OpenFile; projectId: string } & FindProps) {
   const reduce = useReducedMotion();
   // Shiki colours code with VS Code's own rules and its Dark+ / Light+ themes; it loads only when a file opens
   const [oldVersion, setOldVersion] = useState(false);
@@ -1150,6 +1302,45 @@ function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
     ...(from > 0 ? [{ s: from, e: to, soft: false }] : []),
   ];
   const gutterW = `calc(${String(lines).length}ch + 1.75rem)`;
+
+  // "Search": the bar's words are looked for in the file's own lines (a long file has only the lines near the view on
+  // the page), and the places that are on the page are marked. It starts at the first place at or below the top of
+  // the view.
+  const { matches: findMatches, more: findMore } = useMemo(() => (findRe ? findInLines(textRows, findRe) : NO_LINES), [findRe, textRows]);
+  const findAt = found.of === findMatches ? found.at : -1;
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    let start = box && findMatches.length ? firstMatchFrom(findMatches, Math.floor(box.scrollTop / 20)) : 0;
+    if (start >= findMatches.length) start = 0;
+    onFound(findMatches, findMatches.length, findMore, start);
+  }, [findMatches, findMore, onFound]);
+  const findShown = useRef<LineMatch | null>(null); // the place the view was last moved to
+  const chunkKey = chunks.map(([s, e]) => `${s}-${e}`).join(",");
+  const nearView = some ? view : null; // (a long file draws other lines as it is scrolled: they are marked then)
+  useLayoutEffect(() => {
+    const box = scrollRef.current;
+    if (!box || !findMatches.length) { clearFind(); return; }
+    const all: Range[] = [];
+    let now: Range | null = null;
+    for (const block of box.querySelectorAll<HTMLElement>("[data-code-start]")) {
+      const first = Number(block.dataset.codeStart) - 1;
+      const got = rangesInCode(block, first, findMatches, firstMatchFrom(findMatches, first), findAt);
+      for (const r of got.all) all.push(r);
+      if (got.now) now = got.now;
+    }
+    paintFind(all, now);
+    const m = findAt >= 0 ? findMatches[findAt] : undefined;
+    if (!m || findShown.current === m) return;
+    // Its line first, by counting (20px a line, as above: in a long file the line may not be on the page yet; this
+    // runs again once the view has drawn it), then the place inside the line
+    const line = m.line + 1;
+    const chunk = [...box.querySelectorAll<HTMLElement>("[data-chunk]")].reverse().find((el) => Number(el.dataset.chunk) <= line);
+    const top = chunk ? chunk.offsetTop + (line - Number(chunk.dataset.chunk)) * 20 : 8 + (line - 1) * 20;
+    if (top < box.scrollTop + 8 || top + 20 > box.scrollTop + box.clientHeight - 8) box.scrollTop = Math.max(0, top - box.clientHeight / 3);
+    if (now) { showRange(box, now, box.querySelector<HTMLElement>("[data-gutter]")?.offsetWidth || 0); findShown.current = m; }
+  }, [findMatches, findAt, coloured, theme, nearView, chunkKey, file.content, file.path, file.loading, file.error]);
+  useLayoutEffect(() => () => clearFind(), []);
+
   const smallBtn = "h-7 px-3 rounded-md border border-border text-[12px] text-foreground hover:bg-secondary transition-colors disabled:opacity-50 disabled:pointer-events-none";
   const textBtn = "h-7 px-2.5 rounded-md text-[12px] text-muted-foreground hover:text-foreground hover:bg-black/[0.05] dark:hover:bg-white/[0.06] transition-colors";
   const card = "max-w-[640px] rounded-lg border border-black/10 dark:border-white/[0.08] bg-white dark:bg-[#252526] shadow-sm p-2 font-sans text-[13px] leading-normal flex flex-col gap-2";
@@ -1207,7 +1398,7 @@ function CodeView({ file, projectId }: { file: OpenFile; projectId: string }) {
                     {marks.filter((m) => m.e >= s && m.s <= e).map((m, i) => (
                       <div key={i} aria-hidden className={`pointer-events-none absolute left-0 right-0 ${m.soft ? "bg-[#264f78]/[0.12] dark:bg-[#264f78]/25" : "bg-[#264f78]/25 dark:bg-[#264f78]/40"}`} style={{ top: (Math.max(m.s, s) - s) * 20, height: (Math.min(m.e, e) - Math.max(m.s, s) + 1) * 20 }} />
                     ))}
-                    <div className="sticky left-0 shrink-0 pl-3 pr-4 text-right text-[#237893] dark:text-[#6e7681] select-none bg-white dark:bg-[#1e1e1e]" style={{ minWidth: gutterW }}>
+                    <div data-gutter className="sticky left-0 shrink-0 pl-3 pr-4 text-right text-[#237893] dark:text-[#6e7681] select-none bg-white dark:bg-[#1e1e1e]" style={{ minWidth: gutterW }}>
                       {Array.from({ length: Math.max(ve - vs + 1, 0) }, (_, i) => <div key={vs + i} className={from && vs + i >= from && vs + i <= to ? "text-foreground" : undefined}>{vs + i}</div>)}
                     </div>
                     {colourOk
