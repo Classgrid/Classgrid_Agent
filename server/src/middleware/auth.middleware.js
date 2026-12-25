@@ -82,6 +82,7 @@ import { liftEndedBlock } from "../utils/account-block.js";
 import { isOwnerEmail } from "../utils/owner-emails.js";
 import { sessionState, legacyTokenState, touchSession, noteLegacyUse, nameSessionIfUnnamed, sessionCheckAnswer, DEVICE_TICKET_PURPOSE } from "../services/user-session.service.js";
 import { dueToNote } from "../utils/last-seen.js";
+import { requestTokens } from "../utils/request-tokens.js";
 
 const JWT_SECRET = getJwtSecret();
 
@@ -214,17 +215,20 @@ const checkNotMade = (res) => {
 };
 
 export const isAuthenticated = async (req, res, next) => {
-    let token;
-
-    if (req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
-        token = req.headers.authorization.split(" ")[1];
-    } else if (req.cookies && (req.cookies.token || req.cookies.jwt)) {
-        token = req.cookies.token || req.cookies.jwt;
-    }
-
-    if (!token || token === "null" || token === "undefined") {
+    // The header's token first, then the cookie's when it is another one (utils/request-tokens.js)
+    const [token, spare = null] = requestTokens(req);
+    if (!token) {
         return res.status(401).json({ message: "Not authenticated" });
     }
+    return signInWith(token, spare, req, res, next);
+};
+
+// One token through every check. spare: the request's other token (the cookie's, when the header carried one too), tried
+// in the same way, once, when this one is dead by itself: broken or run out, its sign-in logged out, issued before a
+// password change, naming nobody. Never for a refusal that is about the account (blocked, a lock, onboarding) or for a
+// check that couldn't be made: those answer as they are.
+async function signInWith(token, spare, req, res, next) {
+    const dead = (body) => (spare ? signInWith(spare, null, req, res, next) : res.status(401).json(body));
 
     // The token is checked first and by itself, before anything that can fail for another reason (owner, 2026-12-08).
     // The apps take any 401 as "this sign-in is dead" and throw the sign-in away (the phone clears the token, the
@@ -238,14 +242,14 @@ export const isAuthenticated = async (req, res, next) => {
         decoded = jwt.verify(token, JWT_SECRET);
     } catch (err) {
         console.error("Auth Middleware Error:", err.message);
-        if (isTokenError(err)) return res.status(401).json({ message: "Token invalid" });
+        if (isTokenError(err)) return dead({ message: "Token invalid" });
         return checkNotMade(res);
     }
 
     try {
         // A refused sign-in's ticket (it only lists and logs out devices, routes/auth.routes.js) is never a login
         if (decoded?.purpose === DEVICE_TICKET_PURPOSE) {
-            return res.status(401).json({ message: "Token invalid" });
+            return dead({ message: "Token invalid" });
         }
 
         // Ensure DB is connected (critical for serverless cold starts)
@@ -286,6 +290,7 @@ export const isAuthenticated = async (req, res, next) => {
                 isProvisional: true
             };
             req.effectiveOrganizationId = decoded.orgId;
+            req.authToken = token;
             return next();
         }
 
@@ -313,7 +318,7 @@ export const isAuthenticated = async (req, res, next) => {
             // that change and save req.user keep working)
             const userRow = await userRowP;
             if (!userRow) {
-                return res.status(401).json({ message: "User no longer exists" });
+                return dead({ message: "User no longer exists" });
             }
             const user = User.hydrate(userRow);
 
@@ -321,12 +326,15 @@ export const isAuthenticated = async (req, res, next) => {
             // 401. When the check itself couldn't be made: 503, so the app doesn't log the person out for it.
             const sessionAnswer = sessionP ? sessionCheckAnswer(await sessionP) : null;
             if (sessionAnswer) {
+                if (sessionAnswer.status === 401) return dead(sessionAnswer.body);
                 return res.status(sessionAnswer.status).json(sessionAnswer.body);
             }
 
             // Password change, global lock / maintenance, user status and organization status checks
+            // (the 401 is the token's own: it was issued before the password changed)
             const block = await getUserAccessBlock(user, { issuedAtMs: decoded.iat * 1000, settings });
             if (block) {
+                if (block.status === 401) return dead(block.body);
                 return res.status(block.status).json(block.body);
             }
 
@@ -375,6 +383,8 @@ export const isAuthenticated = async (req, res, next) => {
         req.authRememberMe = decoded.rememberMe === true;
         // Signed in from the Classgrid extension (Classgrid Code, VS Code, Cursor): auth.controller.js generateEditorToken
         req.editorClient = decoded.client === "editor";
+        // The token that signed this request in: not always the header's (utils/request-tokens.js signedInToken)
+        req.authToken = token;
 
         next();
     } catch (err) {
@@ -383,10 +393,10 @@ export const isAuthenticated = async (req, res, next) => {
         // timed out or threw, anything unexpected. Never a 401: the person is still signed in.
         // (one thing here is the token's own fault: an id in it that is no id at all, which the read refuses before
         // it asks the database. That token names nobody, so it stays the 401 it always was.)
-        if (err?.name === "CastError") return res.status(401).json({ message: "Token invalid" });
+        if (err?.name === "CastError") return dead({ message: "Token invalid" });
         return checkNotMade(res);
     }
-};
+}
 
 /**
  * Returns the effective role for permission checks.

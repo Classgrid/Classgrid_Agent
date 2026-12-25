@@ -42,8 +42,9 @@ async function ownSiteOnly(req, res, next) {
 router.get("/", isAuthenticated, async (req, res) => {
     try {
         // (the token of this request: an older token without a sid finds its own row by it, for "This device")
+        // (the token the request was signed in with: the cookie's when the header's was dead, auth.middleware.js)
         const auth = String(req.headers.authorization || "");
-        const token = auth.startsWith("Bearer ") ? auth.slice(7) : (req.cookies?.token || req.cookies?.jwt || "");
+        const token = req.authToken || (auth.startsWith("Bearer ") ? auth.slice(7) : (req.cookies?.token || req.cookies?.jwt || ""));
         res.json(await listDevices(req.user, req.authSid || null, req.authSid ? "" : token));
     } catch (error) {
         console.error("LIST DEVICES ERROR:", error.message);

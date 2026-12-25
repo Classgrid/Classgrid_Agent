@@ -141,7 +141,7 @@ router.get("/chats/:id/file/download", isAuthenticated, async (req, res) => {
     const id = await ownChat(req, res);
     if (!id) return;
     try {
-        const { name, mime, buf } = await fileDownload(req.user, id, req.query.path, req.headers.authorization);
+        const { name, mime, buf } = await fileDownload(req.user, id, req.query.path, req.authToken ? `Bearer ${req.authToken}` : req.headers.authorization);
         res.setHeader("Content-Type", mime);
         res.setHeader("Content-Disposition", `attachment; filename*=UTF-8''${encodeURIComponent(name)}`);
         res.send(buf);

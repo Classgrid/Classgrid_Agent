@@ -78,6 +78,7 @@ import { checkAndRegisterDevice, getDeviceFingerprint } from "../services/device
 import { liftEndedBlock } from "../utils/account-block.js";
 import { signUserToken, renewUserToken, nameSessionIfUnnamed, adoptLegacyToken, revokeSid, afterSessionEnded, isDeviceLimitError, deviceLimitBody, renewalKind, tokenStillSignedIn } from "../services/user-session.service.js";
 import { fromWebsite, signInLifetime, signInCookieMs } from "../utils/sign-in-lifetime.js";
+import { signedInToken } from "../utils/request-tokens.js";
 import { getUserAccessBlock } from "../middleware/auth.middleware.js";
 
 export async function uploadBase64ToS3(base64String, folder, filenamePrefix) {
@@ -2409,12 +2410,9 @@ export const facultyActivate = async (req, res) => {
     }
 };
 
-// A request's login token: the Bearer token first, then the cookie, like the auth middleware ("" when none)
-const requestToken = (req) => {
-    const auth = String(req.headers.authorization || "");
-    const token = auth.startsWith("Bearer ") ? auth.split(" ")[1] || "" : (req.cookies?.token || req.cookies?.jwt || "");
-    return !token || token === "null" || token === "undefined" ? "" : token;
-};
+// A request's login token: the one the auth middleware signed the request in with (the cookie's when the header's was
+// dead), else the Bearer token first, then the cookie ("" when none): utils/request-tokens.js
+const requestToken = (req) => signedInToken(req);
 
 // The sign-in (sid) a request's token names. null for a token without one (signed before sign-in rows existed), an
 // expired or a wrong token.

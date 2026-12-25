@@ -6452,8 +6452,12 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             const url = `http://127.0.0.1:${port}/api/ai/generate-image`;
 
                             // Extract token from headers or cookies to ensure internal fetch passes authentication
+                            // (first the token this request was signed in with: the cookie's when the header's was dead,
+                            // middleware/auth.middleware.js)
                             let token = '';
-                            if (req.headers.authorization) {
+                            if (req.authToken) {
+                                token = `Bearer ${req.authToken}`;
+                            } else if (req.headers.authorization) {
                                 token = req.headers.authorization;
                             } else if (req.cookies && (req.cookies.token || req.cookies.jwt)) {
                                 token = `Bearer ${req.cookies.token || req.cookies.jwt}`;
@@ -6509,7 +6513,8 @@ You work on the user's own Windows computer through their Classgrid desktop app,
                             const port = process.env.PORT || 3000;
                             const url = `http://127.0.0.1:${port}/api/ai/generate-image`;
                             let token = '';
-                            if (req.headers.authorization) token = req.headers.authorization;
+                            if (req.authToken) token = `Bearer ${req.authToken}`; // (the token this request was signed in with)
+                            else if (req.headers.authorization) token = req.headers.authorization;
                             else if (req.cookies && (req.cookies.token || req.cookies.jwt)) token = `Bearer ${req.cookies.token || req.cookies.jwt}`;
                             const resData = await fetch(url, {
                                 method: 'POST',
