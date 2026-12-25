@@ -1,6 +1,5 @@
 import { getSocket } from "@/lib/socketClient";
 import { RESCUE_SOCKET_PATH, isMainDown } from "@/lib/rescue";
-import { voiceLog } from "./editorSound";
 
 /**
  * The live voice line in the desktop app (the phone's lib/voice/liveVoice.ts; server: services/voice-live.service.js
@@ -80,13 +79,9 @@ const clean = (c: LiveChoices) => ({
 
 /** Opens the line, or null when this talk goes on turn by turn. onClosed(reason) once if the line ends by itself. */
 export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent) => void, onClosed: (reason: string) => void): Promise<LiveVoice | null> {
-  // (inside an editor each reason is written to the editor's log: voiceLog)
-  const no = (why: string) => { voiceLog(`live line not opened: ${why}`); return null; };
   const socket = getSocket();
-  if (!socket) return no("no socket");
-  if (isMainDown()) return no("the main server is marked down");
-  if (!(await connected(socket)) || !socket.id) return no("the socket is not connected");
-  if (String((socket.io as unknown as { opts?: { path?: string } })?.opts?.path || "") === RESCUE_SOCKET_PATH) return no("the socket is on the rescue server"); // (the rescue server holds no live talk)
+  if (!socket || isMainDown() || !(await connected(socket)) || !socket.id) return null;
+  if (String((socket.io as unknown as { opts?: { path?: string } })?.opts?.path || "") === RESCUE_SOCKET_PATH) return null; // (the rescue server holds no live talk)
   let ticket = "";
   const abort = new AbortController();
   const timer = window.setTimeout(() => abort.abort(), OPEN_WAIT_MS);
@@ -99,16 +94,16 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
       body: JSON.stringify({ socketId: socket.id, language: choices.language || "" }),
       signal: abort.signal,
     });
-    if (!res.ok) return no(`the server answered ${res.status}`);
+    if (!res.ok) return null;
     const body = await res.json();
-    if (!body?.live || typeof body.ticket !== "string") return no(`the server said no (${String(body?.reason || "no reason")})`);
+    if (!body?.live || typeof body.ticket !== "string") return null;
     ticket = body.ticket;
-  } catch (e) {
-    return no(`the request failed (${e instanceof Error ? e.name + ": " + e.message : e})`);
+  } catch {
+    return null;
   } finally {
     window.clearTimeout(timer);
   }
-  if (!socket.connected) return no("the socket dropped before the start");
+  if (!socket.connected) return null;
   const ack = await new Promise<{ ok?: boolean } | null>((resolve) => {
     try {
       // desktop: the talking lane; voiceAudio "mp3": each sentence's voice as one compressed file, an eighth of the
@@ -121,8 +116,7 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
       socket.timeout(OPEN_WAIT_MS).emit("voice:start", { ticket, desktop: true, pieces: true, voiceAudio: "mp3", ownHold: true, ...clean(choices) }, (err: unknown, answer: { ok?: boolean }) => resolve(err ? null : answer));
     } catch { resolve(null); }
   });
-  if (!ack?.ok) return no(`voice:start was not accepted (${ack ? JSON.stringify(ack).slice(0, 200) : "no answer"})`);
-  voiceLog("live line opened");
+  if (!ack?.ok) return null;
 
   let open = true;
   const shut = (reason: string | null) => {

@@ -4770,10 +4770,14 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     })(),
     chat: chatSwitchCount,
     chatId: sessionId ?? null,
-    // (what is said goes after the newest message, also while the chat's answer is still being written: above that
-    // answer the spoken lines were off the top of the screen once it grew taller than the window, so what Classgrid
-    // said during the work was not seen until the work ended; owner, 2026-12-25)
-    lastId: messages[messages.length - 1]?.id ?? null,
+    // (while the chat's answer is still being written, what is said goes above it, so the answer stays last on the
+    // screen and is not pushed up under the spoken lines; owner, 2026-12-25)
+    lastId: (() => {
+      const last = messages[messages.length - 1];
+      if (!last) return null;
+      if (isGenerating && last.role === "assistant") return messages[messages.length - 2]?.id ?? null;
+      return last.id ?? null;
+    })(),
     model: selectedModel,
     blocked: !!chatEnded,
     send: (text: string) => { void askQuestion(text, { files: [], pasted: [] }); },

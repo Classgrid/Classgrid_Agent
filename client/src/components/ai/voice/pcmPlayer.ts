@@ -8,8 +8,6 @@
  * farLevel() is how loud the voice coming out of the speakers is right now: the microphone hears that voice too, and
  * bargeGate.ts needs it to tell the person from it.
  */
-import { editorContext } from "./editorSound";
-
 export type PcmPlayer = {
   /**
    * onStart: called when this piece begins to be heard, with its length in seconds (0 when it could not be
@@ -67,7 +65,6 @@ const bytesOf = (data: string): Uint8Array => {
 
 export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?: () => void): PcmPlayer {
   let ctx: AudioContext | null = null;
-  let own = true; // (false: the editor's shared clock, which is never closed here)
   let nextAt = 0;
   let sources = new Set<AudioBufferSourceNode>();
   let on = false;
@@ -102,10 +99,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
   };
   const context = () => {
     if (!ctx || ctx.state === "closed") {
-      // (inside an editor: the clock started in the click on the voice button, see editorSound.ts)
-      const shared = editorContext();
-      ctx = shared ?? new AudioContext();
-      own = !shared;
+      ctx = new AudioContext();
       nextAt = 0;
       // (made while the voice is paused for the person: it stays silent until resume() or stop())
       if (held) void ctx.suspend().catch(() => undefined);
@@ -163,7 +157,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
     },
     close() {
       this.stop();
-      if (own) void ctx?.close().catch(() => undefined);
+      void ctx?.close().catch(() => undefined);
       ctx = null;
     },
     // (a sentence being decoded is voice that is about to be heard)
