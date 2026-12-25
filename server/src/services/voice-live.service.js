@@ -300,6 +300,11 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     };
     const cutIn = (text) => {
         if (closed || !set.desktop || set.muted) return false;
+        // (words so far with nobody speaking: the live words' last guess at a turn that is already heard, or a word
+        // made of silence ("Oh.", "What?", "Hello."). Owner's test, 2026-12-25 3 am: five answers in a row were
+        // dropped by such a word a second after his turn, and he waited a minute for an answer that never came.
+        // Sonic says when the person begins; the short moment an app sent is theirs to be heard in, too)
+        if (!personSpeaking && !shortLive()) return false;
         if (!((running && !running.stopped) || held || echoRisk(ECHO_AFTER_MS) || shortLive())) return false;
         if (appPauses() ? comesBack(text) : ownWords(text)) { echoNoted(text, "words so far"); return false; }
         log(`interrupt sent (words so far) ${clip(text)}`);
@@ -356,6 +361,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         const soFar = String(text || "").replace(/\s+/g, " ").trim().slice(0, MAX_HEARD_CHARS);
         if (!soFar || NO_WORDS.test(soFar)) return;
         cutIn(soFar);
+        // (the desktop app: a word with nobody speaking is not shown either. Owner's test, 2026-12-25 8:36 am: "Can I-"
+        // came three seconds after his turn, no words followed, and the app stood on "Hearing you" for minutes)
+        if (set.desktop && !personSpeaking && !shortLive()) return;
         if (echoRisk(300) && !held) return;
         if (comesBack(soFar)) return;
         send({ type: "partial", text: [...pending.map((p) => p.heard), soFar].join(" ").slice(0, MAX_HEARD_CHARS) });

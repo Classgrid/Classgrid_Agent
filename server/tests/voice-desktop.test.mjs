@@ -401,6 +401,64 @@ test("the app paused its voice for the person: their first words drop the answer
     quiet.talk.close();
 });
 
+test("words so far with nobody speaking stop nothing: the live words' late guess after a turn does not drop its answer", async () => {
+    let writing = null;
+    const t = talkWith({
+        choices: { desktop: true, ownHold: true },
+        answer: ({ line }) => new Promise((done) => { writing = () => { line.write({ type: "text", delta: "Sure." }); line.end(); done(); }; }),
+    });
+    t.ears().onSpeechStart();
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("god who loves all");
+    await sleep(20);
+    assert.equal(t.turns.length, 1);
+    // (the answer is being written; the live words give one more word for the turn that is already heard)
+    const before = t.types().filter((x) => x === "interrupt").length;
+    t.ears().onPartial("What?");
+    assert.equal(t.types().filter((x) => x === "interrupt").length, before, "nobody is speaking: nothing is stopped");
+    assert.equal(t.turns[0].closed, false, "the answer is still being written");
+    // The person really speaks over it: Sonic says they began, and their first word stops it
+    t.ears().onSpeechStart();
+    t.ears().onPartial("wait");
+    assert.equal(t.types().filter((x) => x === "interrupt").length, before + 1);
+    assert.equal(t.turns[0].closed, true);
+    writing?.();
+    t.talk.close();
+});
+
+test("a live word with nobody speaking is neither acted on nor shown: the app does not stand on \"Hearing you\" for a word nobody said", async () => {
+    let words = null;
+    const openLiveWords = ({ onWords }) => {
+        const mine = { audio() {}, cut() {}, close() {}, alive: () => true, seconds: () => 0 };
+        words = (text) => onWords(text);
+        return mine;
+    };
+    let writing = null;
+    const t = talkWith({
+        choices: { desktop: true, ownHold: true },
+        answer: ({ line }) => new Promise((done) => { writing = () => { line.write({ type: "text", delta: "Sure." }); line.end(); done(); }; }),
+        more: { openLiveWords },
+    });
+    t.ears().onSpeechStart();
+    t.ears().onSpeechEnd();
+    t.ears().onHeard("create one artifact");
+    await sleep(20);
+    const count = (type) => t.types().filter((x) => x === type).length;
+    const interrupts = count("interrupt"), partials = count("partial");
+    // (the live words still hear for a moment after the turn, and give a word)
+    words("Can I-");
+    assert.equal(count("interrupt"), interrupts, "the answer is not stopped");
+    assert.equal(count("partial"), partials, "and the word is not shown");
+    assert.equal(t.turns[0].closed, false);
+    // The person really speaks on: Sonic says so, and their words are shown and stop the answer
+    t.ears().onSpeechStart();
+    words("Can I ask");
+    assert.equal(count("interrupt"), interrupts + 1);
+    assert.equal(count("partial"), partials + 1);
+    writing?.();
+    t.talk.close();
+});
+
 test("the app's pause never lasts: a sound that does not end plays the voice on after eight seconds", async () => {
     const t = ownHoldTalk();
     t.ears().onHeard("what is the capital of japan");
