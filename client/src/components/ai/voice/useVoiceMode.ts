@@ -111,7 +111,7 @@ const TRANSCRIBE_MS = 30_000;
 const NOT_SENT_MS = 5_000;
 const PIECE_SAMPLES = 1600; // 100 ms at 16 kHz
 const FRAME_S = 0.02;
-const KEPT_FRAMES = 12; // the microphone's last quarter second while the voice plays: the person's first word is in it
+const KEPT_FRAMES = 20; // the microphone's last 0.4 s while the voice plays: the person's first word is in it (the gate takes a quarter second to know)
 const KEPT_CHECKING = 60; // ... and all of the moment in which a pause is being checked
 const TAIL_S = 0.1; // a stopped voice is still heard this long (the room, the microphone's own delay), and the sound card's delay more
 const HOLD_LOST_MS = 10_000; // the server never said what a pause was for (it does within 8 s): the voice plays on
@@ -478,8 +478,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       case "resume":
         // (a pause of this app's own that is still being checked is the gate's to end, not the server's)
         if (checking.current) return;
-        // (there were no words in what this app paused for: the voice plays on)
-        if (holding.current) endHold();
+        // (there were no words in what this app paused for: the voice plays on, and is not paused again for a moment)
+        if (holding.current) { endHold(); gate.current?.settle(); }
         player.current?.resume();
         return;
       case "interrupt":
@@ -519,7 +519,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
           if (sentence && !shownText.current.includes(sentence)) showSaid(`${shownText.current}${shownText.current ? " " : ""}${sentence}`);
         };
         if (e.failed || !e.data) { reveal(); return; }
-        player.current?.push(e.data, e.sampleRate || 24000, (e.part ?? 0) === 0 ? reveal : undefined);
+        player.current?.push(e.data, e.sampleRate || 24000, (e.part ?? 0) === 0 ? reveal : undefined, e.encoding);
         return;
       }
       case "handoff": {

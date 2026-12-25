@@ -5,12 +5,13 @@
 // a short word, a knock, or the voice itself; the voice plays on and the server hears that moment).
 // Checked:
 //   - the answer's own voice alone is never taken for the person, with good and with no echo cancelling
-//   - the person speaking over it pauses the voice within a fifth of a second and is known half a second in, also
-//     in a pause of the answer's voice, also when their word begins softly, also a short "stop"
+//   - the person speaking over it pauses the voice within about 0.3 s and is known 0.6 s in, also in a pause of the
+//     answer's voice, also when their word begins softly, also a short "stop"; a sound under a quarter second never
+//     touches the voice
 //   - with no echo cancelling the person must be clearly louder than the speakers (the stated limit)
 //   - the speakers turned up in the middle: a few short pauses, never taken for the person
-//   - something short once does not change the gate (it may have been the person's word); twice in a few seconds does,
-//     unless the server found the person's words in the first
+//   - something short does not change the gate (it may have been the person's word); for a second after it the
+//     voice is not paused again, unless the server found the person's words in it
 //   - speakers that are heard later than the sound card says: the gate measures it and waits that long
 //   - a short knock is not the person; a loud room that pauses the voice once does not pause it again
 //   - the first half second of voice in a talk only teaches, and a person still talking then is not shut out after
@@ -71,6 +72,7 @@ function run(gate, played, { share = () => 0.05, room = () => 30, person = () =>
     said.push(w);
     if (words) break;
     for (let i = 0; i < 75; i++) { out[w] = 0; gate.heard(mic()); w++; }
+    gate.settle();
   }
   return { paused, person: said, own };
 }
@@ -85,35 +87,39 @@ test("the answer's own voice alone is never the person: good echo cancelling, po
   }
 });
 
-test("the person speaks over the voice: it is paused within a fifth of a second and known to be them within half", () => {
+test("the person speaks over the voice: it is paused within about 0.3 s and known to be them within 0.6 s", () => {
   for (const share of [0.01, 0.05, 0.2]) {
     const r = run(new BargeGate(), voice(600), { share: () => share, person: (t) => (t >= 400 && t < 440 ? 5000 : 0) });
     assert.equal(r.person.length, 1, `once (share ${share}: ${JSON.stringify(r)})`);
-    assert.ok(r.paused[0] >= 400 && r.paused[0] <= 410, `paused within 0.2 s of their first sound (frame ${r.paused[0]})`);
-    assert.ok(r.person[0] <= 425, `known within 0.5 s (frame ${r.person[0]})`);
+    assert.ok(r.paused[0] >= 400 && r.paused[0] <= 416, `paused within 0.32 s of their first sound (frame ${r.paused[0]})`);
+    assert.ok(r.person[0] <= 432, `known within 0.64 s (frame ${r.person[0]})`);
     assert.deepEqual(r.own, []);
   }
 });
 
-test("a short word pauses the voice and is handed on, however short; a pause in the answer's voice hides nothing", () => {
-  // ("stop", "no": 0.12 to 0.4 s. Long enough to go on after the voice is silent: the person. Shorter: something short,
-  //  which the server hears)
-  for (const frames of [6, 8, 10, 12, 15, 20]) {
+test("a sound under a quarter second never touches the voice; a short word pauses it and is handed on; a pause in the answer's voice hides nothing", () => {
+  // (a click, a breath, a burst of the voice itself: 0.12 to 0.2 s)
+  for (const frames of [6, 8, 10]) {
+    const r = run(new BargeGate(), voice(600), { person: (t) => (t >= 300 && t < 300 + frames ? 4000 : 0) });
+    assert.deepEqual(r.paused, [], `${frames} frames: ${JSON.stringify(r)}`);
+  }
+  // ("stop", "no wait": 0.3 to 0.5 s. Long enough to go on after the voice is silent: the person. Shorter: something
+  //  short, which the server hears)
+  for (const frames of [14, 16, 20, 25]) {
     const r = run(new BargeGate(), voice(600), { person: (t) => (t >= 300 && t < 300 + frames ? 4000 : 0) });
     assert.equal(r.paused.length, 1, `${frames} frames: ${JSON.stringify(r)}`);
-    assert.ok(r.paused[0] <= 308, `paused within 0.16 s (frame ${r.paused[0]})`);
+    assert.ok(r.paused[0] <= 316, `paused within 0.32 s (frame ${r.paused[0]})`);
     assert.equal(r.person.length + r.own.length, 1);
   }
-  // Said again and again, each one short: the first two are handed on; the gate is not told they were the person's
-  // until the server finds their word
-  const again = run(new BargeGate(), voice(900), { person: (t) => (t >= 300 && t % 100 < 8 ? 4000 : 0), shortIsPerson: true });
-  assert.equal(again.own.length, 1, JSON.stringify(again));
+  // Said again and again, each one short: the first is handed on, and the server finds their word in it
+  const again = run(new BargeGate(), voice(900), { person: (t) => (t >= 300 && t % 100 < 15 ? 4000 : 0), shortIsPerson: true });
+  assert.equal(again.person.length + again.own.length, 1, JSON.stringify(again));
   // The voice is silent for a second in the middle; the person speaks in that second
   const played = voice(600).map((v, t) => (t >= 300 && t < 350 ? 0 : v));
   // (0.3 s is handed on as something short; 0.5 s is known to be them)
   const inPause = run(new BargeGate(), played, { person: (t) => (t >= 330 && t < 345 ? 2500 : 0) });
   assert.equal(inPause.person.length + inPause.own.length, 1, JSON.stringify(inPause));
-  assert.ok(inPause.paused[0] >= 330 && inPause.paused[0] <= 340);
+  assert.ok(inPause.paused[0] >= 330 && inPause.paused[0] <= 346);
   const longer = run(new BargeGate(), played, { person: (t) => (t >= 330 && t < 355 ? 2500 : 0) });
   assert.equal(longer.person.length, 1, JSON.stringify(longer));
 });
@@ -149,29 +155,36 @@ test("the speakers are turned up in the middle of an answer: a few short pauses,
   }
 });
 
-test("something short once changes nothing; twice in a few seconds is the voice itself, unless the server found the person's words", () => {
-  const knock = (t) => (t >= 300 && t < 306 ? 5000 : 0);
-  // One short sound: the gate stands as it stood (the same word a moment later pauses the voice again)
+test("something short changes nothing in the gate; for a second after it the voice is not paused again, unless the server found the person's words", () => {
+  const short = (at) => (t) => (t >= at && t < at + 14 ? 5000 : 0);
+  // One short sound: the share stands as it stood (it is never lifted for it)
   const once = new BargeGate();
-  const a = run(once, voice(400), { person: knock });
+  const a = run(once, voice(400), { person: short(300) });
   assert.equal(a.own.length, 1, JSON.stringify(a));
   const before = once.numbers().share;
   const one = new BargeGate();
   run(one, voice(400), {});
   assert.ok(Math.abs(before - one.numbers().share) < 0.02, `the share is as without it (${before})`);
-  // Two within three seconds: the share is lifted
-  const twice = new BargeGate();
-  const both = run(twice, voice(372), { person: (t) => ((t >= 300 && t < 306) || (t >= 380 && t < 386) ? 5000 : 0) });
-  assert.equal(both.own.length, 2, JSON.stringify(both));
-  assert.ok(twice.numbers().share >= 0.15, `lifted (${JSON.stringify(twice.numbers())})`);
-  // ... but not when the server found the person's word in the first
+  // Sound again within the second after it (the echo cancelling finding the voice again): the voice is not paused
+  const soon = new BargeGate();
+  const both = run(soon, voice(600), { person: (t) => ((t >= 300 && t < 314) || (t >= 330 && t < 350) ? 5000 : 0) });
+  assert.equal(both.paused.length, 1, JSON.stringify(both));
+  // ... and it did not make the gate deaf: the person, three seconds later, pauses the voice and is known
+  const later = run(soon, voice(600, 3), { person: (t) => (t >= 150 && t < 190 ? 3000 : 0) });
+  assert.equal(later.person.length, 1, JSON.stringify(later));
+  assert.ok(later.paused[0] <= 166, `within 0.32 s (frame ${later.paused[0]})`);
+  // A second after it the voice can be paused again
+  const again = new BargeGate();
+  const two = run(again, voice(600), { person: (t) => ((t >= 300 && t < 314) || (t >= 400 && t < 414) ? 5000 : 0) });
+  assert.equal(two.own.length, 2, JSON.stringify(two));
+  // The server found the person's word in the short moment: they can speak over the voice at once
   const told = new BargeGate();
-  const first = run(told, voice(340), { person: knock });
+  const first = run(told, voice(340), { person: short(300) });
   assert.equal(first.own.length, 1);
   told.person();
-  const second = run(told, voice(200, 3), { person: (t) => (t >= 60 && t < 66 ? 5000 : 0) });
-  assert.equal(second.own.length, 1);
-  assert.ok(told.numbers().share < 0.12, `not lifted (${JSON.stringify(told.numbers())})`);
+  const second = run(told, voice(200, 3), { person: (t) => (t >= 5 && t < 45 ? 5000 : 0) });
+  assert.equal(second.person.length, 1, JSON.stringify(second));
+  assert.ok(second.paused[0] <= 21, `at once (frame ${second.paused[0]})`);
 });
 
 test("speakers heard later than the sound card says: the gate measures it and waits that long for the voice's last sound", () => {
@@ -196,10 +209,10 @@ test("the voice's last sound is still in the air when it is paused: that is not 
 });
 
 test("a knock is not the person; a loud room pauses the voice once and not again", () => {
-  // (a door: 80 ms does not even pause the voice; 0.14 s pauses it for a moment and is something short, never the person)
-  const knock = run(new BargeGate(), voice(600), { room: (t) => (t >= 300 && t < 304 ? 9000 : 30) });
+  // (a door: 0.14 s does not even pause the voice; 0.3 s pauses it for a moment and is something short, never the person)
+  const knock = run(new BargeGate(), voice(600), { room: (t) => (t >= 300 && t < 307 ? 9000 : 30) });
   assert.deepEqual(knock.paused, []);
-  const bang = run(new BargeGate(), voice(600), { room: (t) => (t >= 300 && t < 307 ? 9000 : 30) });
+  const bang = run(new BargeGate(), voice(600), { room: (t) => (t >= 300 && t < 314 ? 9000 : 30) });
   assert.equal(bang.own.length, 1, JSON.stringify(bang));
   assert.deepEqual(bang.person, []);
   // (a mixer switched on: loud from then on. It is not the voice, so the server is asked; it finds no words)

@@ -14,13 +14,17 @@
 //     off), the highest seen lately. It is learned from the sound itself, so it fits these speakers, this microphone
 //     and this room, with or without echo cancelling.
 //   - The person may be speaking when the microphone is well above what the played voice alone explains
-//     (share x far x ECHO_OVER), above the room's own sound, and above the quietest speech, for about 0.1 s.
+//     (share x far x ECHO_OVER), above the room's own sound, and above the quietest speech, for about a quarter
+//     second. Anything shorter never touches the voice.
 //   - That only pauses the voice (useVoiceMode.ts). What it was is known a moment later, with the voice silent:
 //     sound that goes on then cannot be the voice, so it is the person (heard() says true: the server is told the
 //     voice is paused for them and is sent the microphone); sound that ended with the voice (false) was a short word
 //     of theirs, a knock, or the voice itself: the voice plays on and the server is given that moment to hear, told
-//     that the voice may be in it. Twice in a few seconds, with nothing of the person's found: it is the voice
-//     itself, and that much of it is not paused for again.
+//     that the voice may be in it. After a pause that was not for the person the voice is not paused again for a
+//     second: when the sound starts again the echo cancelling loses the voice for a moment, and the gate only
+//     learns from that. (Owner's test, 2026-12-25 3 am: at 0.1 s, and with a share that was lifted after two short
+//     sounds, the voice was paused nine times in half a minute for its own sound, four of them within four
+//     seconds, and the lifted share then hid the person.)
 //   - How late the played voice is heard in the microphone is measured whenever it begins after a silence, so the
 //     voice's last sound is waited for as long as these speakers need (a sound card says too little about them).
 // Levels are on the 16-bit scale (the microphone's as speechGate.ts VoiceLevel measures it).
@@ -48,17 +52,14 @@ const SHARE_RISE = 1.04;
 const SHARE_STEP = 0.001;
 // The first frames of played voice in a talk only teach the share (0.5 s): nothing is taken for the person yet.
 const LEARN_FRAMES = 25;
-// Frames over the line before the voice is paused (a frame under it takes one back).
-const FIRE_FRAMES = 5;
+// Frames over the line before the voice is paused (a frame under it takes one back): about a quarter second.
+const FIRE_FRAMES = 12;
+// After a pause that was not for the person: this many frames of voice (1 s) pause nothing and only teach the share.
+const REST_FRAMES = 50;
 // With the voice paused and its last sound gone: this many frames of speech (60 ms) within this many (0.2 s) are the
 // person (a room whose own sound comes and goes has a loud frame or two); fewer, and it was something short.
 const SAID_FRAMES = 3;
 const SAID_WITHIN = 10;
-// Something short twice within this many frames of played voice (3 s) is the voice itself: the share is lifted, at
-// most this many times (of at least OWN_LIFT_FROM: a share not known yet is learned in one step).
-const OWN_WITHIN = 150;
-const OWN_LIFT_AT_MOST = 4;
-const OWN_LIFT_FROM = 0.05;
 // How late the voice is heard: looked for this long after it begins (0.4 s) and only once it plays this loud (against
 // a quiet first frame any sound of the room would look like it), the latest of this many times counts, and its last
 // sound rings this much longer in the room.
@@ -77,10 +78,7 @@ export class BargeGate {
   private room = ROOM_START;
   private roomNow = ROOM_START; // the room as the last frame of played voice took it
   private run = 0;
-  private runShare = 0; // the highest mic / far of the frames now over the line
-  private firedShare = 0; // ... of the run the voice was last paused for
-  private shortShare = 0; // ... of a pause for something short, a moment ago
-  private shortAgo = 0; // ... frames of played voice since then
+  private rest = 0; // frames of voice that pause nothing: the voice has just started again after a pause for nothing
   private silent = true; // the played voice was silent in the last frame
   private lateAt = -1; // frames since the voice began after a silence (-1: not looking)
   private readonly lates: number[] = []; // how late it was heard, the last times
@@ -88,7 +86,6 @@ export class BargeGate {
   private readonly lows = new Float64Array(LOW_FRAMES); // the microphone's last frames of this stretch of voice
   private lowAt = 0;
   private lowCount = 0;
-  private wait = 0; // frames in which the share is not learned (the room is being measured anew)
   private tailLeft = 0; // paused: frames in which the voice can still be heard
   private after = 0; // ... frames since then
   private over = 0; // ... and how many of them were speech
@@ -112,7 +109,6 @@ export class BargeGate {
     this.lowCount = 0;
     this.lowAt = 0;
     this.run = 0;
-    this.runShare = 0;
     this.silent = true;
     this.lateAt = -1;
   }
@@ -132,9 +128,15 @@ export class BargeGate {
     return Math.max(Math.round(byCard), this.lates.length ? late + RING_FRAMES : 0);
   }
 
-  /** The server found the person's words in what was sent: nothing of that was the voice itself. */
+  /** The server found the person's words in what was sent: it was them, so the next pause need not wait. */
   person(): void {
-    this.shortShare = 0;
+    this.rest = 0;
+  }
+
+  /** The voice plays on after a pause in which the server found no words: it is not paused again for a moment. */
+  settle(): void {
+    this.rest = REST_FRAMES;
+    this.run = 0;
   }
 
   /** One frame while the answer's voice is in the air. True: it may be the person; pause the voice and ask heard(). */
@@ -167,27 +169,23 @@ export class BargeGate {
         this.lateAt = -1;
       } else if (++this.lateAt > LATE_MAX) this.lateAt = -1;
     }
-    if (voiced && this.shortShare > 0 && ++this.shortAgo > OWN_WITHIN) this.shortShare = 0;
     const echo = voiced ? Math.max(this.share, SHARE_MIN) * far * ECHO_OVER : 0;
     const line = Math.max(MIN_SPEECH, room * ROOM_OVER, echo);
     this.top = Math.max(this.top, mic / line);
-    if (mic > line) {
+    // The voice has just started again after a pause that was not for the person: nothing is paused, and all of it
+    // teaches the share (slowly upward, as always)
+    const resting = this.rest > 0;
+    if (resting) { this.rest -= 1; this.run = 0; }
+    if (mic > line && !resting) {
       this.run += 1;
-      if (back > this.runShare) this.runShare = back;
       if (this.run < FIRE_FRAMES) return false;
-      this.firedShare = this.runShare;
       this.run = 0;
-      this.runShare = 0;
       return true;
     }
-    if (this.run > 0) {
-      this.run -= 1;
-      if (this.run === 0) this.runShare = 0;
-    }
+    if (this.run > 0) this.run -= 1;
     // Only sound under the line teaches the share, and slowly upward: the person's own voice must not count as the
     // answer's. A frame too quiet to measure lets it fall: the voice came back quieter than the room.
-    if (this.wait > 0) this.wait -= 1;
-    else if (voiced) this.share = back > this.share ? Math.min(back, this.share * SHARE_RISE + SHARE_STEP) : Math.max(back, this.share * SHARE_FADE);
+    if (voiced) this.share = back > this.share ? Math.min(back, this.share * SHARE_RISE + SHARE_STEP) : Math.max(back, this.share * SHARE_FADE);
     return false;
   }
 
@@ -205,7 +203,7 @@ export class BargeGate {
   /**
    * One frame while the voice is paused. null: not known yet. true: sound goes on with the voice silent, so the person
    * (or something else in the room) is making it. false: it ended with the voice: a short word, a knock, or the voice
-   * itself (the second time in a few seconds it is the voice itself, and that much of it is not paused for again).
+   * itself (the voice is then not paused again for a moment: settle()).
    * The answer stays the same until the next paused().
    */
   heard(mic: number): boolean | null {
@@ -217,16 +215,7 @@ export class BargeGate {
     if (this.loud(mic)) this.over += 1;
     if (this.over >= SAID_FRAMES) { this.said = true; return true; }
     if (this.after < SAID_WITHIN) return null;
-    if (this.shortShare > 0 && this.firedShare > 0) {
-      const most = Math.max(this.shortShare, this.firedShare);
-      this.share = Math.min(Math.max(this.share, most * 1.2), Math.max(this.share, OWN_LIFT_FROM) * OWN_LIFT_AT_MOST);
-      this.shortShare = 0;
-      this.wait = LOW_KNOWN;
-    } else {
-      this.shortShare = this.firedShare;
-      this.shortAgo = 0;
-    }
-    this.firedShare = 0;
+    this.settle();
     this.said = false;
     return false;
   }

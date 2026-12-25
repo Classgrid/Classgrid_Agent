@@ -1,15 +1,19 @@
 /**
- * The live line's voice (useVoiceMode.ts): raw 16-bit mono PCM pieces (the server's `pieces`, pcm_24000) played one
- * right after the other the moment each arrives, so the first words are heard while the rest of the sentence is still
- * being made. hold() pauses where it is (the person began to speak), resume() plays on, stop() drops everything
- * (the person said something). `onPlaying(on)` says when sound starts and when the last piece has been heard.
+ * The live line's voice (useVoiceMode.ts), played one piece right after the other in the order they came: a whole
+ * sentence as one compressed file (the server's `voiceAudio: "mp3"`, decoded here), or raw 16-bit mono PCM pieces
+ * (`pieces`, pcm_24000) the moment each arrives. hold() pauses where it is (the person began to speak), resume()
+ * plays on, stop() drops everything (the person said something). `onPlaying(on)` says when sound starts and when the
+ * last piece has been heard.
  *
  * farLevel() is how loud the voice coming out of the speakers is right now: the microphone hears that voice too, and
  * bargeGate.ts needs it to tell the person from it.
  */
 export type PcmPlayer = {
-  /** onStart: called when this piece begins to be heard (the words shown follow the voice). */
-  push: (base64: string, sampleRate?: number, onStart?: () => void) => void;
+  /**
+   * onStart: called when this piece begins to be heard (the words shown follow the voice). encoding "mp3": a
+   * compressed file (its own sample rate is in it); anything else: raw 16-bit sound at `sampleRate`.
+   */
+  push: (base64: string, sampleRate?: number, onStart?: () => void, encoding?: string) => void;
   hold: () => void;
   resume: () => void;
   stop: () => void;
@@ -30,8 +34,8 @@ const FAR_STEP_S = 0.02;
 const FAR_BACK_S = 0.5;
 type Played = { at: number; end: number; levels: Float32Array };
 
-/** How loud each 20 ms of a piece is. */
-const levelsOf = (pcm: Int16Array, sampleRate: number): Float32Array => {
+/** How loud each 20 ms of a piece is, on the 16-bit scale (`scale`: 1 for 16-bit samples, 32768 for decoded ones). */
+const levelsOf = (pcm: Int16Array | Float32Array, sampleRate: number, scale = 1): Float32Array => {
   const step = Math.max(1, Math.round(sampleRate * FAR_STEP_S));
   const out = new Float32Array(Math.ceil(pcm.length / step));
   for (let i = 0; i < out.length; i++) {
@@ -39,7 +43,7 @@ const levelsOf = (pcm: Int16Array, sampleRate: number): Float32Array => {
     const to = Math.min(pcm.length, from + step);
     let sum = 0;
     for (let k = from; k < to; k++) { const x = pcm[k] ?? 0; sum += x * x; }
-    out[i] = Math.sqrt(sum / Math.max(1, to - from));
+    out[i] = Math.sqrt(sum / Math.max(1, to - from)) * scale;
   }
   return out;
 };
@@ -51,6 +55,13 @@ const fromBase64 = (data: string): Int16Array => {
   return new Int16Array(bytes.buffer);
 };
 
+const bytesOf = (data: string): Uint8Array => {
+  const raw = atob(data);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return bytes;
+};
+
 export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?: () => void): PcmPlayer {
   let ctx: AudioContext | null = null;
   let nextAt = 0;
@@ -60,7 +71,31 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
   let firstTold = false;
   let timers = new Set<number>();
   let played: Played[] = []; // the pieces given to the speakers, by the audio clock's time
+  // Compressed sentences are decoded one after the other, so they play in the order they came; `decoding`: how many
+  // are not played yet (the voice is not over while one is); `run`: a stop drops what is still being decoded
+  let decoded: Promise<void> = Promise.resolve();
+  let decoding = 0;
+  let run = 0;
   const say = (now: boolean) => { if (on !== now) { on = now; onPlaying(now); } };
+  const over = () => { if (!sources.size && !decoding) { say(false); firstTold = false; } };
+  /** One piece to the speakers, right after the one before it. */
+  const play = (c: AudioContext, buffer: AudioBuffer, levels: Float32Array, onStart?: () => void) => {
+    const src = c.createBufferSource();
+    src.buffer = buffer;
+    src.connect(c.destination);
+    const at = Math.max(c.currentTime + 0.02, nextAt);
+    src.start(at);
+    nextAt = at + buffer.duration;
+    played.push({ at, end: nextAt, levels });
+    sources.add(src);
+    if (onStart) {
+      const t = window.setTimeout(() => { timers.delete(t); onStart(); }, Math.max(0, (at - c.currentTime) * 1000));
+      timers.add(t);
+    }
+    if (!firstTold) { firstTold = true; onFirstSound?.(); }
+    say(true);
+    src.onended = () => { sources.delete(src); over(); };
+  };
   const context = () => {
     if (!ctx || ctx.state === "closed") {
       ctx = new AudioContext();
@@ -71,8 +106,27 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
     return ctx;
   };
   return {
-    push(base64, sampleRate = 24000, onStart) {
+    push(base64, sampleRate = 24000, onStart, encoding) {
       if (!base64) return;
+      if (encoding === "mp3") {
+        const bytes = bytesOf(base64);
+        if (!bytes.length) return;
+        const c = context();
+        if (c.state === "suspended" && !held) void c.resume().catch(() => undefined);
+        const mine = run;
+        decoding += 1;
+        decoded = decoded.then(async () => {
+          if (mine !== run) return; // (stopped while it waited: stop() has counted it off)
+          let buffer: AudioBuffer | null = null;
+          try { buffer = await c.decodeAudioData(bytes.buffer as ArrayBuffer); } catch { buffer = null; }
+          if (mine !== run) return;
+          decoding -= 1;
+          // (a sentence whose sound cannot be decoded is still shown, and the voice goes on with the next one)
+          if (!buffer || !buffer.length) { onStart?.(); over(); return; }
+          play(c, buffer, levelsOf(buffer.getChannelData(0), buffer.sampleRate, 32768), onStart);
+        });
+        return;
+      }
       const pcm = fromBase64(base64);
       if (!pcm.length) return;
       const c = context();
@@ -80,24 +134,7 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
       const buffer = c.createBuffer(1, pcm.length, sampleRate);
       const ch = buffer.getChannelData(0);
       for (let i = 0; i < pcm.length; i++) ch[i] = (pcm[i] ?? 0) / 32768;
-      const src = c.createBufferSource();
-      src.buffer = buffer;
-      src.connect(c.destination);
-      const at = Math.max(c.currentTime + 0.02, nextAt);
-      src.start(at);
-      nextAt = at + buffer.duration;
-      played.push({ at, end: nextAt, levels: levelsOf(pcm, sampleRate) });
-      sources.add(src);
-      if (onStart) {
-        const t = window.setTimeout(() => { timers.delete(t); onStart(); }, Math.max(0, (at - c.currentTime) * 1000));
-        timers.add(t);
-      }
-      if (!firstTold) { firstTold = true; onFirstSound?.(); }
-      say(true);
-      src.onended = () => {
-        sources.delete(src);
-        if (!sources.size) { say(false); firstTold = false; }
-      };
+      play(c, buffer, levelsOf(pcm, sampleRate), onStart);
     },
     hold() { held = true; void ctx?.suspend().catch(() => undefined); },
     resume() { held = false; void ctx?.resume().catch(() => undefined); },
@@ -111,6 +148,9 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
       nextAt = 0;
       played = [];
       firstTold = false;
+      // (sentences still being decoded are never played)
+      run += 1;
+      decoding = 0;
       void ctx?.resume().catch(() => undefined);
       say(false);
     },
@@ -119,7 +159,8 @@ export function createPcmPlayer(onPlaying: (on: boolean) => void, onFirstSound?:
       void ctx?.close().catch(() => undefined);
       ctx = null;
     },
-    get playing() { return on; },
+    // (a sentence being decoded is voice that is about to be heard)
+    get playing() { return on || decoding > 0; },
     get audible() { return on && !held; },
     get latency() { return ctx ? Math.min(0.3, Math.max(0, (ctx.outputLatency || 0) + (ctx.baseLatency || 0))) : 0; },
     farLevel() {

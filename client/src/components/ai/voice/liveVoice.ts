@@ -106,10 +106,14 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
   if (!socket.connected) return null;
   const ack = await new Promise<{ ok?: boolean } | null>((resolve) => {
     try {
-      // desktop: the talking lane; pieces: the voice as raw sound in pieces, played as they come (a computer's line
-      // carries the raw sound in time); ownHold: this app keeps its own voice out of the microphone it sends and
-      // pauses that voice itself when the person speaks over it (bargeGate.ts), so the server guesses neither
-      socket.timeout(OPEN_WAIT_MS).emit("voice:start", { ticket, desktop: true, pieces: true, ownHold: true, ...clean(choices) }, (err: unknown, answer: { ok?: boolean }) => resolve(err ? null : answer));
+      // desktop: the talking lane; voiceAudio "mp3": each sentence's voice as one compressed file, an eighth of the
+      // raw sound's size (owner's test, 2026-12-25 3 am: the raw sound needs 64 KB a second and the line from the
+      // server to his computer carried 60 to 80, so the player ran empty about once a second and the voice was
+      // heard in bits; the phone app asks for the same, for the same reason). pieces: a server that does not know
+      // "mp3" sends the raw sound in pieces, which is played as before. ownHold: this app keeps its own voice out
+      // of the microphone it sends and pauses that voice itself when the person speaks over it (bargeGate.ts), so
+      // the server guesses neither
+      socket.timeout(OPEN_WAIT_MS).emit("voice:start", { ticket, desktop: true, pieces: true, voiceAudio: "mp3", ownHold: true, ...clean(choices) }, (err: unknown, answer: { ok?: boolean }) => resolve(err ? null : answer));
     } catch { resolve(null); }
   });
   if (!ack?.ok) return null;
