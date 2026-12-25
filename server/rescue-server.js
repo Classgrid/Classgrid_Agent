@@ -61,7 +61,9 @@ app.use(RESCUE_OWN_ROUTES, express.json());
 let env = {};
 try {
   const envContent = fs.readFileSync(path.join(__dirname, ".env"), "utf8");
-  envContent.split("\n").forEach(line => {
+  // (lines may end in CRLF: with "\n" alone a line's CR stayed on it, `.` doesn't match a CR, so no setting was read
+  // and the rescue server refused to start, "JWT_SECRET is not set", 2026-12-24)
+  envContent.split(/\r?\n/).forEach(line => {
     const match = line.match(/^([^=]+)=(.*)$/);
     if (match) {
       env[match[1].trim()] = match[2].trim().replace(/^['"]|['"]$/g, '');
