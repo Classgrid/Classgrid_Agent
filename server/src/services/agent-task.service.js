@@ -773,7 +773,10 @@ export async function wakeTask(taskId, reason) {
             // "[SYSTEM:", which every app hides (the website, the desktop app, Classgrid Code, the phone). Until
             // 2026-11-21 it started with "[You were asleep.", so the chat showed the whole of it as if the person had
             // typed it: the wake reason, the AI's own note and the task (owner: "also leaking full backend note").
-            : `${header}${task.origin === "whatsapp" ? `[You were asleep. You were woken because ${WHY[reason] || reason}.]` : `[SYSTEM: you were asleep and Classgrid woke you because ${WHY[reason] || reason}. This message is from Classgrid, not the user.]`}` +
+            // (2026-12-26, owner) After the person wrote on WhatsApp the task's origin is "whatsapp", and the row began
+            // with the WhatsApp header and "[You were asleep." again, so the chat showed it as one very big bubble on
+            // every later wake-up. It always starts with "[SYSTEM:" now; the WhatsApp header comes after that line.
+            : `[SYSTEM: you were asleep and Classgrid woke you because ${WHY[reason] || reason}. This message is from Classgrid, not the user.]${header ? `\n${header.trimEnd()}` : ""}` +
             `${task.note ? `\nYour note from before: ${task.note}` : ""}` +
             `\nThe task: ${goal.slice(-4000)}` +
             `${msgs.length ? `\n\nNew WhatsApp messages from the user (oldest first, India time). ${files}\n${messageLines(msgs)}` : ""}` +
