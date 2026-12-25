@@ -946,6 +946,10 @@ function httpLine(res) {
 // own way, a turn a request (POST /api/ai/voice/turn), which every version of the app knows: the picked language is
 // one Sonic does not hear ("language"), or the live hearing cannot be used just now ("unavailable": no AWS sign-in on
 // this server, the day's voice input minutes used up and no credits to go on).
+// "not_ready": it cannot be used at this moment only (Amazon's sign-in could not be read just now, the app's socket
+// had no id yet, something failed here). An app asks again after that one; "unavailable" and "language" are final for
+// the talk. Before, all of them were "unavailable", and one bad moment left the whole talk on the read-aloud player
+// (owner, 2026-12-26: "fix every single case").
 // The month's Amazon Bedrock limit does not stop the live voice (owner, 2026-12-26: "keep voice to voice out of that,
 // keep it running"): when the limit was reached every app fell back to the turn-a-request way with Read aloud. Sonic's
 // own cost is still added to the month's count (voice-live.service.js countUsd), so the count stays what AWS charged.
@@ -956,7 +960,8 @@ export const voiceLiveStart = async (req, res) => {
         if (!user?._id) return res.status(401).json({ error: "Please sign in to use Classgrid AI.", message: "Please sign in to use Classgrid AI.", code: "not_signed_in" });
         const socketId = typeof req.body?.socketId === "string" ? req.body.socketId.trim().slice(0, 64) : "";
         // (support's "log in as" never opens a live line: its socket is the support person's own)
-        if (!socketId || req.isImpersonating) return no("unavailable");
+        if (req.isImpersonating) return no("unavailable");
+        if (!socketId) return no("not_ready");
         const [{ sonicHears, sonicReady }, { makeLiveTicket }] = await Promise.all([
             import("../services/sonic-ears.service.js"),
             import("../services/voice-live.service.js"),
@@ -966,12 +971,13 @@ export const voiceLiveStart = async (req, res) => {
             sonicReady(),
             voiceInputAllowed(user).catch(() => ({ allowed: true })), // (a count that cannot be read never blocks)
         ]);
-        if (!ready || !gate.allowed) return no("unavailable");
+        if (!gate.allowed) return no("unavailable");
+        if (!ready) return no("not_ready");
         const ticket = await makeLiveTicket({ userId: user._id, socketId, issuedAtMs: typeof req.authIssuedAtMs === "number" ? req.authIssuedAtMs : null, website: isWebsite(req) });
         return res.json({ live: true, ticket });
     } catch (e) {
         console.error("[voice live] could not give a ticket:", e);
-        return no("unavailable");
+        return no("not_ready");
     }
 };
 

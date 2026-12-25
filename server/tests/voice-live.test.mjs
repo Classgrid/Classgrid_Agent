@@ -308,6 +308,23 @@ test("the line ends: a blocked account, a language Sonic does not hear, hearing 
     assert.deepEqual(quiet.events, [], "the phone closed it: nothing to tell");
 });
 
+// Owner, 2026-12-26: "silent for 30 minutes or 40 minutes or hundreds of minutes or any time ... it must speak in the
+// same". The line was closed after 10 minutes with nothing said and the rest of the talk was the read-aloud player.
+test("nothing said for hours: the line stays, and the next words are answered on it", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const silent = talkWith();
+    t.mock.timers.tick(5 * 60 * 60 * 1000);
+    assert.deepEqual(silent.events, [], "the app is told nothing: the line did not end");
+    assert.equal(silent.closedWith(), null);
+    assert.equal(silent.earsClosed(), false, "Sonic still listens");
+    t.mock.timers.reset();
+    silent.ears().onHeard("are you still there");
+    await sleep(20);
+    assert.equal(silent.turns.length, 1, "the words after the long silence are answered on the same line");
+    assert.equal(silent.turns[0].turn.body.text, "are you still there");
+    silent.talk.close();
+});
+
 test("the microphone's sound: passed on, never more than a microphone makes; Sonic's use is counted and logged once", async () => {
     const t = talkWith();
     t.talk.audio(Buffer.alloc(3200).toString("base64"));

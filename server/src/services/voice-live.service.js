@@ -105,7 +105,9 @@ const SHORT_OWN_WORDS = 3; // ... and at most this many of the voice's own words
 const KEPT_BYTES = 64000; // ... and it, or the moment sent with a pause, is kept whole for the live words (2 s)
 const KEPT_MS = 2000;
 const PIECE_BYTES = 3200; // 100 ms of the microphone's sound
-const IDLE_END_MS = 10 * 60 * 1000; // nothing said for this long: the line is closed (the phone's own hearing costs nothing)
+// (No end for silence. The line was closed after 10 minutes with nothing said, and the rest of the talk was the
+// read-aloud player; owner, 2026-12-26: "silent for 30 minutes or 40 minutes or hundreds of minutes or any time ...
+// it must speak in the same". A line lasts as long as its socket, until the app stops it.)
 const MAX_HEARD_CHARS = 4000;
 const NO_WORDS = /^[\s.,!?…\-]*$/;
 const HEARD_SECONDS_MAX = 60;
@@ -219,7 +221,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     let running = null; // the turn that is being answered: { no, stop(), said }
     let lastSaid = ""; // the newest answer's words so far
     let playingUntil = 0; // when the sound sent for it has been played on the phone, about
-    let held = false, heldAt = 0, resumeTimer = null, holdTimer = null, idleTimer = null;
+    let held = false, heldAt = 0, resumeTimer = null, holdTimer = null;
     let falseHolds = 0, noHoldUntil = 0;
     // An app that pauses its own voice has paused it for the person (voice:hold)
     let heldByApp = false, holdToldAt = 0;
@@ -426,12 +428,6 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             sofarBusy = false;
         }
     };
-    const idle = () => {
-        clearTimeout(idleTimer);
-        idleTimer = setTimeout(() => close("idle"), IDLE_END_MS);
-        idleTimer.unref?.();
-    };
-
     const ears = deps.openEars({
         onSpeechStart() {
             if (closed || set.muted) return;
@@ -512,7 +508,6 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             heldByApp = false;
             endShort();
             if (wasHeld) falseHolds = 0;
-            idle();
             // How long the person spoke, by this server's clock (never the phone's word): from when Sonic said they
             // began; a turn whose start was not seen is counted by its words
             const seconds = Math.min(HEARD_SECONDS_MAX, startedAt ? Math.max(0.5, (Date.now() - startedAt) / 1000) : Math.max(1, words(heard).length / 2.5));
@@ -549,7 +544,6 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         },
         onError() { close("hearing_failed"); },
     });
-    idle();
     // (made now, so the first thing said is heard from its first word)
     wordsNow();
 
@@ -627,9 +621,11 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
 
     function close(reason = "stopped") {
         if (closed) return;
+        // (every end is a line in the log: an end nobody could see was read from the missing lines, 2026-12-26)
+        log(`the line ends (${reason}) after ${Math.round((Date.now() - openedAt) / 1000)} s, ${turnNo} turns`);
         if (reason !== "stopped" && reason !== "disconnected") { try { emit({ type: "live_ended", reason }); } catch { /* the phone has gone */ } }
         closed = true;
-        clearTimeout(resumeTimer); clearTimeout(holdTimer); clearTimeout(idleTimer);
+        clearTimeout(resumeTimer); clearTimeout(holdTimer);
         stopSoFar();
         sound = []; before = [];
         endWords();
@@ -729,7 +725,6 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (open) open.endedAt = Date.now();
             }
             const said = noteText(kind, typeof detail === "string" ? detail : "", ofTyped);
-            idle();
             notesWaiting.push({ said, again: false });
             drainNotes();
             return true;
@@ -738,7 +733,6 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         typed() {
             if (closed || !set.desktop) return;
             typedOpen = Math.min(3, typedOpen + 1);
-            idle();
         },
         // An app that pauses its own voice has paused it: the person began to speak over it (bargeGate.ts). From here
         // on it is a pause like this server's own: their words drop the answer, no words and it plays on.
