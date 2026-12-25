@@ -119,10 +119,41 @@ export function answerWithUserNotes(inner) {
     const text = String(inner?.content || "");
     const said = (Array.isArray(inner?.steps) ? inner.steps : [])
         .filter((s) => s?.tool === "user_message" && typeof s?.args?.message === "string")
-        .map((s) => s.args.message.trim())
+        .map(noteAsRemembered)
         .filter(Boolean);
     if (!said.length) return text;
-    return `[While you were working on this answer the user also wrote: ${said.map((t) => JSON.stringify(t.slice(0, 4000))).join("; ")}]${text ? `\n\n${text}` : ""}`;
+    return `[While you were working on this answer the user also wrote: ${said.join("; ")}]${text ? `\n\n${text}` : ""}`;
+}
+
+/** The most file links of one such message named to the AI later (the same link sent many times is named once) */
+const NOTE_FILES_NAMED = 30;
+
+/**
+ * One message sent while an answer worked, as the AI reads it in later turns: its words, and the files and pasted
+ * texts that came with it. Before, only the words were given: pictures sent in the middle of an answer reached the AI
+ * for that answer and then left no trace, so asked "how many screenshots did I send" in the next message it said it
+ * had got none, and a message of pictures with no words was not there at all (owner, 2026-12-25: 15 pictures, the
+ * server's log shows all 15 went to the model). A desktop picture is not stored, so its link cannot be opened again:
+ * the AI is told it saw it then.
+ */
+function noteAsRemembered(step) {
+    const words = String(step.args.message || "").trim();
+    const links = (Array.isArray(step.args.files) ? step.args.files : [])
+        .map((f) => String(f?.url || f?.name || "").trim().slice(0, 400))
+        .filter(Boolean);
+    const pasted = Number(step.args.pasted) > 0 ? Math.floor(Number(step.args.pasted)) : 0;
+    if (!words && !links.length && !pasted) return "";
+    const parts = [words ? JSON.stringify(words.slice(0, 4000)) : "(no words)"];
+    if (links.length) {
+        const times = new Map();
+        for (const link of links) times.set(link, (times.get(link) || 0) + 1);
+        const named = [...times].slice(0, NOTE_FILES_NAMED).map(([link, n]) => (n > 1 ? `${link} (${n} times)` : link));
+        const more = times.size - named.length;
+        const notStored = links.some((link) => link.startsWith("desktop-image:"));
+        parts.push(`with ${links.length} file${links.length === 1 ? "" : "s"} that you were given then: ${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}${notStored ? " (a desktop-image: picture was shown to you with that message and is not stored: you saw it then and cannot open it again)" : ""}`);
+    }
+    if (pasted) parts.push(`${links.length ? "and" : "with"} ${pasted} pasted text${pasted === 1 ? "" : "s"} that you read then`);
+    return parts.join(" ");
 }
 
 /**

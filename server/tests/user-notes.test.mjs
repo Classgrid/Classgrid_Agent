@@ -127,6 +127,39 @@ test("in later turns the AI still knows what the person wrote in the middle of a
     assert.equal(answerWithUserNotes(null), "");
 });
 
+test("in later turns the AI also reads which files came with a message sent while it worked", () => {
+    const shot = "desktop-image:0123456789abcdef/Screenshot 2026-12-25 095726.jpg";
+    const said = (args) => ({ id: "said-x", type: "tool", tool: "user_message", args, result: "Read.", status: "success" });
+    // (the owner's test, 2026-12-25: two pictures, then the same screenshot 13 times with a question; the next
+    // message asked how many had come and the AI said none)
+    const saved = { classgrid_ai_message: true, content: "I counted 15.", steps: [
+        said({ message: "", files: [{ name: "canva one.jpg", url: "desktop-image:aaaaaaaaaaaaaaaa/canva one.jpg" }, { name: "canva two.jpg", url: "desktop-image:bbbbbbbbbbbbbbbb/canva two.jpg" }] }),
+        said({ message: "HOW MANY SCREENSHOT GOT", files: Array.from({ length: 13 }, () => ({ name: "Screenshot 2026-12-25 095726.jpg", url: shot })) }),
+    ] };
+    const read = answerWithUserNotes(saved);
+    assert.ok(read.startsWith("[While you were working on this answer the user also wrote: "));
+    assert.ok(read.endsWith("]\n\nI counted 15."));
+    // a message of pictures with no words is there
+    assert.ok(read.includes("(no words) with 2 files that you were given then: desktop-image:aaaaaaaaaaaaaaaa/canva one.jpg, desktop-image:bbbbbbbbbbbbbbbb/canva two.jpg"));
+    // the same picture sent 13 times: counted in full, named once
+    assert.ok(read.includes(`"HOW MANY SCREENSHOT GOT" with 13 files that you were given then: ${shot} (13 times)`));
+    assert.equal(read.split(shot).length - 1, 1);
+    // a desktop picture is not stored: the AI is told it saw it and cannot open it again
+    assert.ok(read.includes("you saw it then and cannot open it again"));
+
+    // a stored file keeps its link and gets no such line; pasted texts are counted
+    const web = answerWithUserNotes({ content: "", steps: [said({ message: "see this", files: [{ name: "a.pdf", url: "https://cdn.classgrid.in/u/a.pdf" }], pasted: 2 })] });
+    assert.equal(web, '[While you were working on this answer the user also wrote: "see this" with 1 file that you were given then: https://cdn.classgrid.in/u/a.pdf and 2 pasted texts that you read then]');
+    assert.equal(answerWithUserNotes({ content: "ok", steps: [said({ message: "", pasted: 1 })] }), "[While you were working on this answer the user also wrote: (no words) with 1 pasted text that you read then]\n\nok");
+    // more links than are named: the count stays whole
+    const many = answerWithUserNotes({ content: "", steps: [said({ message: "all", files: Array.from({ length: 40 }, (_, i) => ({ name: `f${i}.png`, url: `https://cdn.classgrid.in/u/f${i}.png` })) })] });
+    assert.ok(many.includes("with 40 files that you were given then: "));
+    assert.ok(many.includes("f29.png and 10 more"));
+    assert.ok(!many.includes("f30.png"));
+    // a message with nothing in it is still left out
+    assert.equal(answerWithUserNotes({ content: "Hello.", steps: [said({ message: "  " })] }), "Hello.");
+});
+
 test("messages that waited for the answer to end: cleaned, kept in order, and read by the model as one turn", () => {
     assert.deepEqual(earlierMessages(["gg", " gg ", "", "g", 5, null]), ["gg", "gg", "g"]);
     assert.deepEqual(earlierMessages(undefined), []);
