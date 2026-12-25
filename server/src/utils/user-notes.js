@@ -125,6 +125,18 @@ export function answerWithUserNotes(inner) {
     return `[While you were working on this answer the user also wrote: ${said.join("; ")}]${text ? `\n\n${text}` : ""}`;
 }
 
+/**
+ * Puts the stored link of a desktop picture in place of its placeholder in an answer's steps (the messages sent while
+ * it worked), in place. links: Map of placeholder -> link. A picture with no link keeps its placeholder.
+ */
+export function linkStoredPictures(steps, links) {
+    if (!links?.size) return;
+    for (const step of Array.isArray(steps) ? steps : []) {
+        if (step?.tool !== "user_message" || !Array.isArray(step.args?.files)) continue;
+        step.args.files = step.args.files.map((f) => (links.has(f?.url) ? { ...f, url: links.get(f.url) } : f));
+    }
+}
+
 /** The most file links of one such message named to the AI later (the same link sent many times is named once) */
 const NOTE_FILES_NAMED = 30;
 

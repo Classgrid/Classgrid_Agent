@@ -117,7 +117,7 @@ import { speakerGenderNote } from "../services/voice-choices.js";
 import { takeNotes } from "../utils/helper-notes.js";
 import { setHelperJobSink } from "../utils/helper-jobs.js";
 import { notStartedNote } from "../utils/helper-room.js";
-import { makeUserNotes, earlierMessages, turnWithEarlier, saysWithoutTurn, replyNote } from "../utils/user-notes.js";
+import { makeUserNotes, linkStoredPictures, earlierMessages, turnWithEarlier, saysWithoutTurn, replyNote } from "../utils/user-notes.js";
 import { keptHelpers, forgetOldWork, helperToRestart, restartHint, limitRestartHint, stillUsedUpText, resumeFrom, reviveHelper } from "../utils/helper-restart.js";
 import { shownStepResult, plainModelError } from "../utils/shown-step.js";
 import { askedThenShown, inFolderOrOutside } from "../utils/computer-file-steps.js";
@@ -1986,19 +1986,25 @@ const SLASH_COMMAND_LINES = {
 // from the desktop app goes to the AI inside the request and is kept only on that computer, so the website would show
 // it empty: once the AI has it, it is also put on our storage, and its placeholder in the saved message becomes the
 // picture's link. Other chats keep the desktop rule (the picture is never stored).
+async function isMasteroChat(userId, sessionId) {
+    const IdeProject = (await import("../models/IdeProject.js")).default;
+    return !!(await IdeProject.exists({ owner: userId, chatSessionIds: sessionId, mastero: true }).catch(() => null));
+}
+// One desktop picture put on our storage: its link, or null when the upload failed
+async function storeDesktopPicture(userId, img) {
+    const bytes = Buffer.from(img.dataUrl.slice(img.dataUrl.indexOf(",") + 1), "base64");
+    const key = `ai-chat-uploads/${userId}/${img.id}-${String(img.name).replace(/[^\w.-]+/g, "_")}`;
+    return uploadBufferToR2(bytes, img.name, img.mimeType, key).catch((e) => { console.error("[Mastero] Picture upload failed:", e.message); return null; });
+}
 async function keepMasteroPictures(userId, sessionId, messageId, images) {
     if (!userId || !sessionId || !messageId || !images?.length) return;
-    const IdeProject = (await import("../models/IdeProject.js")).default;
-    const mastero = await IdeProject.exists({ owner: userId, chatSessionIds: sessionId, mastero: true }).catch(() => null);
-    if (!mastero) return;
+    if (!(await isMasteroChat(userId, sessionId))) return;
     const { data: row } = await supabase.from("ai_chat_messages").select("file_urls").eq("id", messageId).single();
     let urls = Array.isArray(row?.file_urls) ? [...row.file_urls] : [];
     let changed = false;
     for (const img of images) {
         if (!urls.includes(img.placeholder)) continue;
-        const bytes = Buffer.from(img.dataUrl.slice(img.dataUrl.indexOf(",") + 1), "base64");
-        const key = `ai-chat-uploads/${userId}/${img.id}-${String(img.name).replace(/[^\w.-]+/g, "_")}`;
-        const link = await uploadBufferToR2(bytes, img.name, img.mimeType, key).catch((e) => { console.error("[Mastero] Picture upload failed:", e.message); return null; });
+        const link = await storeDesktopPicture(userId, img);
         if (link) { urls = urls.map((u) => (u === img.placeholder ? link : u)); changed = true; }
     }
     if (!changed) return;
@@ -2531,6 +2537,11 @@ export const streamAskAi = async (req, res) => {
     let sayOnly = null; // the phone's answer: takes messages sent meanwhile ("say") but the server runs the loop itself
     // What the person says while this answer works (the app's "say" command; utils/user-notes.js)
     const saidMeanwhile = makeUserNotes();
+    // A Mastero project's chat keeps the desktop pictures of those messages too (owner, 2026-12-25: a screenshot sent
+    // while the AI worked could not be opened in the next message, a PDF could; keepMasteroPictures only did the
+    // pictures of a normal message). Uploaded in the background; the links go into the saved steps.
+    const saidPictureLinks = new Map(); // placeholder -> link
+    const saidPictureSaves = [];
     let resumeState = null; // an answer going on after a server restart (turn-state.service.js)
     if (body.pcTools === true && !fromWebsite && !body.taskOrigin && !body.wakeUp && userId) {
         // The answer survives the app's internet dropping: its events are kept under a turn id and the app comes back
@@ -8280,6 +8291,16 @@ If a tool fails, never show the error message; say only: "Something went wrong o
                         if (got.length) { pics.push(...got); kept.push(...holder.attachments); }
                     }
                     inlineImages.push(...pics);
+                    if (pics.length && !isIncognito && sessionId && userId) {
+                        saidPictureSaves.push((async () => {
+                            if (!(await isMasteroChat(userId, sessionId))) return;
+                            for (const img of new Map(pics.map((p) => [p.placeholder, p])).values()) {
+                                if (saidPictureLinks.has(img.placeholder)) continue;
+                                const link = await storeDesktopPicture(userId, img);
+                                if (link) saidPictureLinks.set(img.placeholder, link);
+                            }
+                        })().catch((e) => console.error("[Mastero] Keeping pictures sent meanwhile failed:", e.message)));
+                    }
                     // (they count as uploads from here, like the pictures of the answer's own message; the room
                     // left is read again once they are written down)
                     if (pics.length && req.user?._id) {
@@ -8449,6 +8470,7 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             if (unfinishedKept || isIncognito || !sessionId) return;
             if (!accSteps.length && !accThought && !shownAnswerText.trim() && !generatedImages.length) return;
             unfinishedKept = true;
+            linkStoredPictures(accSteps, saidPictureLinks);
             const text = shownAnswerText.trim();
             const saved = JSON.stringify({ classgrid_ai_message: true, content: withMadePictures(`${text}${text ? "\n\n" : ""}${note}`), thought: accThought, steps: accSteps, worked_ms: Date.now() - requestStartedAt });
             saveMessage(sessionId, "assistant", saved, []).catch((err) => console.error("Failed to save the unfinished answer:", err));
@@ -9050,6 +9072,11 @@ If a tool fails, never show the error message; say only: "Something went wrong o
             // Save Assistant response: to Supabase (source of truth) + Redis (cache) in parallel
             if (!isIncognito && sessionId) {
                 let savedContent = answer;
+                // (pictures sent meanwhile that are still uploading: waited for up to 5 seconds, never longer)
+                if (saidPictureSaves.length) {
+                    await Promise.race([Promise.all(saidPictureSaves), new Promise((r) => setTimeout(r, 5000))]);
+                    linkStoredPictures(accSteps, saidPictureLinks);
+                }
                 if (accThought || accSteps.length > 0 || checkpointId) {
                     savedContent = JSON.stringify({
                         classgrid_ai_message: true,

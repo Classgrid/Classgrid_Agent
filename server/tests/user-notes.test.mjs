@@ -59,7 +59,7 @@ FakeAnthropic.APIError = class extends Error {};
 FakeAnthropic.RateLimitError = class extends FakeAnthropic.APIError {};
 mock.module("@anthropic-ai/sdk", { defaultExport: FakeAnthropic });
 
-const { makeUserNotes, userNotesText, answerWithUserNotes, earlierMessages, turnWithEarlier, replyNote, USER_NOTE_MAX } = await import("../src/utils/user-notes.js");
+const { makeUserNotes, userNotesText, linkStoredPictures, answerWithUserNotes, earlierMessages, turnWithEarlier, replyNote, USER_NOTE_MAX } = await import("../src/utils/user-notes.js");
 const { makeLocalLoopDriver, handleTurnCommand } = await import("../src/services/local-loop.service.js");
 const { streamChat } = await import("../src/services/llm-stream.js");
 const { streamClaudeChat } = await import("../src/services/llm-stream-anthropic.js");
@@ -406,4 +406,24 @@ test("a Cloudflare model that sees pictures gets them as image parts; one that d
         if (sees) assert.deepEqual(said.content.slice(1), [{ type: "image_url", image_url: { url: PNG } }]);
         else assert.equal(typeof said.content, "string");
     }
+});
+
+test("a desktop picture that was stored is saved with its link, so a later message can open it", () => {
+    const a = "desktop-image:aaaaaaaaaaaaaaaa/one.jpg (sent from the desktop app, not stored)";
+    const b = "desktop-image:bbbbbbbbbbbbbbbb/two.jpg (sent from the desktop app, not stored)";
+    const link = "https://files.example/ai-chat-uploads/u1/aaaaaaaaaaaaaaaa-one.jpg";
+    const steps = [
+        { type: "tool", tool: "computer_terminal", args: { command: "dir" } },
+        { type: "tool", tool: "user_message", args: { message: "look", files: [{ name: "one.jpg", url: a }, { name: "one.jpg", url: a }] } },
+        { type: "tool", tool: "user_message", args: { message: "and this", files: [{ name: "two.jpg", url: b }] } },
+    ];
+    linkStoredPictures(steps, new Map([[a, link]]));
+    assert.deepEqual(steps[1].args.files, [{ name: "one.jpg", url: link }, { name: "one.jpg", url: link }]);
+    assert.equal(steps[2].args.files[0].url, b); // (its upload failed: still the placeholder)
+    const stored = answerWithUserNotes({ content: "ok", steps: [steps[1]] });
+    assert.ok(stored.includes(link + " (2 times)"));
+    assert.ok(!stored.includes("cannot open it again"));
+    assert.ok(answerWithUserNotes({ content: "ok", steps: [steps[2]] }).includes("cannot open it again"));
+    linkStoredPictures(null, new Map([[a, link]]));
+    linkStoredPictures(steps, new Map());
 });
