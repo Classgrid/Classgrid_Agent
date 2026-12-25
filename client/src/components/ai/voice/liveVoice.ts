@@ -81,10 +81,16 @@ const clean = (c: LiveChoices) => ({
   ...(c.work !== undefined ? { work: c.work } : {}),
 });
 
-/** Opens the line, or null when this talk goes on turn by turn. onClosed(reason) once if the line ends by itself. */
-export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent) => void, onClosed: (reason: string) => void): Promise<LiveVoice | null> {
+/**
+ * Opens the line, or null when this talk goes on turn by turn. onClosed(reason) once if the line ends by itself.
+ * onNo(reason) when it is not opened: the server's own reason ("language", "unavailable", "signed_out": final for the
+ * talk; "not_ready": only at this moment), or "unreachable" when the server could not be asked or did not answer (it
+ * is restarting), or "busy" (asked with `back` while a newer talk of the person's has the line). The last three are
+ * worth asking again (useVoiceMode.ts FINAL_NO).
+ */
+export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent) => void, onClosed: (reason: string) => void, onNo?: (reason: string) => void, back = false): Promise<LiveVoice | null> {
   // (inside an editor each reason is written to the editor's log: voiceLog)
-  const no = (why: string) => { voiceLog(`live line not opened: ${why}`); return null; };
+  const no = (why: string, reason = "unreachable") => { voiceLog(`live line not opened: ${why}`); try { onNo?.(reason); } catch { /* the screen's trouble */ } return null; };
   const socket = getSocket();
   if (!socket) return no("no socket");
   if (isMainDown()) return no("the main server is marked down");
@@ -99,12 +105,13 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json", Accept: "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ socketId: socket.id, language: choices.language || "" }),
+      // (back: this talk's line was taken over by a newer talk of the person's; it is given back only once that one is over)
+      body: JSON.stringify({ socketId: socket.id, language: choices.language || "", ...(back ? { back: true } : {}) }),
       signal: abort.signal,
     });
-    if (!res.ok) return no(`the server answered ${res.status}`);
+    if (!res.ok) return no(`the server answered ${res.status}`, res.status === 401 || res.status === 403 ? "signed_out" : "unreachable");
     const body = await res.json();
-    if (!body?.live || typeof body.ticket !== "string") return no(`the server said no (${String(body?.reason || "no reason")})`);
+    if (!body?.live || typeof body.ticket !== "string") return no(`the server said no (${String(body?.reason || "no reason")})`, String(body?.reason || "unavailable"));
     ticket = body.ticket;
   } catch (e) {
     return no(`the request failed (${e instanceof Error ? e.name + ": " + e.message : e})`);

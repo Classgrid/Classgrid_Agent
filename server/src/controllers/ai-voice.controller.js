@@ -949,7 +949,7 @@ function httpLine(res) {
 // "not_ready": it cannot be used at this moment only (Amazon's sign-in could not be read just now, the app's socket
 // had no id yet, something failed here). An app asks again after that one; "unavailable" and "language" are final for
 // the talk. Before, all of them were "unavailable", and one bad moment left the whole talk on the read-aloud player
-// (owner, 2026-12-26: "fix every single case").
+// (owner, 2026-12-26: "fix every single case"). "busy": see `back` below.
 // The month's Amazon Bedrock limit does not stop the live voice (owner, 2026-12-26: "keep voice to voice out of that,
 // keep it running"): when the limit was reached every app fell back to the turn-a-request way with Read aloud. Sonic's
 // own cost is still added to the month's count (voice-live.service.js countUsd), so the count stays what AWS charged.
@@ -962,7 +962,7 @@ export const voiceLiveStart = async (req, res) => {
         // (support's "log in as" never opens a live line: its socket is the support person's own)
         if (req.isImpersonating) return no("unavailable");
         if (!socketId) return no("not_ready");
-        const [{ sonicHears, sonicReady }, { makeLiveTicket }] = await Promise.all([
+        const [{ sonicHears, sonicReady }, { makeLiveTicket, liveElsewhere }] = await Promise.all([
             import("../services/sonic-ears.service.js"),
             import("../services/voice-live.service.js"),
         ]);
@@ -973,6 +973,9 @@ export const voiceLiveStart = async (req, res) => {
         ]);
         if (!gate.allowed) return no("unavailable");
         if (!ready) return no("not_ready");
+        // A talk whose line a newer talk of the same person's took over asks for it back (`back`): not while that
+        // newer talk has it ("busy": the app asks again later). A talk the person starts takes the line as before.
+        if (req.body?.back === true && liveElsewhere(user._id, socketId)) return no("busy");
         const ticket = await makeLiveTicket({ userId: user._id, socketId, issuedAtMs: typeof req.authIssuedAtMs === "number" ? req.authIssuedAtMs : null, website: isWebsite(req) });
         return res.json({ live: true, ticket });
     } catch (e) {

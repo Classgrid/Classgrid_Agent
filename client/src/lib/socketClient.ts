@@ -68,7 +68,7 @@
  * This Socket.io connection handles everything else.
  */
 import { io, Socket } from "socket.io-client";
-import { RESCUE_SOCKET_PATH, isMainDown, markMainDown } from "./rescue";
+import { RESCUE_SOCKET_PATH, isMainDown, markMainDown, markMainUp } from "./rescue";
 
 const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "" : "https://api.classgrid.in");
 
@@ -106,6 +106,8 @@ function backToMainWhenUp(s: Socket) {
     asking = false;
     if (!up || socket !== s || !s.connected || s.io.opts.path !== RESCUE_SOCKET_PATH) return;
     stopMainCheck();
+    // (it answered: not held as down for the rest of its 30 seconds, which kept the live voice line from opening)
+    markMainUp();
     console.warn("🔁 Socket.io going back to the main server");
     s.io.opts.path = "/socket.io";
     s.disconnect();
@@ -144,7 +146,7 @@ export function connectSocket(token: string): Socket {
     // (connected to the rescue server: back to the main one as soon as it answers; see backToMainWhenUp)
     const s = socket;
     if (s && s.io.opts.path === RESCUE_SOCKET_PATH) backToMainWhenUp(s);
-    else stopMainCheck();
+    else { stopMainCheck(); markMainUp(); } // (connected to the main server: it is up)
   });
   socket.on("connect_error", (err) => {
     console.warn("🔴 Socket.io connection error:", err.message);

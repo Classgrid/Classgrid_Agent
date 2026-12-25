@@ -305,6 +305,7 @@ test("the ticket request: live for a language Sonic hears, the phone's own way f
     assert.equal(yes.live, true);
     assert.match(yes.ticket, /^[\w-]{20,64}$/);
     assert.deepEqual(await ask({ socketId: "abc123", language: "mr-IN" }), { live: false, reason: "language" });
+    assert.equal((await ask({ socketId: "abc123", language: "en-IN", back: true })).live, true, "a talk asking for its line back gets it when no other talk of the person's has it");
     assert.deepEqual(await ask({ language: "en-IN" }), { live: false, reason: "not_ready" }, "no socket id yet: a passing no, the app asks again");
     assert.deepEqual(await ask({ socketId: "abc123", language: "en-IN" }, { isImpersonating: true }), { live: false, reason: "unavailable" });
     knobs.inputAllowed = false;

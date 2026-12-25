@@ -796,6 +796,16 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
 // One live talk for a person at a time on this process (a second phone's talk ends the first one's line)
 const talks = new Map();
 
+/**
+ * Whether this person has a live talk on another socket of this process. A talk whose line was taken over by a newer
+ * talk of theirs asks for it back with `back` (voiceLiveStart): it gets it only once the newer talk is over, so two
+ * open talks never take the line from each other again and again.
+ */
+export const liveElsewhere = (userId, socketId) => {
+    const t = talks.get(String(userId));
+    return !!t && !t.closed && t.socketId !== socketId;
+};
+
 /** The socket's part of the live line (services/socket.service.js, for every connection). */
 export function registerVoiceLiveSocket(socket, { io = null, deps: given = null } = {}) {
     let talk = null;
@@ -815,6 +825,7 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
                 emit, io, userId, issuedAtMs: ticket.issuedAtMs, website: ticket.website, choices, deps,
                 onClosed: () => { if (talks.get(userId) === mine) talks.delete(userId); if (talk === mine) talk = null; },
             });
+            mine.socketId = socket.id;
             talk = mine;
             talks.set(userId, mine);
             answer({ ok: true });

@@ -126,8 +126,15 @@ const KEPT_FRAMES = 20; // the microphone's last 0.4 s while the voice plays: th
 const KEPT_CHECKING = 60; // ... and all of the moment in which a pause is being checked
 const TAIL_S = 0.1; // a stopped voice is still heard this long (the room, the microphone's own delay), and the sound card's delay more
 const HOLD_LOST_MS = 10_000; // the server never said what a pause was for (it does within 8 s): the voice plays on
-const BACK_EVERY_MS = 3_000; // a live line lost with the connection is asked for again this often...
-const BACK_FOR_MS = 3 * 60_000; // ... for this long, then the talk stays turn by turn
+const BACK_FIRST_MS = 300; // a live line that is gone is asked for again at once (the asking waits for the connection),
+const BACK_EVERY_MS = 3_000; // ... then this often...
+const BACK_FOR_MS = 3 * 60_000; // ... for this long, and after that...
+const BACK_SLOW_MS = 15_000; // ... this often, for as long as the talk goes on
+// The server's own no that asking again does not change: a language the line does not hear, a limit, signed out.
+// Every other reason (the server could not be asked, "not_ready", one this app does not know) is asked again.
+const FINAL_NO = new Set(["language", "unavailable", "signed_out"]);
+// A line that ended for one of these is not asked for again: the language, signed out, a blocked account.
+const FINAL_END = new Set(["language", "signed_out", "not_allowed"]);
 const SILENCE = new Int16Array(320); // one 20 ms frame of nothing
 const DEV = import.meta.env.DEV;
 
@@ -465,7 +472,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
 
   // The live line dropped with the connection (the server restarted): it is opened again by itself, see comeBack
   const backTimer = useRef(0);
-  const comeBackRef = useRef<() => void>(() => undefined);
+  const comeBackRef = useRef<(how?: { slow?: boolean; back?: boolean }) => void>(() => undefined);
+  const lastNo = useRef(""); // why the line was last not opened (liveVoice.ts onNo)
   /** The live line is gone (or was never had): voice mode goes on turn by turn. */
   const toTurns = useCallback((why: string) => {
     live.current = null;
@@ -478,7 +486,12 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     setWayBoth("turns");
     mic.current?.stream(null);
     listen();
-    if (why === "disconnected") comeBackRef.current();
+    // Asked for again, whatever ended it (owner, 2026-12-26: "at not a single case it should happen now again"):
+    // the connection dropped, an older server ended it because nobody spoke, the hearing failed (slowly, Amazon
+    // needs a moment), a newer talk of the person's took it over (slowly, and it is given back only once that talk
+    // is over: `back`). Never: see FINAL_END.
+    if (FINAL_END.has(why)) return;
+    comeBackRef.current(why === "replaced" ? { slow: true, back: true } : why === "hearing_failed" ? { slow: true } : undefined);
   }, [endHold, listen, setWayBoth]);
 
   const putSaid = useCallback((text: string) => {
@@ -624,11 +637,13 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     }
   }, [endHold, go, listen, setMute, showSaid, stopTyping, typeSaid, youSaid]);
 
-  const openLine = useCallback(async (my: number) => {
+  const openLine = useCallback(async (my: number, back = false) => {
     const line = await openLiveVoice(
       { sessionId: opts.current.chatId, model: opts.current.model, voice: getVoiceChoice(), language: getSpokenLanguage(), speak: getSpeaksAnswers(), muted: mutedRef.current, work: workOf(opts.current) },
       (e) => { if (step.current >= my) onLive(e); },
       (reason) => { if (live.current) toTurns(reason); },
+      (reason) => { lastNo.current = reason; },
+      back,
     );
     return line;
   }, [onLive, toTurns]);
@@ -666,17 +681,26 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   // The live line dropped with the connection (owner, 2026-12-25: the server restarted in the middle of a talk and
   // the rest of the talk was the read-aloud player). While the talk goes on turn by turn the line is asked for again
   // every few seconds, only between turns (never while words are heard, an answer is written or read), and the talk
-  // goes back to it. A line that ended for another reason (a limit, the language, idle) is not asked for again.
-  const comeBack = useCallback(() => {
+  // goes back to it.
+  // Owner, 2026-12-25: a talk begun while the server was restarting never had the line and stayed on the read-aloud
+  // player to its end, and so did a talk whose server stayed away longer than three minutes. So the line is asked
+  // for as long as the talk goes on (every few seconds at first, then more slowly), also for a talk that began
+  // without it. It stops when the server itself says no (a limit, the language, signed out): asking again changes
+  // nothing there (FINAL_NO).
+  const comeBack = useCallback((how?: { slow?: boolean; back?: boolean }) => {
     window.clearTimeout(backTimer.current);
-    const until = Date.now() + BACK_FOR_MS;
+    const quickUntil = how?.slow ? 0 : Date.now() + BACK_FOR_MS;
+    let first = !how?.slow;
     const again = () => {
+      const wait = first ? BACK_FIRST_MS : Date.now() < quickUntil ? BACK_EVERY_MS : BACK_SLOW_MS;
+      first = false;
       backTimer.current = window.setTimeout(async () => {
-        if (phaseRef.current === "off" || wayRef.current !== "turns" || Date.now() > until) return;
+        if (phaseRef.current === "off" || wayRef.current !== "turns") return;
         if (phaseRef.current !== "listening" || opts.current.generating || readingNow()) { again(); return; }
         const my = step.current;
-        const line = await openLine(my).catch(() => null);
-        if (!line) { again(); return; }
+        lastNo.current = "";
+        const line = await openLine(my, !!how?.back).catch(() => null);
+        if (!line) { if (FINAL_NO.has(lastNo.current)) return; again(); return; }
         const opened = mic.current;
         // (the person began to speak, or the talk ended, while the line was opening: this line is not used)
         if (step.current !== my || phaseRef.current !== "listening" || wayRef.current !== "turns" || !opened) { line.close(); again(); return; }
@@ -688,7 +712,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         turnText.current = "";
         if (DEV) console.info("[voice] the live line is back");
         goLive(line, opened);
-      }, BACK_EVERY_MS);
+      }, wait);
     };
     again();
   }, [goLive, openLine]);
@@ -733,6 +757,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     // (inside an editor: sound is started here, in the click, or the editor refuses it later)
     unlockEditorSound();
     const my = ++step.current;
+    lastNo.current = "";
     hush();
     setNotice("");
     setMute(false);
@@ -766,6 +791,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       } else {
         setWayBoth("turns");
         listen();
+        // (the server could not be asked, as while it restarts, or said "not now": the line is asked for again, see comeBack)
+        if (!FINAL_NO.has(lastNo.current)) comeBackRef.current();
       }
     } catch (e) {
       if (step.current !== my) return;

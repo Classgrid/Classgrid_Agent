@@ -24,7 +24,7 @@ mock.module("../src/config/redis.js", {
         multi: () => { const ops = []; const m = { get: (k) => { ops.push(() => [null, store.get(k) ?? null]); return m; }, del: (k) => { ops.push(() => [null, store.delete(k) ? 1 : 0]); return m; }, exec: async () => ops.map((f) => f()) }; return m; },
     },
 });
-const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket } = await import("../src/services/voice-live.service.js");
+const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket, liveElsewhere } = await import("../src/services/voice-live.service.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 100 ms of answer voice, as a voice turn sends it (24 kHz 16-bit as base64)
@@ -368,6 +368,18 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     assert.deepEqual(await start(mine, { ticket: "nope" }), { ok: false, code: "bad_ticket" });
     assert.deepEqual(await start(mine, {}), { ok: false, code: "bad_ticket" });
     assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "mr-IN" }), { ok: false, code: "language" });
+
+    // A newer talk of the same person takes the line; the older one may have it back only once the newer is over
+    assert.equal(liveElsewhere("u1", "s1"), false, "the talk on this socket is the person's own");
+    assert.equal(liveElsewhere("u1", "s9"), true, "seen from another socket, the person has a live talk");
+    const second = socketOf("s9", "u1");
+    registerVoiceLiveSocket(second, { deps });
+    assert.deepEqual(await start(second, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s9" }), language: "en-IN" }), { ok: true });
+    assert.deepEqual(mine.emitted.at(-1), ["voice:event", { type: "live_ended", reason: "replaced" }], "the older talk is told its line was taken over");
+    assert.equal(liveElsewhere("u1", "s1"), true, "the older talk asks to come back: the newer one has the line");
+    second.fire("voice:stop");
+    assert.equal(liveElsewhere("u1", "s1"), false, "the newer talk is over: the older one may have the line back");
+    assert.equal(liveElsewhere("nobody", "s1"), false);
     mine.fire("disconnect");
 });
 

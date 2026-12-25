@@ -20,6 +20,11 @@ export const markMainDown = () => {
   mainDownUntil = Date.now() + MAIN_DOWN_MEMORY_MS;
 };
 
+/** The main server answered (the socket connected to it, or its health check did): it is not held as down any more. */
+export const markMainUp = () => {
+  mainDownUntil = 0;
+};
+
 export const isMainDown = () => Date.now() < mainDownUntil;
 
 export const isMainDownStatus = (status?: number) => status === undefined || MAIN_DOWN_STATUSES.has(status);
