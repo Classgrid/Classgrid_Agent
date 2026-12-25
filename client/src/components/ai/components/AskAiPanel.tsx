@@ -183,6 +183,7 @@ import { PermissionCard, PermissionModePicker, PERMISSION_MODE_KEY, readPermissi
 import AIThinkingBlock from "./AIThinkingBlock";
 import RichChatInput, { type RichChatTarget } from "./RichChatInput";
 import { useVoiceMode } from "../voice/useVoiceMode";
+import { placeVoiceLines, voicePlaceNow } from "../voice/voiceLinePlace";
 import { TalkButton, VoiceBar } from "../voice/VoiceControls";
 import { registerMentionItems, useMentionItems, WithMentions, SEARCH_MENTION_ITEMS, WEB_SEARCH_LOGO, DEEP_RESEARCH_LOGO } from "./mentionTokens";
 import { mcpApi, type CustomMcpServer } from "./custom-mcp/customMcpApi";
@@ -4772,12 +4773,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     chatId: sessionId ?? null,
     // (while the chat's answer is still being written, what is said goes above it, so the answer stays last on the
     // screen and is not pushed up under the spoken lines; owner, 2026-12-25)
-    lastId: (() => {
-      const last = messages[messages.length - 1];
-      if (!last) return null;
-      if (isGenerating && last.role === "assistant") return messages[messages.length - 2]?.id ?? null;
-      return last.id ?? null;
-    })(),
+    // (the line also keeps how many messages came before it: a chat loaded again carries its saved ids, and a line
+    // whose message id was gone was put at the very end, under every message sent after the talk; voiceLinePlace.ts)
+    ...voicePlaceNow(messages, isGenerating),
     model: selectedModel,
     blocked: !!chatEnded,
     send: (text: string) => { void askQuestion(text, { files: [], pasted: [] }); },
@@ -4808,14 +4806,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   const shownMessages = useMemo<ChatMessage[]>(() => {
     if (!voiceLines.length) return messages;
     const asMessage = (l: (typeof voiceLines)[number]): ChatMessage => ({ id: l.id, role: l.who === "you" ? "user" : "assistant", content: l.text, createdAt: l.at });
-    const known = new Set(messages.map((m) => m.id));
-    const out: ChatMessage[] = voiceLines.filter((l) => l.after === null).map(asMessage);
-    for (const m of messages) {
-      out.push(m);
-      for (const l of voiceLines) if (l.after === m.id) out.push(asMessage(l));
-    }
-    for (const l of voiceLines) if (l.after !== null && !known.has(l.after)) out.push(asMessage(l));
-    return out;
+    // (a line is never drawn under a message that came after it: voiceLinePlace.ts)
+    return placeVoiceLines(messages, voiceLines, asMessage);
   }, [messages, voiceLines]);
   // Studio's Browser tab is locked while the agent works in it
   useEffect(() => {

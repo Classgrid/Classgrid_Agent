@@ -52,6 +52,11 @@ export type VoiceOptions = {
   chatId: string | null;
   /** The chat's newest message id: a spoken line is shown after it (null: before every message). */
   lastId: string | null;
+  /**
+   * How many of the chat's messages come before a line said now. Kept with the line, for when that message's id is
+   * gone (the chat was loaded again and its messages carry their saved ids): voiceLinePlace.ts.
+   */
+  lastCount: number;
   /** The model picked in the chat (the server decides from it who speaks: voice-desktop.service.js speakerFor). */
   model: string;
   /** The chat takes no messages (it has ended). */
@@ -82,7 +87,7 @@ const makeLevel = (): LevelStore => {
 };
 
 /** A spoken line, shown in the chat's flow where it was said (never saved in the chat: it is the voice's own). */
-export type VoiceLine = { id: string; who: "you" | "classgrid"; text: string; live: boolean; after: string | null; at: number };
+export type VoiceLine = { id: string; who: "you" | "classgrid"; text: string; live: boolean; after: string | null; count: number; at: number };
 
 export type VoiceMode = {
   /** What was said in this talk, both sides, in order. */
@@ -188,7 +193,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     setLines((all) => {
       const at = id ? all.findIndex((l) => l.id === id) : -1;
       if (at >= 0) { const next = all.slice(); next[at] = { ...all[at]!, text, live }; return next; }
-      return [...all.slice(-299), { id: mine, who, text, live, after: opts.current.lastId, at: Date.now() }];
+      return [...all.slice(-299), { id: mine, who, text, live, after: opts.current.lastId, count: opts.current.lastCount, at: Date.now() }];
     });
     return mine;
   }, []);
