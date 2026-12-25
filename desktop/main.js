@@ -8,6 +8,14 @@ const http = require("node:http");
 const fs = require("node:fs");
 const path = require("node:path");
 
+// A log line written after the terminal that started the app has closed (the test copy, started from a terminal)
+// fails with EPIPE, and with nobody listening that was an uncaught error: a "JavaScript error in the main process"
+// box at every logged step. A closed log pipe is not a fault of the app: it is ignored. Any other write error is
+// ignored too (there is nowhere left to report it). Owner, 2026-12-25.
+for (const stream of [process.stdout, process.stderr]) {
+  try { stream?.on("error", () => {}); } catch { /* no such stream in this start */ }
+}
+
 const runner = require("./runner");
 const codeEditor = require("./codeeditor");
 const terminal = require("./terminal"); // the user's own terminals in Studio's Terminal tab
