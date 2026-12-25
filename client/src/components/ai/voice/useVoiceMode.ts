@@ -115,6 +115,8 @@ const KEPT_FRAMES = 20; // the microphone's last 0.4 s while the voice plays: th
 const KEPT_CHECKING = 60; // ... and all of the moment in which a pause is being checked
 const TAIL_S = 0.1; // a stopped voice is still heard this long (the room, the microphone's own delay), and the sound card's delay more
 const HOLD_LOST_MS = 10_000; // the server never said what a pause was for (it does within 8 s): the voice plays on
+const BACK_EVERY_MS = 3_000; // a live line lost with the connection is asked for again this often...
+const BACK_FOR_MS = 3 * 60_000; // ... for this long, then the talk stays turn by turn
 const SILENCE = new Int16Array(320); // one 20 ms frame of nothing
 const DEV = import.meta.env.DEV;
 
@@ -442,6 +444,9 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     g.paused(sounding ? tail : airLeft.current);
   }, [endHold, pack, sendKept]);
 
+  // The live line dropped with the connection (the server restarted): it is opened again by itself, see comeBack
+  const backTimer = useRef(0);
+  const comeBackRef = useRef<() => void>(() => undefined);
   /** The live line is gone (or was never had): voice mode goes on turn by turn. */
   const toTurns = useCallback((why: string) => {
     live.current = null;
@@ -452,6 +457,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     setWayBoth("turns");
     mic.current?.stream(null);
     listen();
+    if (why === "disconnected") comeBackRef.current();
   }, [endHold, listen, setWayBoth]);
 
   const putSaid = useCallback((text: string) => {
@@ -595,7 +601,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         return;
       default:
     }
-  }, [endHold, go, setMute, showSaid, stopTyping, typeSaid, youSaid]);
+  }, [endHold, go, listen, setMute, showSaid, stopTyping, typeSaid, youSaid]);
 
   const openLine = useCallback(async (my: number) => {
     const line = await openLiveVoice(
@@ -606,8 +612,70 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     return line;
   }, [onLive, toTurns]);
 
+  /** The talk goes on over this live line: its voice is played here and the microphone is sent to it. */
+  const goLive = useCallback((line: LiveVoice, opened: Mic) => {
+    live.current = line;
+    if (!player.current) {
+      player.current = createPcmPlayer(
+        (on) => {
+          if (phaseRef.current === "off") return;
+          if (on) go("speaking");
+          else {
+            // (the voice is over: the rest of the words show, and the next words are listened for)
+            if (turnEnded.current && turnText.current) showSaid(turnText.current);
+            if (phaseRef.current === "speaking") go(turnEnded.current ? "listening" : "thinking");
+            // (for the server's log: how the microphone stood against this voice)
+            if (gate.current) live.current?.gate(gate.current.numbers());
+          }
+        },
+        () => {
+          if (!DEV || !timing.current.heard || timing.current.sound) return;
+          timing.current.sound = performance.now();
+          const t = timing.current;
+          console.info(`[voice] words heard -> first text ${t.text ? Math.round(t.text - t.heard) : "-"} ms, -> first sound ${Math.round(t.sound - t.heard)} ms`);
+        },
+      );
+    }
+    setWayBoth("live");
+    // (the microphone stays open while Classgrid speaks, with echo cancellation: talking over it works)
+    opened.stream(sendPiece);
+    go("listening");
+  }, [go, sendPiece, setWayBoth, showSaid]);
+
+  // The live line dropped with the connection (owner, 2026-12-25: the server restarted in the middle of a talk and
+  // the rest of the talk was the read-aloud player). While the talk goes on turn by turn the line is asked for again
+  // every few seconds, only between turns (never while words are heard, an answer is written or read), and the talk
+  // goes back to it. A line that ended for another reason (a limit, the language, idle) is not asked for again.
+  const comeBack = useCallback(() => {
+    window.clearTimeout(backTimer.current);
+    const until = Date.now() + BACK_FOR_MS;
+    const again = () => {
+      backTimer.current = window.setTimeout(async () => {
+        if (phaseRef.current === "off" || wayRef.current !== "turns" || Date.now() > until) return;
+        if (phaseRef.current !== "listening" || opts.current.generating || readingNow()) { again(); return; }
+        const my = step.current;
+        const line = await openLine(my).catch(() => null);
+        if (!line) { again(); return; }
+        const opened = mic.current;
+        // (the person began to speak, or the talk ended, while the line was opening: this line is not used)
+        if (step.current !== my || phaseRef.current !== "listening" || wayRef.current !== "turns" || !opened) { line.close(); again(); return; }
+        step.current += 1; // (a turn-by-turn listen that was about to start does not)
+        // (a new line counts its turns from the start)
+        turnNow.current = 0;
+        dropBefore.current = 0;
+        turnEnded.current = true;
+        turnText.current = "";
+        if (DEV) console.info("[voice] the live line is back");
+        goLive(line, opened);
+      }, BACK_EVERY_MS);
+    };
+    again();
+  }, [goLive, openLine]);
+  comeBackRef.current = comeBack;
+
   const end = useCallback(() => {
     if (phaseRef.current === "off") return;
+    window.clearTimeout(backTimer.current);
     step.current += 1;
     go("off");
     setWayBoth(null);
@@ -670,30 +738,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       if (step.current !== my) { opened.close(); line?.close(); return; }
       mic.current = opened;
       if (line) {
-        live.current = line;
-        player.current = createPcmPlayer(
-          (on) => {
-            if (phaseRef.current === "off") return;
-            if (on) go("speaking");
-            else {
-              // (the voice is over: the rest of the words show, and the next words are listened for)
-              if (turnEnded.current && turnText.current) showSaid(turnText.current);
-              if (phaseRef.current === "speaking") go(turnEnded.current ? "listening" : "thinking");
-              // (for the server's log: how the microphone stood against this voice)
-              if (gate.current) live.current?.gate(gate.current.numbers());
-            }
-          },
-          () => {
-            if (!DEV || !timing.current.heard || timing.current.sound) return;
-            timing.current.sound = performance.now();
-            const t = timing.current;
-            console.info(`[voice] words heard -> first text ${t.text ? Math.round(t.text - t.heard) : "-"} ms, -> first sound ${Math.round(t.sound - t.heard)} ms`);
-          },
-        );
-        setWayBoth("live");
-        // (the microphone stays open while Classgrid speaks, with echo cancellation: talking over it works)
-        opened.stream(sendPiece);
-        go("listening");
+        goLive(line, opened);
       } else {
         setWayBoth("turns");
         listen();
@@ -704,7 +749,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       setWayBoth(null);
       toast.error(e instanceof Error ? e.message : "The microphone could not start. Try again.");
     }
-  }, [end, endHold, go, heardTurn, hush, levels, listen, openLine, sendPiece, setMute, setWayBoth, showSaid]);
+  }, [end, endHold, go, goLive, heardTurn, hush, levels, listen, openLine, setMute, setWayBoth, showSaid]);
 
   // ── The chat's own answer ──
   // Turn by turn: it began (the microphone waits) and it finished (it is read). Live: the line is told how the work
