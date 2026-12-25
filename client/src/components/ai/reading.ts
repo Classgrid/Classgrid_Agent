@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { fetchWithRescue } from "@/lib/rescue";
 import { getVoiceChoice, subscribeVoice } from "./voice/voiceChoice";
+import { editorAudio, voiceLog } from "./voice/editorSound";
 
 /**
  * Read aloud with a player, the same as the phone app's (owner, 2026-11-16: "you added pause and the line on the
@@ -239,6 +240,7 @@ function show(r: Reading) {
 
 function play(r: Reading) {
   r.audio.play().catch((error) => {
+    voiceLog(`reading: the player did not start (${error?.name || error})`);
     // The browser did not let the sound start by itself: the bar shows Play, and pressing it starts it
     if (current === r && error?.name === "NotAllowedError") {
       r.wanted = false;
@@ -317,7 +319,8 @@ function moveTo(r: Reading, ms: number) {
 }
 
 function makeReading(messageId: string, pieces: Piece[], settle: (result: ReadingResult) => void, stopAsking: () => void): Reading {
-  const audio = new Audio();
+  // (inside an editor: the player started in the click on the voice button, see voice/editorSound.ts)
+  const audio = editorAudio() ?? new Audio();
   audio.preload = "auto";
   let closed = false;
 
