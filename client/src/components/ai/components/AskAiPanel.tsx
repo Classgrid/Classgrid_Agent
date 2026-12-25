@@ -4767,7 +4767,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     answer: (() => {
       const last = messages[messages.length - 1];
       if (!last || last.role !== "assistant" || last.typing) return null;
-      return { id: last.id, content: last.content ?? "", quota: false };
+      // (a usage-limit card is not an answer: the talking model says the usage ran out, never the card's own marker)
+      return { id: last.id, content: last.content ?? "", quota: (last.content ?? "").trim().startsWith("ai_quota_exceeded") };
     })(),
     chat: chatSwitchCount,
     chatId: sessionId ?? null,
@@ -4898,6 +4899,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
   }
 
   function handleStop() {
+    // (a live voice talk: the answer that is running was stopped, so its end is told as stopped, not as done)
+    voice.answerStopped();
     // 0. Desktop app / Classgrid Code: tell the server to stop this answer now (an answer there outlives a dropped
     // connection, so closing the request alone would let it run on for a few minutes)
     // (the website: nothing more is posted to the stopped answer; what was not read goes out as the next message)
@@ -5554,6 +5557,17 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     }
 
     if (!apiQuestion && !isDocsContextActive && filesToUpload.length === 0 && sentPasted.length === 0) return;
+
+    // A live voice talk is on and the person sent this from the chat box (typed words, files, an @app, a / command):
+    // the talking model is told what was sent, and says so when its answer has finished (owner, 2026-12-25: "I sent
+    // two PDF... it is not speaking. I need to always say it got finished"). Only tells the voice line; nothing drawn.
+    if (!hiddenSend) {
+      const sentWith = [
+        filesToUpload.length ? `${filesToUpload.length === 1 ? "file" : "files"}: ${filesToUpload.map((f) => f.name).slice(0, 6).join(", ")}` : "",
+        sentPasted.length ? `${sentPasted.length} pasted text${sentPasted.length === 1 ? "" : "s"}` : "",
+      ].filter(Boolean).join("; ");
+      voice.typed(`a message the user sent from the chat box, not spoken${displayQuestion ? `: ${displayQuestion.slice(0, 300)}` : ""}${sentWith ? ` (with ${sentWith})` : ""}`);
+    }
 
     if (sentPasted.length > 0) {
       apiQuestion = `${apiQuestion}\n\n${sentPasted.map((pt, i) => `[PASTED TEXT ${i + 1}]:\n${pt}`).join("\n\n")}`;
@@ -6646,6 +6660,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         noteFiles.forEach((f) => { if (f.url.startsWith("data:image/")) void keepLocalImage(f.url); });
         const note: SentNote = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`, text: finalInput.trim(), ...(noteFiles.length ? { files: noteFiles } : {}), ...(pastedTexts.length ? { pasted: [...pastedTexts] } : {}) };
         setSentNotes((prev) => [...prev, note]);
+        // (a live voice talk is on: the talking model is told of this message too, as for one sent on its own)
+        voice.typed(`a message the user sent from the chat box, not spoken${note.text ? `: ${note.text.slice(0, 300)}` : ""}${noteFiles.length ? ` (with ${noteFiles.length === 1 ? "file" : "files"}: ${noteFiles.map((f) => f.name).slice(0, 6).join(", ")})` : ""}${pastedTexts.length ? ` (with ${pastedTexts.length} pasted text${pastedTexts.length === 1 ? "" : "s"})` : ""}`);
         const turnId = activeTurnIdRef.current || activeSayIdRef.current;
         // (no answer id yet: it is posted the moment the id arrives, see turn_info and say_ready)
         if (turnId) void sayToAnswer(apiBaseForSay(), turnId, note);

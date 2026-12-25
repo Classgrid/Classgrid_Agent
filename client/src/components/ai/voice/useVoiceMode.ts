@@ -111,6 +111,11 @@ export type VoiceMode = {
   toggleMute: () => void;
   /** The panel stopped the chat's answer. */
   answerStopped: () => void;
+  /**
+   * The person sent a message from the chat box during a live talk (typed words, files, an @app, a / command): the
+   * talking model is told what was sent, and says so when its answer has finished. `what`: it in a few words.
+   */
+  typed: (what: string) => void;
 };
 
 const TRANSCRIBE_MS = 30_000;
@@ -243,6 +248,14 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   const turnEnded = useRef(true);
   const seen = useRef(new Set<string>()); // hand-off and stop ids acted on
   const handed = useRef({ active: false, queued: 0, stopped: false });
+  // (a message the person sent from the chat box during the live talk, until its answer's end is told)
+  // (began: its answer has started; one whose answer never starts, a send that failed, is dropped)
+  const typedMsg = useRef<{ what: string; at: number; stopped: boolean; began: boolean } | null>(null);
+  const workNow = useCallback((): LiveWork => {
+    const work = workOf(opts.current);
+    const t = typedMsg.current;
+    return t && !handed.current.active && work.state !== "idle" ? { ...work, request: t.what } : work;
+  }, []);
   const timing = useRef<{ heard: number; text: number; sound: number }>({ heard: 0, text: 0, sound: 0 });
   const pcm = useRef<Int16Array>(new Int16Array(PIECE_SAMPLES));
   const pcmFill = useRef(0);
@@ -456,6 +469,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   /** The live line is gone (or was never had): voice mode goes on turn by turn. */
   const toTurns = useCallback((why: string) => {
     live.current = null;
+    // (the line that was told of a chat-box message is gone: a new line is never asked to say that answer's end)
+    typedMsg.current = null;
     endHold();
     player.current?.stop();
     if (phaseRef.current === "off") return;
@@ -588,7 +603,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         if (!e.id || seen.current.has(e.id)) return;
         seen.current.add(e.id);
         if ((e.chat || "") !== (opts.current.chatId || "")) return;
-        handed.current.stopped = true;
+        // (the panel's stop tells answerStopped, which marks the answer that is really running)
         opts.current.stop();
         return;
       case "notice":
@@ -701,6 +716,7 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     begun.current = false;
     skip.current = false;
     handed.current = { active: false, queued: 0, stopped: false };
+    typedMsg.current = null;
     setMute(false);
     setNotice("");
     setHeard("");
@@ -769,18 +785,28 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     const now = phaseRef.current;
     if (now === "off" || now === "starting") return;
     if (wayRef.current === "live") {
-      live.current?.set({ work: workOf(opts.current) });
       if (generating) {
         if (!handed.current.active && handed.current.queued > 0) { handed.current.queued -= 1; handed.current.active = true; }
+        const t = typedMsg.current;
+        if (t && !t.began) { if (Date.now() - t.at < 3 * 60 * 1000) t.began = true; else typedMsg.current = null; }
+        live.current?.set({ work: workNow() });
         return;
       }
+      live.current?.set({ work: workNow() });
+      const summaryOf = () => {
+        const answer = opts.current.answer;
+        return answer && !answer.quota ? opts.current.plain(answer.content.replace(/```[\s\S]*?(```|$)/g, " ")).slice(0, 1500) : answer?.quota ? "The user's AI usage ran out before the work was finished." : "";
+      };
       if (handed.current.active) {
         handed.current.active = false;
         const kind = handed.current.stopped ? "stopped" : "done";
         handed.current.stopped = false;
-        const answer = opts.current.answer;
-        const summary = answer && !answer.quota ? opts.current.plain(answer.content.replace(/```[\s\S]*?(```|$)/g, " ")).slice(0, 1500) : answer?.quota ? "The user's AI usage ran out before the work was finished." : "";
-        live.current?.note(answer?.quota ? "failed" : kind, summary);
+        live.current?.note(opts.current.answer?.quota ? "failed" : kind, summaryOf());
+      } else if (typedMsg.current?.began) {
+        // (the answer to what the person sent from the chat box: said like work that was handed over)
+        const t = typedMsg.current;
+        typedMsg.current = null;
+        live.current?.note(opts.current.answer?.quota ? "failed" : t.stopped ? "stopped" : "done", summaryOf(), true);
       }
       return;
     }
@@ -805,9 +831,9 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   }, [generating, go, hush, levels, readAnswer]);
   useEffect(() => {
     if (wayRef.current !== "live") return;
-    live.current?.set({ work: workOf(opts.current) });
+    live.current?.set({ work: workNow() });
     if (waiting && handed.current.active) live.current?.note("approval");
-  }, [waiting, workStep]);
+  }, [waiting, workStep, workNow]);
 
   // Turn by turn: another reading (the speaker button under an answer) starts while listening: the microphone waits
   useEffect(() => subscribeReading(() => {
@@ -916,7 +942,21 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   const answerStopped = useCallback(() => {
     if (phaseRef.current === "thinking" && wayRef.current === "turns") skip.current = true;
     if (handed.current.active) handed.current.stopped = true;
+    else if (typedMsg.current) typedMsg.current.stopped = true;
   }, []);
 
-  return { lines, on: phase !== "off", phase, way, muted, notice, level: levels, voice, heard, said, start, end, tap, toggleMute, answerStopped };
+  const typed = useCallback((what: string) => {
+    if (wayRef.current !== "live" || !live.current?.open) return;
+    const now = phaseRef.current;
+    if (now === "off" || now === "starting") return;
+    // (a message that joins work the talking model handed over is part of that work: its end is told as the work's)
+    if (handed.current.active) return;
+    // (one at a time: a second message before the first one's answer ended is told with it)
+    const before = typedMsg.current;
+    if (!before) live.current.typed();
+    typedMsg.current = { what: what.replace(/\s+/g, " ").trim().slice(0, 480), at: Date.now(), stopped: false, began: !!before?.began || opts.current.generating };
+    live.current.set({ work: workNow() });
+  }, [workNow]);
+
+  return { lines, on: phase !== "off", phase, way, muted, notice, level: levels, voice, heard, said, start, end, tap, toggleMute, answerStopped, typed };
 }

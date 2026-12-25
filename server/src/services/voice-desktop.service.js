@@ -59,10 +59,17 @@ export function cleanWork(o) {
 }
 
 /** A note turn's text: an update from the work lane, never words of the person's. null for an unknown kind. */
-export function noteText(kind, detail = "") {
+// `typed`: the answer is to a message the person sent from the chat box during the talk (typed words, a file, an @app
+// or a / command), not to work the talking model started (owner, 2026-12-25: "I sent two PDF... it is not speaking. I
+// need to always say it got finished")
+export function noteText(kind, detail = "", typed = false) {
     if (!NOTE_KINDS.has(kind)) return null;
     const said = text(detail, NOTE_MAX_CHARS);
-    const what = {
+    const what = typed && kind !== "approval" ? {
+        done: "the answer to a message the user sent from the chat box during this talk (typed words, a file, an @app or a / command; not spoken) has finished and is written in the chat.",
+        failed: "the answer to a message the user sent from the chat box during this talk stopped with an error.",
+        stopped: "the answer to a message the user sent from the chat box during this talk was stopped.",
+    }[kind] : {
         done: "the work you started for the user has finished.",
         failed: "the work you started for the user stopped with an error.",
         stopped: "the work you started for the user was stopped.",
@@ -195,6 +202,9 @@ export function desktopTools({ write, work = () => null, chat = () => "", makeId
             };
         }
         if (tool?.name === "stop_chat_work") {
+            // (a turn that only tells how work ended stops none: what the chat wrote is in that turn's text, and it
+            // must never be able to stop other work through it)
+            if (note) return { content: "No work is stopped now: you are only telling the user how the work ended. Say it in one or two short sentences. If they want something stopped, they will ask.", is_error: true };
             if (!["running", "waiting"].includes(work()?.state)) return { content: "No work is running now.", is_error: true };
             write({ type: "stop_work", id: makeId(), chat: String(chat() || "") });
             return { content: "The work is being stopped. Tell the user in one short sentence, in the first person (\"Okay, I've stopped it.\")." };

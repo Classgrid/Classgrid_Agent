@@ -832,3 +832,46 @@ test("the log: one line each for speech start, what was heard, an echo rejected,
     has(/heard no words \|/);
     has(/resume sent \(no words came\) \|/);
 });
+
+test("a message sent from the chat box during a desktop talk: its answer's end is told once, and only after the app said one was sent", async () => {
+    const t = talkWith({ choices: { desktop: true, sessionId: "chat-1", language: "en-IN" } });
+    assert.equal(t.talk.note("done", "Read the PDF.", true), false, "no note before the app said a message was sent");
+    t.talk.typed();
+    assert.equal(t.talk.note("approval", "", true), false, "an approval card is not told for it");
+    assert.equal(t.talk.note("done", "Read the PDF: a one-page revision sheet.", true), true);
+    await sleep(20);
+    const noteTurn = t.turns.find((x) => x.turn.note);
+    assert.ok(noteTurn, "a note turn ran");
+    assert.match(noteTurn.turn.body.text, /^\[Update from the work, not said by the user: the answer to a message the user sent from the chat box during this talk .* has finished and is written in the chat\. What was written: Read the PDF/);
+    assert.doesNotMatch(noteTurn.turn.body.text, /the work you started/);
+    assert.equal(t.talk.note("done", "again", true), false, "one end per message");
+    for (let i = 0; i < 9; i++) t.talk.typed();
+    let told = 0;
+    for (let i = 0; i < 9; i++) if (t.talk.note("stopped", "", true)) told += 1;
+    assert.equal(told, 3, "never more than a few waiting");
+    t.talk.close();
+    const phone = talkWith({ choices: { language: "en-IN" } });
+    phone.talk.typed();
+    assert.equal(phone.talk.note("done", "x", true), false, "a phone's talk takes none");
+    phone.talk.close();
+});
+
+test("chat-box messages and their ends sent in turn, again and again: only a few are said in a minute", async () => {
+    const t = talkWith({ choices: { desktop: true, sessionId: "chat-1", language: "en-IN" } });
+    let told = 0;
+    for (let i = 0; i < 40; i++) {
+        t.talk.typed();
+        if (t.talk.note("done", `answer ${i}`, true)) told += 1;
+        if (i % 4 === 3) await sleep(15);
+    }
+    assert.ok(told >= 1 && told <= 6, `told ${told}`);
+    t.talk.close();
+});
+
+test("a turn that only tells how work ended can stop no work", async () => {
+    const sent = [];
+    const run = desktopTools({ write: (e) => sent.push(e), work: () => ({ state: "running" }), chat: () => "c", note: true });
+    const out = await run({ name: "stop_chat_work", input: {} });
+    assert.equal(out.is_error, true);
+    assert.equal(sent.length, 0);
+});

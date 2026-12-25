@@ -327,6 +327,13 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // been told yet, and whether their approval card was told
     const recent = [];
     let handoffsOpen = 0, approvalTold = false;
+    // (messages the person sent from the chat box during the talk whose answer's end has not been told yet: the app
+    // says when one is sent, and only then may it ask for that answer's end to be said. Never more than a few)
+    let typedOpen = 0;
+    // (and never many in a row: an app cannot make the talking model speak again and again by sending the two
+    // messages in turn. At most this many of them in a minute, and this many waiting to be said)
+    let typedTold = [];
+    const TYPED_A_MINUTE = 6, TYPED_WAITING_MOST = 4;
     // (the work this talk handed over, with its end: the same work is never started twice, voice-desktop.service.js)
     const handedPast = [];
     // Notes from the work lane wait for the person: never said while they speak, or before their words are answered
@@ -699,19 +706,39 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         // The desktop app's work lane has news: the talking model says it in a short turn of its own. Only for a
         // hand-off this talk made and whose end was not told yet (an approval card once per hand-off), so the app
         // cannot start turns of its own at will.
-        note(kind, detail) {
-            if (closed || !set.desktop || !NOTE_KINDS.has(kind) || handoffsOpen < 1) return false;
-            if (kind === "approval") { if (approvalTold) return false; approvalTold = true; }
+        // The same for the answer to a message the person sent from the chat box during the talk (`typed`): only
+        // after the app said one was sent, and once for each.
+        note(kind, detail, typed = false) {
+            if (closed || !set.desktop || !NOTE_KINDS.has(kind)) return false;
+            // (an approval card is told only for work this talk handed over: one for a chat-box message never uses
+            // up the hand-off's own telling)
+            if (typed === true && kind === "approval") return false;
+            const ofTyped = typed === true;
+            if (ofTyped ? typedOpen < 1 : handoffsOpen < 1) return false;
+            if (ofTyped) {
+                typedOpen -= 1;
+                const at = Date.now();
+                typedTold = typedTold.filter((t) => at - t < 60000);
+                if (typedTold.length >= TYPED_A_MINUTE || notesWaiting.length >= TYPED_WAITING_MOST) return false;
+                typedTold.push(at);
+            }
+            else if (kind === "approval") { if (approvalTold) return false; approvalTold = true; }
             else {
                 handoffsOpen -= 1; approvalTold = false;
                 const open = handedPast.find((h) => !h.endedAt);
                 if (open) open.endedAt = Date.now();
             }
-            const said = noteText(kind, typeof detail === "string" ? detail : "");
+            const said = noteText(kind, typeof detail === "string" ? detail : "", ofTyped);
             idle();
             notesWaiting.push({ said, again: false });
             drainNotes();
             return true;
+        },
+        // The person sent a message from the chat box during the talk: the end of its answer may be told, once.
+        typed() {
+            if (closed || !set.desktop) return;
+            typedOpen = Math.min(3, typedOpen + 1);
+            idle();
         },
         // An app that pauses its own voice has paused it: the person began to speak over it (bargeGate.ts). From here
         // on it is a pause like this server's own: their words drop the answer, no words and it plays on.
@@ -808,7 +835,8 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
     socket.on("voice:hold", (o) => { talk?.hold(o); });
     socket.on("voice:short", (o) => { talk?.short(o); });
     socket.on("voice:gate", (o) => { talk?.gate(o); });
-    socket.on("voice:note", (o) => { talk?.note(o?.kind, o?.text); });
+    socket.on("voice:note", (o) => { talk?.note(o?.kind, o?.text, o?.typed === true); });
+    socket.on("voice:typed", () => { talk?.typed(); });
     socket.on("voice:stop", () => { talk?.close("stopped"); });
     socket.on("disconnect", () => { talk?.close("disconnected"); });
 }

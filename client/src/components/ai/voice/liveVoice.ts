@@ -51,7 +51,10 @@ export type LiveVoice = {
   /** How the gate stood after an answer's voice (for the server's log only). */
   gate: (numbers: { share: number; room: number; top: number }) => void;
   /** The work handed to the chat has news (done, failed, stopped, waiting for an approval). */
-  note: (kind: "done" | "failed" | "stopped" | "approval", text?: string) => void;
+  /** typed: it is the answer to a message the person sent from the chat box during the talk (told with `typed()`). */
+  note: (kind: "done" | "failed" | "stopped" | "approval", text?: string, typed?: boolean) => void;
+  /** The person sent a message from the chat box during the talk: the end of its answer will be told. */
+  typed: () => void;
   close: () => void;
 };
 
@@ -160,7 +163,8 @@ export async function openLiveVoice(choices: LiveChoices, onEvent: (e: LiveEvent
     hold: (heard) => { if (open) socket.emit("voice:hold", heard); },
     short: (said, numbers) => { if (open) socket.emit("voice:short", { said: said.slice(-400), ...numbers }); },
     gate: (numbers) => { if (open) socket.emit("voice:gate", numbers); },
-    note: (kind, text) => { if (open) socket.emit("voice:note", { kind, ...(text ? { text: text.slice(0, 1500) } : {}) }); },
+    note: (kind, text, typed) => { if (open) socket.emit("voice:note", { kind, ...(text ? { text: text.slice(0, 1500) } : {}), ...(typed ? { typed: true } : {}) }); },
+    typed: () => { if (open) socket.emit("voice:typed"); },
     close: () => { if (!open) return; socket.emit("voice:stop"); shut(null); },
   };
 }
