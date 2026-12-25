@@ -9502,6 +9502,7 @@ export const reopenChatSession = async (req, res) => {
     }
 };
 
+const CHAT_PART_MAX_CHARS = 1500000;
 export const getChatSessionMessages = async (req, res) => {
     try {
         const { id } = req.params;
@@ -9512,6 +9513,26 @@ export const getChatSessionMessages = async (req, res) => {
         }
         if (!(await canAccessSession(session, req.user?.email))) {
             return res.status(403).json({ error: "Forbidden" });
+        }
+        // One part of the chat (?limit=500, and ?before=<place> for the part before that place): the phone's Remote PC
+        // chat reads a long chat newest part first, and older parts as the person scrolls up. The whole chat in one
+        // answer was 8.6 MB for one long chat and its download was cut on a slow line (owner, 2026-12-25). A part is at
+        // most `limit` messages and stops early at about 1.5 MB, so it always fits. total: how many messages the chat
+        // has; start: the place of this part's first message. With no limit the whole chat goes, as before.
+        const limit = Number.parseInt(String(req.query.limit ?? ""), 10);
+        if (Number.isFinite(limit) && limit > 0) {
+            const total = messages.length;
+            const before = Number.parseInt(String(req.query.before ?? ""), 10);
+            const end = Number.isFinite(before) ? Math.min(Math.max(before, 0), total) : total;
+            const most = Math.min(limit, 1000);
+            let start = end;
+            let bytes = 0;
+            while (start > 0 && end - start < most) {
+                bytes += JSON.stringify(messages[start - 1]).length;
+                if (bytes > CHAT_PART_MAX_CHARS && end - start > 0) break;
+                start -= 1;
+            }
+            return res.json({ messages: messages.slice(start, end), total, start });
         }
         res.json({ messages });
     } catch (e) {
