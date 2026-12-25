@@ -357,7 +357,9 @@ export function StudioProjectPicker() {
   return (
     // (min-w-0 / max-w-full down to the two names: in a narrow chat the folder's path is shortened with "…" inside the
     // strip; it used to keep its full width, run out of the strip and get cut by the chat's edge; owner, 2026-12-04)
-    <div ref={boxRef} className="relative flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
+    // (the small pull to the left is on this box, not on the button: on the button it made the box 6px narrower than
+    // the button, whose max-w-full then cut "Choose project" to "Choose proj…" with room to spare; owner, 2026-12-25)
+    <div ref={boxRef} className="relative -ml-1.5 flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
       <button
         type="button"
         onClick={() => {
@@ -376,7 +378,7 @@ export function StudioProjectPicker() {
           }
           setOpen((o) => !o);
         }}
-        className="flex min-w-0 max-w-full items-center gap-1.5 h-7 px-1.5 -ml-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
+        className="flex min-w-0 max-w-full items-center gap-1.5 h-7 px-1.5 rounded-md text-[13px] text-muted-foreground hover:text-foreground transition-colors duration-150"
       >
         {current ? <Folder className="size-[15px] shrink-0" /> : <FolderOpen className="size-4 shrink-0" strokeWidth={1.75} />}
         {/* (no project picked: the strip under the message box says what the button does; the menu inside still lists "Conversations") */}
