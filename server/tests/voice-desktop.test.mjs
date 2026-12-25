@@ -200,6 +200,18 @@ test("the same work is never started twice: not while it runs, not after it ende
     at = 1000 + 4 * 60 * 1000;
     assert.equal((await tools()({ name: "hand_to_chat", input: { request: ask } })).is_error, undefined);
     assert.equal(sameWork("Open YouTube in the browser", "Open Gmail in the browser"), false);
+    // (owner, 2026-12-25: a long request written out again in other words while the first still ran: the contact form
+    // was sent twice. The two requests as they were handed over.)
+    const form1 = `In the browser already open on the user's computer, open the Classgrid site's contact page at https://classgrid.in/contact and fill in the contact form. If the form already has leftover values from an earlier attempt (for example first name "Test"), clear them and start fresh. Use the user's real details for name and email: First name "Nikhil", Last name "Shinde", email nikhilsubsun123@gmail.com. For every other field use plain test placeholder values only (for example company "Test Company"). The "Tell us about your project so we can connect you with the right team" field should be a test message like "This is a test message." Submit the form, and then tell the user briefly what happened: whether it was submitted successfully or whether there was a captcha, extra required fields, or a failure.`;
+    const form2 = `In the browser already open on the user's computer, open the Classgrid site's contact page. Fill in the contact form: First name "Nikhil", Last name "Shinde", email nikhilsubsun123@gmail.com, and for the message field (the "tell us about your project so we can connect you with the right team" field) put "test". Use sensible placeholder test values only for any other required fields. Do not use "Test User" as the name. Then submit/send the form and report briefly whether it was submitted successfully, or whether there was a captcha, extra required fields, or a failure. If any field already shows "Test User" or "test@example.com" from the earlier attempt, clear it and put the correct values.`;
+    assert.equal(sameWork(form1, form2), true);
+    past.length = 0;
+    past.push({ request: form1, at });
+    const again2 = await tools()({ name: "hand_to_chat", input: { request: form2 } });
+    assert.equal(again2.is_error, true);
+    assert.match(again2.content, /has not ended yet/);
+    // (other long work in the same browser is still new work)
+    assert.equal(sameWork(form1, "In the browser that is already open on the user's computer, go to https://classgrid.in and show the page on screen. Then open the pricing page, read every plan's price and limits, and tell the user briefly what each plan costs and what it includes."), false);
     // (the talking model is told what it already started)
     const lines = desktopPromptLines({ state: "idle" }, [{ request: ask, at: 0, endedAt: 1000 }], 31000).join("\n");
     assert.match(lines, /Never start the same work twice/);

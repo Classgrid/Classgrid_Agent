@@ -27,6 +27,11 @@ const PAST_MOST = 20;
 // (work whose end was never told, such as a chat that was closed, stops counting as running after this long)
 const OPEN_MS = 10 * 60 * 1000;
 const SAME_WORK = 0.8;
+// A long request is written out anew each time, with other details around the same work, so fewer of its words match
+// (owner, 2026-12-25: "fill in the contact form and send it" was handed over again in other words while the first
+// was still running, 69% of the words the same, and the form was sent twice)
+const SAME_LONG_WORK = 0.6;
+const LONG_WORDS = 30;
 
 const wordsOf = (s) => new Set(String(s || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []);
 /** Two requests for the same work: nearly all their words are the same (a different word order or a word more). */
@@ -35,7 +40,7 @@ export function sameWork(a, b) {
     if (!x.size || !y.size) return false;
     let both = 0;
     for (const w of x) if (y.has(w)) both += 1;
-    return both / (x.size + y.size - both) >= SAME_WORK;
+    return both / (x.size + y.size - both) >= (Math.min(x.size, y.size) >= LONG_WORDS ? SAME_LONG_WORK : SAME_WORK);
 }
 /** The work handed over in this talk that still counts: not ended yet, or ended a short while ago. */
 const pastNow = (past, at) => (Array.isArray(past) ? past : []).filter((h) => h && typeof h.request === "string" && (h.endedAt ? at - h.endedAt <= PAST_MS : at - (h.at || 0) <= OPEN_MS));
