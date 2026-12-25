@@ -108,7 +108,24 @@ function makeWav(samples: Int16Array): Blob {
   return new Blob([buf], { type: 'audio/wav' });
 }
 
+// Inside an editor (Classgrid Code, VS Code, Cursor, Antigravity and the others) the panel is given no microphone:
+// the editor's Classgrid extension records it with Windows' own recorder and sends the sound here as it is heard
+// (16 kHz, 16-bit mono, base64), see micStart in the extension.
+type EditorMic = {
+  micLiveStart: () => Promise<unknown>;
+  micCancel: () => Promise<unknown>;
+  onMicPcm: (fn: (data: string) => void) => () => void;
+  onMicLiveEnd?: (fn: () => void) => () => void;
+};
+function editorMic(): EditorMic | null {
+  const d = (window as unknown as { classgridDesktop?: Partial<EditorMic> & { inEditor?: boolean } }).classgridDesktop;
+  return d?.inEditor && d.micLiveStart && d.micCancel && d.onMicPcm ? (d as EditorMic) : null;
+}
+
 export async function openMic(handlers: MicHandlers): Promise<Mic> {
+  const editor = editorMic();
+  let editorOff: Array<() => void> = [];
+  let editorOn = false;
   let stream: MediaStream | null = null;
   let ctx: AudioContext | null = null;
   let source: MediaStreamAudioSourceNode | null = null;
@@ -131,6 +148,9 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
   let lastPlaceAt = 0;
 
   const release = (): void => {
+    for (const off of editorOff) { try { off(); } catch { /* already off */ } }
+    editorOff = [];
+    if (editor && editorOn) { editorOn = false; editor.micCancel().catch(() => undefined); }
     if (stream) {
       for (const t of stream.getTracks()) {
         t.onended = null;
@@ -172,6 +192,10 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
   };
 
   try {
+    if (editor) {
+      await editor.micLiveStart();
+      editorOn = true;
+    } else {
     try {
       stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
@@ -203,6 +227,7 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
     source.connect(node);
     node.connect(mute);
     mute.connect(ctx.destination);
+    }
   } catch (err) {
     release();
     throw err instanceof Error && isOurMessage(err.message) ? err : new Error('The microphone could not start. Try again.');
@@ -211,13 +236,25 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
   const maybeCtx = ctx as AudioContext | null;
   const maybeNode = node as AudioWorkletNode | null;
   const maybeStream = stream as MediaStream | null;
-  if (!maybeCtx || !maybeNode || !maybeStream) {
+  if (!editor && (!maybeCtx || !maybeNode || !maybeStream)) {
     release();
     throw new Error('The microphone could not start. Try again.');
   }
-  const activeCtx: AudioContext = maybeCtx;
-  const activeNode: AudioWorkletNode = maybeNode;
-  const activeStream: MediaStream = maybeStream;
+  // (null inside an editor: the sound comes from the editor, not from the page)
+  const activeCtx: AudioContext | null = editor ? null : maybeCtx;
+  const activeNode: AudioWorkletNode | null = editor ? null : maybeNode;
+  const activeStream: MediaStream | null = editor ? null : maybeStream;
+  // The editor's sound is cut into the same 20 ms frames here
+  let edBuf = new Float32Array(FRAME);
+  let edFill = 0;
+  /** Frames from before this number are dropped (a new listening, or a pause). */
+  const tellEpoch = (n: number): void => {
+    if (activeNode) activeNode.port.postMessage(n);
+    else edFill = 0;
+  };
+  const wake = (): void => {
+    if (activeCtx && activeCtx.state === 'suspended') activeCtx.resume().catch(() => undefined);
+  };
 
   const lose = (message: string): void => {
     if (closed || failed) return;
@@ -256,7 +293,7 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
     gate = null;
     listening = false;
     epoch += 1;
-    activeNode.port.postMessage(epoch);
+    tellEpoch(epoch);
     handlers.onSpeaking(false);
     handlers.onLevel(0);
     if (speechMs < MIN_SPEECH_MS) {
@@ -301,10 +338,10 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
   function listen(known?: number[]): void {
     if (closed || failed) return;
     if (listening && known === undefined) return; // already listening
-    if (activeCtx.state === 'suspended') activeCtx.resume().catch(() => undefined);
+    wake();
     const place = known ?? (lastPlace && Date.now() - lastPlaceAt < PLACE_KEPT_MS ? lastPlace : undefined);
     epoch += 1;
-    activeNode.port.postMessage(epoch);
+    tellEpoch(epoch);
     startGate(place);
     listening = true;
   }
@@ -318,7 +355,7 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
     spoken = [];
     preRoll = [];
     epoch += 1;
-    if (!closed) activeNode.port.postMessage(epoch);
+    if (!closed) tellEpoch(epoch);
     if (wasSpeaking) handlers.onSpeaking(false);
     handlers.onLevel(0);
   }
@@ -340,26 +377,52 @@ export async function openMic(handlers: MicHandlers): Promise<Mic> {
     streamTo?.(samples, level);
   };
 
-  activeNode.port.onmessage = (e: MessageEvent<unknown>): void => {
-    if (closed || !isFrameMessage(e.data)) return;
-    if (streamTo) { streamFrame(e.data.frame); return; }
-    if (e.data.epoch !== epoch) return; // a frame from before the last listen or pause
-    onFrame(e.data.frame);
+  const take = (frame: Float32Array, frameEpoch: number): void => {
+    if (closed) return;
+    if (streamTo) { streamFrame(frame); return; }
+    if (frameEpoch !== epoch) return; // a frame from before the last listen or pause
+    onFrame(frame);
   };
-  activeNode.onprocessorerror = (): void => lose('The microphone stopped. Connect it and try again.');
-  for (const t of activeStream.getTracks()) {
-    t.onended = (): void => lose('The microphone stopped. Connect it and try again.');
+  if (editor) {
+    editorOff.push(editor.onMicPcm((data) => {
+      if (closed || typeof data !== 'string' || !data) return;
+      let raw = '';
+      try { raw = atob(data); } catch { return; }
+      for (let i = 0; i + 1 < raw.length; i += 2) {
+        let s = raw.charCodeAt(i) | (raw.charCodeAt(i + 1) << 8);
+        if (s >= 32768) s -= 65536;
+        edBuf[edFill++] = s < 0 ? s / 32768 : s / 32767;
+        if (edFill === FRAME) {
+          const full = edBuf;
+          edBuf = new Float32Array(FRAME);
+          edFill = 0;
+          take(full, epoch);
+        }
+      }
+    }));
+    // (the editor's recorder ended by itself, or the mic button took the microphone)
+    if (editor.onMicLiveEnd) editorOff.push(editor.onMicLiveEnd(() => { editorOn = false; lose('The microphone stopped. Connect it and try again.'); }));
   }
-  activeCtx.onstatechange = (): void => {
-    if (activeCtx.state === 'closed') lose('The microphone stopped. Connect it and try again.');
-  };
+  if (activeNode && activeCtx && activeStream) {
+    activeNode.port.onmessage = (e: MessageEvent<unknown>): void => {
+      if (!isFrameMessage(e.data)) return;
+      take(e.data.frame, e.data.epoch);
+    };
+    activeNode.onprocessorerror = (): void => lose('The microphone stopped. Connect it and try again.');
+    for (const t of activeStream.getTracks()) {
+      t.onended = (): void => lose('The microphone stopped. Connect it and try again.');
+    }
+    activeCtx.onstatechange = (): void => {
+      if (activeCtx.state === 'closed') lose('The microphone stopped. Connect it and try again.');
+    };
+  }
 
   return {
     listen: () => listen(),
     pause,
     stream: (fn) => {
       if (closed || failed) return;
-      if (fn) { pause(); if (activeCtx.state === 'suspended') activeCtx.resume().catch(() => undefined); meter = new VoiceLevel(); }
+      if (fn) { pause(); wake(); meter = new VoiceLevel(); }
       streamTo = fn;
       streamPeak = 0;
       streamCount = 0;

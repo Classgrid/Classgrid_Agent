@@ -363,7 +363,9 @@ async function answerCall(webview, m, reload) {
 // level (the panel's moving bars). The WAV goes back to the panel, which sends it for transcription like the website's
 let micRec = null;
 // 16 kHz, 16-bit mono into eight 0.1 s buffers; Poll() takes the full ones in order, keeps their sound and the loudest
-// sample (Level, 0 to 1); Stop() writes the WAV file (or nothing, when cancelled)
+// sample (Level, 0 to 1); Stop() writes the WAV file (or nothing, when cancelled).
+// Voice mode (live): Fast() makes the buffers 20 ms, and Drain() gives the sound heard since the last Drain() as
+// base64 and forgets it, so the sound goes to the panel as it is heard and nothing piles up
 const MIC_RECORDER = `
 using System; using System.IO; using System.Runtime.InteropServices;
 public class CgRec {
@@ -376,12 +378,20 @@ public class CgRec {
   [DllImport("winmm.dll")] static extern int waveInStart(IntPtr h);
   [DllImport("winmm.dll")] static extern int waveInReset(IntPtr h);
   [DllImport("winmm.dll")] static extern int waveInClose(IntPtr h);
-  const int N = 8, SIZE = 3200;
+  int N = 8, SIZE = 3200;
   static readonly int HS = Marshal.SizeOf(typeof(Hdr));
-  IntPtr h; IntPtr[] hdrs = new IntPtr[N]; IntPtr[] bufs = new IntPtr[N]; int next = 0; bool open = false;
+  IntPtr h; IntPtr[] hdrs; IntPtr[] bufs; int next = 0; bool open = false;
   MemoryStream sound = new MemoryStream();
   public double Level = 0;
+  public void Fast() { N = 16; SIZE = 640; }
+  public string Drain() {
+    if (sound.Length == 0) return "";
+    var s = Convert.ToBase64String(sound.GetBuffer(), 0, (int)sound.Length);
+    sound.SetLength(0);
+    return s;
+  }
   public int Start() {
+    hdrs = new IntPtr[N]; bufs = new IntPtr[N];
     var f = new Fmt { tag = 1, channels = 1, rate = 16000, bytesPerSec = 32000, align = 2, bits = 16, extra = 0 };
     int rc = waveInOpen(out h, -1, ref f, IntPtr.Zero, IntPtr.Zero, 0);
     if (rc != 0) return rc;
@@ -389,7 +399,7 @@ public class CgRec {
     for (int i = 0; i < N; i++) {
       bufs[i] = Marshal.AllocHGlobal(SIZE);
       hdrs[i] = Marshal.AllocHGlobal(HS);
-      Marshal.StructureToPtr(new Hdr { data = bufs[i], length = SIZE }, hdrs[i], false);
+      Marshal.StructureToPtr(new Hdr { data = bufs[i], length = (uint)SIZE }, hdrs[i], false);
       waveInPrepareHeader(h, hdrs[i], HS);
       waveInAddBuffer(h, hdrs[i], HS);
     }
@@ -408,7 +418,7 @@ public class CgRec {
       for (int i = 0; i + 1 < n; i += 2) { int s = Math.Abs((int)BitConverter.ToInt16(b, i)); if (s > peak) peak = s; }
       waveInUnprepareHeader(h, hdrs[next], HS);
       if (again) {
-        Marshal.StructureToPtr(new Hdr { data = bufs[next], length = SIZE }, hdrs[next], false);
+        Marshal.StructureToPtr(new Hdr { data = bufs[next], length = (uint)SIZE }, hdrs[next], false);
         waveInPrepareHeader(h, hdrs[next], HS);
         waveInAddBuffer(h, hdrs[next], HS);
       }
@@ -432,7 +442,163 @@ public class CgRec {
     }
   }
 }`;
-const MIC_SCRIPT = (file) => [
+// Voice mode's microphone with the echo taken out (owner, 2026-12-25: "why not making same to same" as the desktop
+// app, whose microphone has echo cancellation, noise removal and auto volume from the app itself). Windows' own
+// voice capture (the Voice Capture DSP that calling apps use, CWMAudioAEC) hears the microphone and what the speakers
+// play, and gives the microphone without the speakers' sound, with noise removal and auto volume: 16 kHz, 16-bit
+// mono, the same as CgRec. Start() gives 0, or Windows' error when this computer cannot do it (then CgRec records).
+const MIC_VOICE = `
+[ComImport, Guid("745057c7-f353-4f2d-a7ee-58434477730e")] public class CgAecDmo {}
+[StructLayout(LayoutKind.Sequential)] public struct CgMT { public Guid major, sub; public int fixedSize, temporal, sampleSize; public Guid format; public IntPtr unk; public int cb; public IntPtr pb; }
+[StructLayout(LayoutKind.Sequential)] public struct CgKey { public Guid id; public int pid; }
+[StructLayout(LayoutKind.Explicit, Size = 24)] public struct CgVar { [FieldOffset(0)] public short vt; [FieldOffset(8)] public int i; [FieldOffset(8)] public short b; }
+[ComImport, Guid("59eff8b9-938c-4a26-82f2-95cb84cdc837"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICgBuf { [PreserveSig] int SetLength(int n); [PreserveSig] int GetMaxLength(out int n); [PreserveSig] int GetBufferAndLength(IntPtr pp, IntPtr pn); }
+public class CgBuf : ICgBuf {
+  public IntPtr p; public int max, len;
+  public CgBuf(int n) { p = Marshal.AllocCoTaskMem(n); max = n; }
+  public int SetLength(int n) { if (n > max) return unchecked((int)0x80070057); len = n; return 0; }
+  public int GetMaxLength(out int n) { n = max; return 0; }
+  public int GetBufferAndLength(IntPtr pp, IntPtr pn) { if (pp != IntPtr.Zero) Marshal.WriteIntPtr(pp, p); if (pn != IntPtr.Zero) Marshal.WriteInt32(pn, len); return 0; }
+}
+[StructLayout(LayoutKind.Sequential, Pack = 8)] public struct CgOut { [MarshalAs(UnmanagedType.Interface)] public ICgBuf buf; public int status; public long ts, len; }
+[ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICgProps { [PreserveSig] int GetCount(out int n); [PreserveSig] int GetAt(int i, out CgKey k); [PreserveSig] int GetValue(ref CgKey k, out CgVar v); [PreserveSig] int SetValue(ref CgKey k, ref CgVar v); [PreserveSig] int Commit(); }
+[ComImport, Guid("d8ad0f58-5494-4102-97c5-ec798e59bcf4"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+public interface ICgDmo {
+  [PreserveSig] int GetStreamCount(out int i, out int o);
+  [PreserveSig] int GetInputStreamInfo(int i, out int f);
+  [PreserveSig] int GetOutputStreamInfo(int i, out int f);
+  [PreserveSig] int GetInputType(int i, int t, IntPtr mt);
+  [PreserveSig] int GetOutputType(int i, int t, IntPtr mt);
+  [PreserveSig] int SetInputType(int i, IntPtr mt, int f);
+  [PreserveSig] int SetOutputType(int i, ref CgMT mt, int f);
+  [PreserveSig] int GetInputCurrentType(int i, IntPtr mt);
+  [PreserveSig] int GetOutputCurrentType(int i, IntPtr mt);
+  [PreserveSig] int GetInputSizeInfo(int i, out int s, out int l, out int a);
+  [PreserveSig] int GetOutputSizeInfo(int i, out int s, out int a);
+  [PreserveSig] int GetInputMaxLatency(int i, out long l);
+  [PreserveSig] int SetInputMaxLatency(int i, long l);
+  [PreserveSig] int Flush();
+  [PreserveSig] int Discontinuity(int i);
+  [PreserveSig] int AllocateStreamingResources();
+  [PreserveSig] int FreeStreamingResources();
+  [PreserveSig] int GetInputStatus(int i, out int f);
+  [PreserveSig] int ProcessInput(int i, IntPtr b, int f, long ts, long len);
+  [PreserveSig] int ProcessOutput(int f, int n, [In, Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] CgOut[] bufs, out int status);
+  [PreserveSig] int Lock(int l);
+}
+public class CgVoice {
+  ICgDmo dmo; CgBuf buf; CgOut[] outs = new CgOut[1]; bool open = false;
+  MemoryStream sound = new MemoryStream();
+  public double Level = 0;
+  public int Err = 0; // (Windows' error when no sound could be taken)
+  // Windows' voice capture gives nothing while no sound is being played on the speakers (its error 87CC000A, "no
+  // active render stream"), so silence is played for as long as it listens
+  [StructLayout(LayoutKind.Sequential)] struct WF { public ushort tag, channels; public uint rate, bytesPerSec; public ushort align, bits, extra; }
+  [StructLayout(LayoutKind.Sequential)] struct WH { public IntPtr data; public uint length, recorded; public IntPtr user; public uint flags, loops; public IntPtr next, reserved; }
+  [DllImport("winmm.dll")] static extern int waveOutOpen(out IntPtr h, int device, ref WF f, IntPtr cb, IntPtr inst, int flags);
+  [DllImport("winmm.dll")] static extern int waveOutPrepareHeader(IntPtr h, IntPtr hdr, int size);
+  [DllImport("winmm.dll")] static extern int waveOutWrite(IntPtr h, IntPtr hdr, int size);
+  [DllImport("winmm.dll")] static extern int waveOutReset(IntPtr h);
+  [DllImport("winmm.dll")] static extern int waveOutUnprepareHeader(IntPtr h, IntPtr hdr, int size);
+  [DllImport("winmm.dll")] static extern int waveOutClose(IntPtr h);
+  static readonly int WHS = Marshal.SizeOf(typeof(WH));
+  IntPtr quiet = IntPtr.Zero, quietHdr = IntPtr.Zero, quietBuf = IntPtr.Zero;
+  int Quiet() {
+    var f = new WF { tag = 1, channels = 1, rate = 16000, bytesPerSec = 32000, align = 2, bits = 16, extra = 0 };
+    int rc = waveOutOpen(out quiet, -1, ref f, IntPtr.Zero, IntPtr.Zero, 0);
+    if (rc != 0) { quiet = IntPtr.Zero; return rc; }
+    quietBuf = Marshal.AllocHGlobal(32000);
+    Marshal.Copy(new byte[32000], 0, quietBuf, 32000);
+    quietHdr = Marshal.AllocHGlobal(WHS);
+    // (one second of silence, played again and again: flags 4 | 8 = the start and the end of the loop)
+    Marshal.StructureToPtr(new WH { data = quietBuf, length = 32000, flags = 12, loops = 0xFFFFFFFF }, quietHdr, false);
+    waveOutPrepareHeader(quiet, quietHdr, WHS);
+    return waveOutWrite(quiet, quietHdr, WHS);
+  }
+  void QuietOff() {
+    if (quiet == IntPtr.Zero) return;
+    waveOutReset(quiet);
+    if (quietHdr != IntPtr.Zero) { waveOutUnprepareHeader(quiet, quietHdr, WHS); Marshal.FreeHGlobal(quietHdr); Marshal.FreeHGlobal(quietBuf); }
+    waveOutClose(quiet);
+    quiet = IntPtr.Zero; quietHdr = IntPtr.Zero; quietBuf = IntPtr.Zero;
+  }
+  static readonly Guid KEY = new Guid("6f52c567-0360-4bd2-9617-ccbf1421c939");
+  int Set(ICgProps p, int pid, short vt, int val) {
+    var k = new CgKey { id = KEY, pid = pid }; var v = new CgVar(); v.vt = vt;
+    if (vt == 11) v.b = (short)(val != 0 ? -1 : 0); else v.i = val;
+    return p.SetValue(ref k, ref v);
+  }
+  public int Start() {
+    try {
+      dmo = (ICgDmo)new CgAecDmo();
+      var props = (ICgProps)dmo;
+      int rc = Set(props, 2, 3, 0); if (rc != 0) return rc; // (echo cancellation, one microphone)
+      Set(props, 3, 11, 1); // (it reads the microphone and the speakers itself)
+      Set(props, 5, 11, 1); Set(props, 9, 11, 1); // (auto volume; noise removal is on by itself)
+      var f = Marshal.AllocCoTaskMem(18);
+      Marshal.WriteInt16(f, 0, 1); Marshal.WriteInt16(f, 2, 1); Marshal.WriteInt32(f, 4, 16000); Marshal.WriteInt32(f, 8, 32000);
+      Marshal.WriteInt16(f, 12, 2); Marshal.WriteInt16(f, 14, 16); Marshal.WriteInt16(f, 16, 0);
+      var mt = new CgMT { major = new Guid("73647561-0000-0010-8000-00AA00389B71"), sub = new Guid("00000001-0000-0010-8000-00AA00389B71"), fixedSize = 1, temporal = 0, sampleSize = 2, format = new Guid("05589f81-c356-11ce-bf01-00aa0055595a"), unk = IntPtr.Zero, cb = 18, pb = f };
+      rc = dmo.SetOutputType(0, ref mt, 0);
+      Marshal.FreeCoTaskMem(f);
+      if (rc != 0) return rc;
+      rc = Quiet(); if (rc != 0) { QuietOff(); return rc; }
+      rc = dmo.AllocateStreamingResources(); if (rc != 0) { QuietOff(); return rc; }
+      buf = new CgBuf(6400);
+      open = true;
+      return 0;
+    } catch (Exception e) { int hr = Marshal.GetHRForException(e); return hr != 0 ? hr : -1; }
+  }
+  public string Drain() {
+    if (sound.Length == 0) return "";
+    var s = Convert.ToBase64String(sound.GetBuffer(), 0, (int)sound.Length);
+    sound.SetLength(0);
+    return s;
+  }
+  public void Poll() {
+    if (!open) return;
+    int peak = -1;
+    for (int k = 0; k < 50; k++) {
+      buf.len = 0; outs[0].buf = buf; outs[0].status = 0; int st;
+      int rc = dmo.ProcessOutput(0, 1, outs, out st);
+      if (rc < 0) { Err = rc; break; }
+      int n = buf.len;
+      if (n > 0) {
+        var b = new byte[n];
+        Marshal.Copy(buf.p, b, 0, n);
+        sound.Write(b, 0, n);
+        for (int i = 0; i + 1 < n; i += 2) { int s = Math.Abs((int)BitConverter.ToInt16(b, i)); if (s > peak) peak = s; }
+      }
+      if (rc != 0 || (outs[0].status & 0x01000000) == 0) break;
+    }
+    if (peak >= 0) Level = Math.Min(1.0, peak / 32768.0);
+  }
+  public void Stop(string file) {
+    if (!open) return;
+    open = false;
+    try { dmo.FreeStreamingResources(); Marshal.ReleaseComObject(dmo); } catch (Exception) { }
+    QuietOff();
+    Marshal.FreeCoTaskMem(buf.p);
+  }
+}`;
+const MIC_SCRIPT = (file, live) => live ? [
+  "Add-Type -TypeDefinition @'" + MIC_RECORDER + MIC_VOICE + "\n'@",
+  // (Windows' voice capture, without the speakers' sound; the plain recorder when this computer cannot do it)
+  "$r = New-Object CgVoice",
+  "$rc = $r.Start()",
+  "$how = 'voice'",
+  "if ($rc -ne 0) { $how = \"plain ($rc)\"; $r = New-Object CgRec; $r.Fast(); $rc = $r.Start() }",
+  "[Console]::Out.WriteLine(\"REC $rc $how\"); [Console]::Out.Flush()",
+  "if ($rc -ne 0) { exit }",
+  // While it records: the new sound as a "PCM <base64>" line, as soon as a 20 ms buffer is full, until any line comes in
+  "$in = New-Object System.IO.StreamReader([Console]::OpenStandardInput())",
+  "$read = $in.ReadLineAsync()",
+  "while (-not $read.IsCompleted) { $r.Poll(); $s = $r.Drain(); if ($s) { [Console]::Out.WriteLine('PCM ' + $s); [Console]::Out.Flush() }; Start-Sleep -Milliseconds 10 }",
+  "$r.Stop($null)",
+  "[Console]::Out.WriteLine('DONE')",
+].join("\n") : [
   "Add-Type -TypeDefinition @'" + MIC_RECORDER + "\n'@",
   "$r = New-Object CgRec",
   "$rc = $r.Start()",
@@ -446,10 +612,15 @@ const MIC_SCRIPT = (file) => [
   `if ($line -eq 'stop') { $r.Stop('${file.replace(/'/g, "''")}') } else { $r.Stop($null) }`,
   "[Console]::Out.WriteLine('DONE')",
 ].join("\n");
-function micStart(webview) {
+// live: voice mode. Nothing is kept in a file: each piece of sound goes to the panel as a "micPcm" event as it is heard
+function micStart(webview, live = false) {
   micCancel();
   const file = path.join(require("node:os").tmpdir(), `classgrid-dictation-${Date.now()}.wav`);
-  const proc = require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", Buffer.from(MIC_SCRIPT(file), "utf16le").toString("base64")], { windowsHide: true });
+  // (voice mode's script is longer than Windows lets a command line be, so it is run from a file)
+  const scriptFile = live ? path.join(require("node:os").tmpdir(), `classgrid-voice-mic-${process.pid}.ps1`) : "";
+  if (live) fs.writeFileSync(scriptFile, "\ufeff" + MIC_SCRIPT(file, live), "utf8");
+  const proc = require("node:child_process").spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", ...(live ? ["-File", scriptFile] : ["-EncodedCommand", Buffer.from(MIC_SCRIPT(file, live), "utf16le").toString("base64")])], { windowsHide: true });
+  if (live) proc.on("exit", () => fs.rm(scriptFile, { force: true }, () => {}));
   return new Promise((resolve, reject) => {
     let out = "";
     let rest = "";
@@ -460,19 +631,23 @@ function micStart(webview) {
       const lines = rest.split(/\r?\n/);
       rest = lines.pop();
       for (const line of lines) {
+        if (micRec?.proc !== proc) continue;
+        if (live) { if (line.startsWith("PCM ")) webview?.postMessage({ cgEvent: "micPcm", data: line.slice(4).trim() }); continue; }
         const lvl = line.match(/^LVL (\d+)/);
-        if (lvl && micRec?.proc === proc) webview?.postMessage({ cgEvent: "micLevel", data: Math.min(1, Number(lvl[1]) / 32768) });
+        if (lvl) webview?.postMessage({ cgEvent: "micLevel", data: Math.min(1, Number(lvl[1]) / 32768) });
       }
       if (micRec?.proc === proc) return;
       out += d;
       const m = out.match(/REC (\d+)/);
       if (!m || micRec?.proc === proc) return;
       if (m[1] !== "0") { try { proc.kill(); } catch { /* gone */ } return reject(new Error(`the microphone couldn't start (Windows error ${m[1]}): check that a microphone is connected and allowed for desktop apps`)); }
-      micRec = { proc, file };
+      micRec = { proc, file, live, webview };
+      if (live) log.appendLine(`[${new Date().toISOString()}] voice microphone: ${(out.match(/REC \d+ ([^\r\n]*)/) || [])[1] || "?"}`);
       resolve(true);
     });
     proc.on("error", reject);
-    proc.on("exit", () => { if (micRec?.proc === proc) micRec = null; reject(new Error("the microphone couldn't start")); });
+    // (a live recorder that ended by itself: the panel's voice mode is told)
+    proc.on("exit", () => { if (micRec?.proc === proc) { micRec = null; if (live) webview?.postMessage({ cgEvent: "micLiveEnd" }); } reject(new Error("the microphone couldn't start")); });
   });
 }
 function micStop() {
@@ -493,6 +668,8 @@ function micCancel() {
   const rec = micRec;
   micRec = null;
   if (!rec) return;
+  // (voice mode's microphone was taken away, by the mic button or a new talk: it is told; one that closed itself ignores it)
+  if (rec.live) rec.webview?.postMessage({ cgEvent: "micLiveEnd" });
   try { rec.proc.stdin.write("cancel\n"); } catch { /* gone */ }
   setTimeout(() => { try { rec.proc.kill(); } catch { /* gone */ } fs.rm(rec.file, { force: true }, () => {}); }, 3000);
 }
@@ -885,6 +1062,7 @@ const HANDLERS = {
   clipboardImage: () => clipboardImage(),
   // (the mic button: see micStart)
   micStart: (p) => micStart(p.webview),
+  micLiveStart: (p) => micStart(p.webview, true),
   micStop: () => micStop(),
   micCancel: () => micCancel(),
   openExternal: (_p, url) => { if (/^https?:\/\//.test(String(url))) return vscode.env.openExternal(vscode.Uri.parse(String(url))).then(() => undefined); },

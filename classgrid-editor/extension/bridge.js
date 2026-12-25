@@ -423,6 +423,13 @@
     micCancel: bind("micCancel"),
     // While the editor records: the sound level (0 to 1) about 12 times a second, for the moving bars
     onMicLevel: on("micLevel"),
+    // Voice mode: the editor records and sends the sound as it is heard (16 kHz 16-bit mono, base64 pieces), until
+    // micCancel; onMicLiveEnd when the recorder ended by itself
+    micLiveStart: bind("micLiveStart"),
+    onMicPcm: on("micPcm"),
+    onMicLiveEnd: on("micLiveEnd"),
+    // A line in the extension's log ("Classgrid" output): voice mode says there why a talk went as it did
+    log: function (kind, text) { post({ cgLog: String(kind || "page").slice(0, 40), text: String(text) }); },
     // A file on this computer, shown in our screens (pictures, PDFs): its address in the editor
     fileUrl: function (file) {
       var f = String(file || "");

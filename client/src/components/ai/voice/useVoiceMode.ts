@@ -8,6 +8,7 @@ import { getSpokenLanguage, subscribeSpokenLanguage } from "./voicePrefs";
 import { openLiveVoice, type LiveEvent, type LiveVoice, type LiveWork } from "./liveVoice";
 import { createPcmPlayer, type PcmPlayer } from "./pcmPlayer";
 import { BargeGate } from "./bargeGate";
+import { unlockEditorSound } from "./editorSound";
 
 /**
  * Voice to voice in the desktop app (owner, 2026-12-24), in two lanes of the one open chat:
@@ -708,6 +709,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
 
   const start = useCallback(async () => {
     if (phaseRef.current !== "off") return;
+    // (inside an editor: sound is started here, in the click, or the editor refuses it later)
+    unlockEditorSound();
     const my = ++step.current;
     hush();
     setNotice("");
