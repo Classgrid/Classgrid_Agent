@@ -160,7 +160,7 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
     const spoken = languageName(language);
     if (desktop) {
         return [
-            ...desktopPromptLines(desktop.work).slice(0, 1),
+            ...desktopPromptLines(desktop.work, desktop.handed).slice(0, 1),
             `User: ${user.name || "unknown name"} (${user.email}). Time: ${now} (India).`,
             voiceOn
                 ? "What you say is read out by a text-to-speech voice, sentence by sentence, while you are still writing. Answer like a person on a call: short, natural spoken sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time."
@@ -170,7 +170,7 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
                 : "Reply in the language the user spoke last; a mix with English is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.",
             voiceOn ? speakerGenderNote(voice) : "",
             "What you get is what a speech recogniser heard, so a word can be wrong: go by what the user most likely meant, and ask when it is unclear.",
-            ...desktopPromptLines(desktop.work).slice(1),
+            ...desktopPromptLines(desktop.work, desktop.handed).slice(1),
             memory ? `Earlier in this chat (a summary of its older messages):\n${memory}` : "",
         ].filter(Boolean).join("\n");
     }
@@ -598,7 +598,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // model and no switch: if it fails, the turn ends with model_failed and the user says it again or picks another.
     // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
     const work = desktop ? cleanWork(body.work) : null;
-    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || ""), desktop: desktop ? { work } : null });
+    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || ""), desktop: desktop ? { work, handed: turn.handed } : null });
     // The answer before this one was cut because the user spoke over it: the AI is told that this is no request to
     // cancel, and that work which did not finish is done again without asking (services/voice-cut.service.js)
     const cut = isNew || desktop ? null : await takeVoiceCut(sessionId);
@@ -783,7 +783,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // ── The tools: the full Agent, as this user, through the normal chat route (its own checks, credits and saved
     // chat), as on the call ──
     // (the desktop talking lane's own tools: the hand-off to the chat and stopping its work)
-    const desktopRun = desktop ? desktopTools({ write, work: () => work, chat: () => sessionId }) : null;
+    const desktopRun = desktop ? desktopTools({ write, work: () => work, chat: () => sessionId, past: Array.isArray(turn.handed) ? turn.handed : [], note: isNote }) : null;
     const runTool = async (tool, { cutOff }) => {
         // A tool request cut off by the answer length limit has a broken input: ask the AI to try again
         if (cutOff) return { content: "Your request was cut off before it was complete. Try again, shorter.", is_error: true };

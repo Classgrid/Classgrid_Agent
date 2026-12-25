@@ -684,6 +684,14 @@
   html.dark.desktop-app:not(.cg-editor) .studio-chat .cg-composer .cg-composer-box.cg-composer-incognito {
     box-shadow: none !important;
   }
+  /* (voice mode's bar above the box has the box's colours: the same grey and hairline edge. Its border stays, in no
+     colour, so its size does not change; owner, 2026-12-25) */
+  html.dark.studio-colors .studio-chat .cg-voice-bar,
+  html.dark.desktop-app:not(.cg-editor) .studio-chat .cg-voice-bar {
+    background-color: #212121 !important;
+    border-color: transparent !important;
+    box-shadow: inset 0 0 1px 0 rgba(255, 255, 255, 0.2);
+  }
   /* (while the mic records, the hint is not shown under the timer and the sound wave) */
   .cg-composer-input.cg-composer-recording:empty::before,
   .cg-composer-input.cg-composer-recording::placeholder {

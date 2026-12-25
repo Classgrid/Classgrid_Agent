@@ -119,7 +119,9 @@ export function VoiceBar({ voice, working, waiting, className }: { voice: VoiceM
   const work = voice.way === "live" ? (waiting ? "The chat is waiting for you to allow a step" : working ? "The chat is working on it" : "") : "";
   const micLabel = voice.muted ? "Mic off" : "Mic on";
   return (
-    <div className={cn("w-full rounded-2xl border border-border bg-card px-3 py-2.5", className)} role="region" aria-label="Voice">
+    // (the chat box's own colours, so the two read as one piece; owner, 2026-12-25. The desktop app's dark grey for it
+    // is in global.css, .cg-voice-bar, beside the box's)
+    <div className={cn("cg-voice-bar w-full rounded-2xl border border-black/[0.1] dark:border-white/[0.12] bg-white dark:bg-[#0f0f0f] px-3 py-2.5", className)} role="region" aria-label="Voice">
       <style>{ORB_STYLE}</style>
       <div className="flex items-center gap-3">
         <Orb voice={voice} />

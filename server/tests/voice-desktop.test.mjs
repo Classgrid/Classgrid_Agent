@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 
 mock.module("../src/config/redis.js", { defaultExport: { set: async () => "OK", multi: () => ({ get() { return this; }, del() { return this; }, exec: async () => [[null, null], [null, 0]] }) } });
 const { createTalk } = await import("../src/services/voice-live.service.js");
-const { desktopTools, cleanWork, noteText, desktopPromptLines, firstClauseSplitter, speakerFor } = await import("../src/services/voice-desktop.service.js");
+const { desktopTools, cleanWork, noteText, desktopPromptLines, firstClauseSplitter, speakerFor, sameWork } = await import("../src/services/voice-desktop.service.js");
 const { sttLanguage } = await import("../src/utils/stt-language.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -166,6 +166,44 @@ test("one task at a time: a new task while the chat works waits in the queue and
     await busy({ name: "stop_chat_work", input: {} });
     assert.deepEqual(sent.at(-1), { type: "stop_work", id: "s1", chat: "c" });
     assert.equal((await busy({ name: "ask_classgrid", input: { request: "x" } })).is_error, true, "the phone's Agent tool is not the desktop's");
+});
+
+test("the same work is never started twice: not while it runs, not after it ended (unless the person asks once more), not in a turn that only tells how it ended", async () => {
+    const sent = [], past = [];
+    let at = 1000, n = 0;
+    const tools = (more = {}) => desktopTools({ write: (e) => sent.push(e), work: () => ({ state: "idle" }), chat: () => "c", makeId: () => `h${++n}`, past, now: () => at, ...more });
+    const ask = "Open YouTube in a new tab in the controlled browser on the user's computer";
+    assert.equal((await tools()({ name: "hand_to_chat", input: { request: ask } })).is_error, undefined);
+    assert.equal(sent.length, 1);
+    // (another turn, the same work in nearly the same words, while it has not ended)
+    const twice = await tools()({ name: "hand_to_chat", input: { request: "Open YouTube in a new tab in the controlled browser on the user's computer now", again: true } });
+    assert.equal(twice.is_error, true);
+    assert.match(twice.content, /has not ended yet/);
+    // (other work is not held back)
+    assert.equal((await tools()({ name: "hand_to_chat", input: { request: "Open Gmail in the browser" } })).is_error, undefined);
+    assert.equal(sent.length, 2);
+    // (it ended: still not again by itself, only when the person asked once more)
+    past[0].endedAt = at;
+    at += 20000;
+    const after = await tools()({ name: "hand_to_chat", input: { request: ask } });
+    assert.equal(after.is_error, true);
+    assert.match(after.content, /already done a moment ago/);
+    assert.equal((await tools()({ name: "hand_to_chat", input: { request: ask, again: true } })).is_error, undefined);
+    assert.equal(sent.length, 3);
+    // (a turn that only tells how the work ended starts nothing)
+    const told = await tools({ note: true })({ name: "hand_to_chat", input: { request: "Something else entirely" } });
+    assert.equal(told.is_error, true);
+    assert.equal(sent.length, 3);
+    // (long after it ended it is new work again)
+    past.length = 0;
+    past.push({ request: ask, at: 0, endedAt: 1000 });
+    at = 1000 + 4 * 60 * 1000;
+    assert.equal((await tools()({ name: "hand_to_chat", input: { request: ask } })).is_error, undefined);
+    assert.equal(sameWork("Open YouTube in the browser", "Open Gmail in the browser"), false);
+    // (the talking model is told what it already started)
+    const lines = desktopPromptLines({ state: "idle" }, [{ request: ask, at: 0, endedAt: 1000 }], 31000).join("\n");
+    assert.match(lines, /Never start the same work twice/);
+    assert.match(lines, /Work you already started in this talk: "Open YouTube[^"]*" \(ended 30 seconds ago\)/);
 });
 
 test("the work lane as the app tells it is cleaned, and the talking model is told the truth about it", () => {

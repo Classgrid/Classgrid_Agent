@@ -327,6 +327,8 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // been told yet, and whether their approval card was told
     const recent = [];
     let handoffsOpen = 0, approvalTold = false;
+    // (the work this talk handed over, with its end: the same work is never started twice, voice-desktop.service.js)
+    const handedPast = [];
     // Notes from the work lane wait for the person: never said while they speak, or before their words are answered
     // ({ said, again }: again = it was cut once before it was heard and is said one more time, never more)
     let notesWaiting = [], noteChained = false;
@@ -592,7 +594,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             await deps.answerVoiceTurn({
                 user, io, website, live: true, heardSeconds, heardAt, pieces: set.pieces === true, early: prepared,
                 body: { ...body, text: heard },
-                ...(set.desktop ? { recent: recent.slice(), ...(note ? { note: true } : {}) } : {}),
+                ...(set.desktop ? { recent: recent.slice(), handed: handedPast, ...(note ? { note: true } : {}) } : {}),
             }, line, voiceInput);
         } catch (e) {
             console.error("[voice live] turn error:", e);
@@ -698,7 +700,11 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         note(kind, detail) {
             if (closed || !set.desktop || !NOTE_KINDS.has(kind) || handoffsOpen < 1) return false;
             if (kind === "approval") { if (approvalTold) return false; approvalTold = true; }
-            else { handoffsOpen -= 1; approvalTold = false; }
+            else {
+                handoffsOpen -= 1; approvalTold = false;
+                const open = handedPast.find((h) => !h.endedAt);
+                if (open) open.endedAt = Date.now();
+            }
             const said = noteText(kind, typeof detail === "string" ? detail : "");
             idle();
             notesWaiting.push({ said, again: false });

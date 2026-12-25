@@ -18,6 +18,11 @@ import { Check, ChevronRight, Code, Copy, Download, Eye, Folder, FolderOpen, Fol
 import { MARKDOWN_PAGE_UP_TO, StudioMarkdownBody } from "./StudioMarkdownBody";
 import { StudioSearchPalette } from "./StudioSearchPalette";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/marketing_ui/dropdown-menu";
+
+// The file menu looks like the chat's own menus (the same classes as StudioChatMenu.tsx's card, item and icon)
+const FILE_MENU_CARD = "z-[100] bg-white dark:bg-[#202123] text-slate-700 dark:text-[#ececf1] border border-slate-200 dark:border-white/10 rounded-2xl p-2 shadow-2xl data-closed:animate-none";
+const FILE_MENU_ITEM = "gap-3 py-2 px-3 text-[14px] cursor-pointer hover:bg-slate-100 dark:hover:bg-[#343541] focus:bg-slate-100 dark:focus:bg-[#343541] focus:text-slate-900 dark:focus:text-[#ececf1] rounded-xl transition-colors";
+const FILE_MENU_ICON = "w-4 h-4 text-slate-500 dark:text-white/70";
 import { shikiLangForFile, shikiLines, shikiLinesInPieces } from "@/lib/shikiCode";
 import { fetchWithRescue } from "@/lib/rescue";
 import { addCodeNote, CODE_COMMENTS_SAVED_EVENT, lineLabel, removeCodeNote, updateCodeNote, useCodeNotes, type CodeNote } from "./studioCodeNotes";
@@ -486,18 +491,19 @@ export function StudioFilesView({ projectId, projectName, wide, reloadKey = 0, r
                   <MoreVertical className="size-3.5" />
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-52 z-[100]">
+              {/* (the look of the chat's own menus, StudioChatMenu.tsx: the same card, rows and icons; owner, 2026-12-25) */}
+              <DropdownMenuContent align="end" sideOffset={6} className={`w-52 ${FILE_MENU_CARD}`}>
                 {file.content !== undefined && (
-                  <DropdownMenuItem onClick={copy} className="gap-2.5 cursor-pointer"><Copy className="size-4" /> Copy Content</DropdownMenuItem>
+                  <DropdownMenuItem onClick={copy} className={FILE_MENU_ITEM}><Copy className={FILE_MENU_ICON} strokeWidth={2} /> Copy Content</DropdownMenuItem>
                 )}
                 {(file.content !== undefined || file.data) && (
-                  <DropdownMenuItem onClick={download} className="gap-2.5 cursor-pointer"><Download className="size-4" /> Download File</DropdownMenuItem>
+                  <DropdownMenuItem onClick={download} className={FILE_MENU_ITEM}><Download className={FILE_MENU_ICON} strokeWidth={2} /> Download File</DropdownMenuItem>
                 )}
-                <DropdownMenuItem onClick={copyPath} className="gap-2.5 cursor-pointer"><Link2 className="size-4" /> Copy Path</DropdownMenuItem>
+                <DropdownMenuItem onClick={copyPath} className={FILE_MENU_ITEM}><Link2 className={FILE_MENU_ICON} strokeWidth={2} /> Copy Path</DropdownMenuItem>
                 {githubUrl && (
                   <>
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem onClick={() => window.open(githubUrl, "_blank", "noopener,noreferrer")} className="gap-2.5 cursor-pointer">
+                    <DropdownMenuSeparator className="bg-slate-100 dark:bg-white/10 my-1" />
+                    <DropdownMenuItem onClick={() => window.open(githubUrl, "_blank", "noopener,noreferrer")} className={FILE_MENU_ITEM}>
                       <img src="https://cdn.classgrid.in/classgrid_intgration/github-icon.svg" alt="" aria-hidden className="size-4 dark:invert" /> Show in GitHub
                     </DropdownMenuItem>
                   </>

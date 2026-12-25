@@ -20,6 +20,25 @@ const MAX_REQUEST_CHARS = 4000;
 const MAX_HANDOFFS_A_TURN = 2;
 export const NOTE_KINDS = new Set(["done", "failed", "stopped", "approval"]);
 const NOTE_MAX_CHARS = 1500;
+// Work handed over is remembered this long after it ended, and this many of them (owner, 2026-12-25: one spoken
+// request was handed over three times in a minute, and done and reported three times)
+const PAST_MS = 3 * 60 * 1000;
+const PAST_MOST = 20;
+// (work whose end was never told, such as a chat that was closed, stops counting as running after this long)
+const OPEN_MS = 10 * 60 * 1000;
+const SAME_WORK = 0.8;
+
+const wordsOf = (s) => new Set(String(s || "").toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || []);
+/** Two requests for the same work: nearly all their words are the same (a different word order or a word more). */
+export function sameWork(a, b) {
+    const x = wordsOf(a), y = wordsOf(b);
+    if (!x.size || !y.size) return false;
+    let both = 0;
+    for (const w of x) if (y.has(w)) both += 1;
+    return both / (x.size + y.size - both) >= SAME_WORK;
+}
+/** The work handed over in this talk that still counts: not ended yet, or ended a short while ago. */
+const pastNow = (past, at) => (Array.isArray(past) ? past : []).filter((h) => h && typeof h.request === "string" && (h.endedAt ? at - h.endedAt <= PAST_MS : at - (h.at || 0) <= OPEN_MS));
 
 const text = (v, max) => (typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, max) : "");
 
@@ -59,6 +78,7 @@ export const DESKTOP_VOICE_TOOLS = [
             properties: {
                 request: { type: "string", description: "What to do, in full." },
                 same_task: { type: "boolean", description: "true only when this changes or adds to the work that is running right now (\"also add a footer to that page\"). A new, different task is false: it waits until the running work has finished." },
+                again: { type: "boolean", description: "true only when the user themselves, after that work ended, asked in their own words for the same work once more." },
             },
             required: ["request"],
         },
@@ -71,7 +91,8 @@ export const DESKTOP_VOICE_TOOLS = [
 ];
 
 /** The lines the talking model gets in place of the phone's tool lines. */
-export function desktopPromptLines(work) {
+export function desktopPromptLines(work, past = [], at = Date.now()) {
+    const started = pastNow(past, at).slice(-4).map((h) => `"${text(h.request, 300)}" (${h.endedAt ? `ended ${Math.max(1, Math.round((at - h.endedAt) / 1000))} seconds ago` : "not ended yet"})`);
     const now = work?.state === "running" ? `Right now the work is running${work.request ? ` on: "${work.request}"` : ""}${work.step ? ` (current step: ${work.step})` : ""}. It is not done yet.`
         : work?.state === "waiting" ? `Right now the work is waiting for the user to allow a step on the card on screen${work.request ? ` (the work: "${work.request}")` : ""}.`
             : work?.state === "done" ? `The last work has finished${work.result ? `; what was written: ${work.result}` : ""}.`
@@ -82,8 +103,10 @@ export function desktopPromptLines(work) {
         "Answer ordinary talk, questions and anything you can do well by talking yourself, at once: that is the fastest. Use hand_to_chat only for what needs this computer (files, folders, the terminal, code, documents, apps), the web, the user's account, or long multi-step work: say one short sentence first in the first person (like \"Okay, I'll make that file now.\"), then call hand_to_chat with the full request, and do not repeat yourself after it. The user can keep talking with you while the work runs, and you answer them as usual. Running, starting or opening an app, a site, a server or a file means on the user's own computer, where they can see it: write the request that way, and never name a folder, a path or a place to run it (like /data or a cloud workspace) that the user did not say themselves.",
         "Only one piece of work runs at a time. A new, different task while work runs: answer it yourself by talking when you can; otherwise start it with hand_to_chat and it waits until the running work has finished, and you say so truthfully (\"I'll do that next, after this finishes.\"). A change or addition to the running work itself goes through hand_to_chat with same_task true. Use stop_chat_work only when the user clearly asks to stop that work.",
         "About the work, say only what is true from what you are told here: its state and current step, never invented, never that it is done or what it found before you are told. Give progress when the user asks; do not keep talking about it on your own.",
+        "Never start the same work twice. Work that is running, that waits for its turn, that has ended, or whose end you are being told of now is not started again: not in other words, not to check it, not because the user is still talking about it. Start it again only when the user themselves, after it ended, asks for it once more or says it went wrong.",
         now,
-    ];
+        started.length ? `Work you already started in this talk: ${started.join("; ")}.` : "",
+    ].filter(Boolean);
 }
 
 /**
@@ -133,14 +156,20 @@ export function firstClauseSplitter(onSentence, onText) {
 
 /**
  * The talking model's tools for one desktop turn. `write(event)` sends to the desktop app; `work()` is the work lane
- * as last told; `chat()` the open chat's id. Returns runTool(tool) -> { content, is_error?, event? }.
+ * as last told; `chat()` the open chat's id. `past`: the work this talk handed over ({ request, at, endedAt? }; the
+ * line keeps it and marks its end), so the same work is never started twice. `note`: this turn only tells how work
+ * ended, and starts none. Returns runTool(tool) -> { content, is_error?, event? }.
  */
-export function desktopTools({ write, work = () => null, chat = () => "", makeId = () => crypto.randomUUID() }) {
+export function desktopTools({ write, work = () => null, chat = () => "", makeId = () => crypto.randomUUID(), past = [], note = false, now = () => Date.now() }) {
     let handed = 0;
     return async (tool) => {
         if (tool?.name === "hand_to_chat") {
             const request = String(tool.input?.request || "").trim().slice(0, MAX_REQUEST_CHARS);
             if (!request) return { content: "No request was given.", is_error: true };
+            if (note) return { content: "No work is started now: you are only telling the user how the work ended. Say it in one or two short sentences. If they want more, they will ask.", is_error: true };
+            const same = pastNow(past, now()).find((h) => sameWork(h.request, request));
+            if (same && !same.endedAt) return { content: "This same work was already started and has not ended yet. It is not started again. Tell the user in one short sentence, in the first person, that you are still on it.", is_error: true };
+            if (same && tool.input?.again !== true) return { content: "This same work was already done a moment ago and its result is written in the chat. It is not started again. Tell the user what came of it, in one short sentence. Only if the user themselves just asked for it once more, call hand_to_chat with again true.", is_error: true };
             if (handed >= MAX_HANDOFFS_A_TURN) return { content: "Enough work was started in this turn. Wait for it before starting more.", is_error: true };
             handed += 1;
             const busy = ["running", "waiting"].includes(work()?.state);
@@ -148,6 +177,8 @@ export function desktopTools({ write, work = () => null, chat = () => "", makeId
             // task itself goes to it (`joins`)
             const joins = busy && tool.input?.same_task === true;
             const id = makeId();
+            // (a change that joins the running work is part of it, and has no end of its own)
+            if (!joins && Array.isArray(past)) { past.push({ request, at: now() }); if (past.length > PAST_MOST) past.splice(0, past.length - PAST_MOST); }
             write({ type: "handoff", id, request, chat: String(chat() || ""), ...(busy ? (joins ? { joins: true } : { queued: true }) : {}) });
             return {
                 content: joins
