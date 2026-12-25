@@ -91,7 +91,7 @@ named("../src/services/cap-fallback.service.js", { claudeSwitches: async () => (
 named("../src/services/user-push.service.js", { pushSharedChat: async () => {} });
 named("../src/services/socket.service.js", { getIO: () => null });
 named("../src/services/sonic-ears.service.js", { sonicHears: (c) => !String(c || "").startsWith("mr"), sonicReady: async () => true, sonicUsd: () => 0, SONIC_USAGE_MODEL: "nova-2-sonic", openEars: () => ({ audio() {}, close() {} }) });
-named("../src/services/bedrock-spend.service.js", { bedrockCapReached: async () => false, countBedrockUsd: async () => 0 });
+named("../src/services/bedrock-spend.service.js", { bedrockCapReached: async () => knobs.bedrockCapped === true, countBedrockUsd: async () => 0 });
 
 const { voiceTurn, answerVoiceTurn, voiceLiveStart, prepareVoiceTurn } = await import("../src/controllers/ai-voice.controller.js");
 const { createTalk } = await import("../src/services/voice-live.service.js");
@@ -309,6 +309,14 @@ test("the ticket request: live for a language Sonic hears, the phone's own way f
     assert.deepEqual(await ask({ socketId: "abc123", language: "en-IN" }, { isImpersonating: true }), { live: false, reason: "unavailable" });
     knobs.inputAllowed = false;
     assert.deepEqual(await ask({ socketId: "abc123", language: "en-IN" }), { live: false, reason: "unavailable" });
+    // (owner, 2026-12-26: the month's Amazon Bedrock limit does not stop the live voice)
+    knobs.inputAllowed = true;
+    knobs.bedrockCapped = true;
+    try {
+        assert.equal((await ask({ socketId: "abc123", language: "en-IN" })).live, true, "live with the month's Bedrock limit reached");
+    } finally {
+        knobs.bedrockCapped = false;
+    }
 });
 
 test("a live turn with its checks read ahead: nothing is read twice, the chat's newest messages are read at the turn, and a refusal is still a refusal", async () => {

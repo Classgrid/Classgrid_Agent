@@ -945,7 +945,10 @@ function httpLine(res) {
 // the phone's socket hands the ticket in with "voice:start". { live: false, reason } means this talk goes the phone's
 // own way, a turn a request (POST /api/ai/voice/turn), which every version of the app knows: the picked language is
 // one Sonic does not hear ("language"), or the live hearing cannot be used just now ("unavailable": no AWS sign-in on
-// this server, the month's Amazon limit reached, the day's voice input minutes used up and no credits to go on).
+// this server, the day's voice input minutes used up and no credits to go on).
+// The month's Amazon Bedrock limit does not stop the live voice (owner, 2026-12-26: "keep voice to voice out of that,
+// keep it running"): when the limit was reached every app fell back to the turn-a-request way with Read aloud. Sonic's
+// own cost is still added to the month's count (voice-live.service.js countUsd), so the count stays what AWS charged.
 export const voiceLiveStart = async (req, res) => {
     const no = (reason) => res.json({ live: false, reason });
     try {
@@ -954,18 +957,16 @@ export const voiceLiveStart = async (req, res) => {
         const socketId = typeof req.body?.socketId === "string" ? req.body.socketId.trim().slice(0, 64) : "";
         // (support's "log in as" never opens a live line: its socket is the support person's own)
         if (!socketId || req.isImpersonating) return no("unavailable");
-        const [{ sonicHears, sonicReady }, { bedrockCapReached }, { makeLiveTicket }] = await Promise.all([
+        const [{ sonicHears, sonicReady }, { makeLiveTicket }] = await Promise.all([
             import("../services/sonic-ears.service.js"),
-            import("../services/bedrock-spend.service.js"),
             import("../services/voice-live.service.js"),
         ]);
         if (!sonicHears(typeof req.body?.language === "string" ? req.body.language : "")) return no("language");
-        const [ready, capped, gate] = await Promise.all([
+        const [ready, gate] = await Promise.all([
             sonicReady(),
-            bedrockCapReached().catch(() => false),
             voiceInputAllowed(user).catch(() => ({ allowed: true })), // (a count that cannot be read never blocks)
         ]);
-        if (!ready || capped || !gate.allowed) return no("unavailable");
+        if (!ready || !gate.allowed) return no("unavailable");
         const ticket = await makeLiveTicket({ userId: user._id, socketId, issuedAtMs: typeof req.authIssuedAtMs === "number" ? req.authIssuedAtMs : null, website: isWebsite(req) });
         return res.json({ live: true, ticket });
     } catch (e) {
