@@ -633,21 +633,195 @@ export type ChatMessage = {
   meta?: { peer?: { from: { sessionId: string; name: string; kind?: string }; messageId: string } };
 };
 
+// A sent message's files, under its words: pictures as thumbnails that open in the viewer, every other file (a video,
+// a PDF, a sheet, pasted text...) as its card. One drawing for a message sent the usual way and for one sent while the
+// AI was working (owner, 2026-12-25: a picture, a video, any file sent while the AI worked showed only its name).
+const SentAttachments = memo(function SentAttachments({ attachments, idBase, hasText, onShowFile, onShowPasted }: {
+  attachments: AiAttachment[];
+  idBase: string;
+  hasText: boolean;
+  onShowFile: (f: { name: string; src: string; mimeType?: string }) => void;
+  onShowPasted: (p: { title: string; content: string }) => void;
+}) {
+  const pictures = attachments.filter(a => a.mimeType.startsWith("image/"));
+  const others = attachments.filter(a => !a.mimeType.startsWith("image/"));
+  return (
+    <div className="flex flex-col gap-2 items-end">
+
+      {/* Images using DocsImageViewer */}
+      {pictures.length > 0 && (
+        <DocsImageViewer
+          images={pictures.map((a, idx) => ({
+            id: `${a.name}-${idx}-${idBase}`,
+            src: a.url,
+            alt: a.name
+          }))}
+          renderThumbnails={(images, openImage) => (
+            <div className="flex flex-wrap gap-2 justify-end">
+              {images.map((img) => (
+                <button
+                  key={img.id}
+                  type="button"
+                  onClick={(e) => openImage(img, e)}
+                  title={img.alt}
+                  className={cn(
+                    "relative group overflow-hidden flex items-center justify-center bg-black/5 dark:bg-white/10 border border-black/10 dark:border-white/10 hover:border-emerald-500/50 transition-all shadow-sm cursor-pointer",
+                    images.length === 1 && !hasText ? "rounded-2xl rounded-tr-none h-auto w-[180px] sm:w-[220px]" : "rounded-xl h-20 w-20 sm:h-[88px] sm:w-[88px]"
+                  )}
+                >
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={img.src}
+                    alt={img.alt}
+                    loading="lazy"
+                    className={cn("absolute inset-0 h-full w-full transition-transform duration-300 group-hover:scale-105", images.length === 1 && !hasText ? "relative object-contain" : "object-cover")}
+                  />
+                  <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 dark:group-hover:bg-white/10 transition-colors" />
+                </button>
+              ))}
+            </div>
+          )}
+        />
+      )}
+
+      {/* All Non-Image Documents (Unified Sleek Card) */}
+      {others.length > 0 && (
+        <div className="flex flex-col gap-2 mt-2 w-full max-w-[400px]">
+          {others.map((att, i) => {
+            const extension = att.name.split('.').pop()?.toLowerCase();
+            let Icon = FileText;
+            let iconBgClass = "bg-slate-100/50 dark:bg-white/5";
+            let iconColorClass = "text-slate-500 dark:text-slate-400";
+            // Real file type (PPTX, TXT, MD...) instead of a generic "FILE" when the name has one
+            let fileTypeLabel = extension && /^[a-z0-9]{1,5}$/.test(extension) ? extension.toUpperCase() : "FILE";
+
+            if (extension === 'pdf' || att.mimeType === 'application/pdf') {
+              Icon = FileText;
+              iconBgClass = "bg-red-100/50 dark:bg-red-900/20";
+              iconColorClass = "text-red-600 dark:text-red-400";
+              fileTypeLabel = "PDF";
+            } else if (extension === 'xlsx' || extension === 'csv' || att.mimeType.includes('spreadsheet') || att.mimeType.includes('csv')) {
+              Icon = FileSpreadsheet;
+              iconBgClass = "bg-emerald-100/50 dark:bg-emerald-900/20";
+              iconColorClass = "text-emerald-600 dark:text-emerald-400";
+              fileTypeLabel = (extension || "FILE").toUpperCase();
+            } else if (extension === 'docx' || extension === 'doc' || att.mimeType.includes('document')) {
+              Icon = FileIcon;
+              iconBgClass = "bg-blue-100/50 dark:bg-blue-900/20";
+              iconColorClass = "text-blue-600 dark:text-blue-400";
+              fileTypeLabel = (extension || "DOCX").toUpperCase();
+            } else if (att.mimeType.startsWith("video/")) {
+              Icon = Video;
+              iconBgClass = "bg-blue-100/50 dark:bg-blue-900/20";
+              iconColorClass = "text-blue-600 dark:text-blue-400";
+              fileTypeLabel = "VIDEO";
+            } else if (att.mimeType.startsWith("audio/")) {
+              Icon = Music;
+              iconBgClass = "bg-purple-100/50 dark:bg-purple-900/20";
+              iconColorClass = "text-purple-600 dark:text-purple-400";
+              fileTypeLabel = "AUDIO";
+            }
+
+            // A desktop app picture that was sent inline and isn't kept on this computer
+            if (att.mimeType === LOCAL_IMAGE_MISSING) {
+              return (
+                <div
+                  key={`${att.name}-${i}`}
+                  title="This picture went to the AI from the Classgrid desktop app and was not stored online"
+                  className="inline-flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2.5 shadow-sm min-w-[220px] max-w-[400px]"
+                >
+                  <div className="h-8 w-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
+                    <FileImage className="h-4 w-4 text-muted-foreground" />
+                  </div>
+                  <div className="flex flex-col min-w-0 overflow-hidden text-left gap-0.5">
+                    <span className="text-[13px] font-medium text-foreground truncate leading-tight">{att.name}</span>
+                    <span className="text-[12px] text-muted-foreground truncate leading-tight">image (only on this PC)</span>
+                  </div>
+                </div>
+              );
+            }
+
+            if (att.name.startsWith("Pasted text")) {
+              return (
+                <div
+                  key={`${att.name}-${i}`}
+                  className="group relative inline-flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2.5 shadow-sm min-w-[250px] max-w-[400px] transition-all cursor-pointer hover:bg-muted/60"
+                  onClick={() => att.content && onShowPasted({ title: att.name.replace(".txt", ""), content: att.content })}
+                >
+                  <div className="h-8 w-8 rounded-lg bg-blue-500/10 flex items-center justify-center shrink-0">
+                    <FileText className="h-4 w-4 text-blue-500" />
+                  </div>
+                  <div className="flex flex-col min-w-0 overflow-hidden text-left gap-0.5">
+                    <span className="text-[13px] font-medium text-foreground truncate leading-tight">
+                      {att.name}
+                    </span>
+                    <span className="text-[12px] text-muted-foreground truncate leading-tight">
+                      Document
+                    </span>
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div
+                key={`${att.name}-${i}`}
+                onClick={() => onShowFile({ name: att.name, src: att.url, mimeType: extension === 'pdf' ? 'application/pdf' : att.mimeType })}
+                className="bg-white dark:bg-[#151515] rounded-xl border border-slate-200/80 dark:border-white/10 flex items-center justify-between p-4 shadow-sm dark:shadow-none w-full hover:bg-slate-50 dark:hover:bg-[#1a1a1a] transition-all duration-500 ease-in-out cursor-pointer group"
+              >
+                <div className="flex items-center gap-3 overflow-hidden">
+                  <div className={cn("h-10 w-10 shrink-0 rounded-lg flex items-center justify-center", iconBgClass, iconColorClass)}>
+                    <Icon className="h-5 w-5" />
+                  </div>
+                  <div className="flex flex-col overflow-hidden text-left">
+                    <span className="text-[14px] font-medium text-slate-800 dark:text-[#eeeeee] truncate">
+                      {att.name}
+                    </span>
+                    <span className="text-[13px] text-slate-500 dark:text-[#8a8a8a] mt-0.5">
+                      Click to preview • {fileTypeLabel}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+});
+
 // A message the person sent while the AI worked: their bubble, inside the answer where the AI read it, or at the
 // end of the chat while it still waits for the AI's next step. It looks the same in both places, like any message of
 // theirs (it was dimmed while it waited: owner, 2026-11-24, "don't make these messages blur")
-// (files and pasted text sent with it: a chip each under the words, owner 2026-11-27 "remove the queue for uploads")
+// (files and pasted text sent with it are drawn as in any message of theirs: SentAttachments)
 // memo: drawn again only when its own words, files or pasted count change, not on every streamed piece of an answer
-const SaidWhileWorking = memo(function SaidWhileWorking({ text, waiting = false, files, pasted = 0 }: { text: string; waiting?: boolean; files?: { name: string; url?: string }[]; pasted?: number }) {
-  const chips = [...(files || []).map((f) => f.name), ...Array.from({ length: pasted }, (_, i) => (pasted > 1 ? `Pasted text ${i + 1}.txt` : "Pasted text.txt"))];
+const SaidWhileWorking = memo(function SaidWhileWorking({ id = "said", text, waiting = false, files, pasted = 0, pastedTexts, onShowFile, onShowPasted }: {
+  id?: string;
+  text: string;
+  waiting?: boolean;
+  files?: NoteFile[];
+  /** How many pasted texts went with it; `pastedTexts`: their words, while this app still has them */
+  pasted?: number;
+  pastedTexts?: string[];
+  onShowFile: (f: { name: string; src: string; mimeType?: string }) => void;
+  onShowPasted: (p: { title: string; content: string }) => void;
+}) {
+  const attachments = useMemo<AiAttachment[]>(() => {
+    // (a saved step keeps a file's link and name; its type then comes from the link's own start or the file ending)
+    const typeOf = (f: NoteFile) => f.mimeType || /^data:([^;,]+)/.exec(f.url || "")?.[1]
+      || (mimeFromUrl(f.name) !== "application/octet-stream" ? mimeFromUrl(f.name) : mimeFromUrl(f.url || ""));
+    const sent = showLocalImages((files || []).map((f) => ({ name: f.name, url: f.url || "", mimeType: typeOf(f), size: 0 })));
+    const count = Math.max(pasted, pastedTexts?.length || 0);
+    const texts = Array.from({ length: count }, (_, i): AiAttachment => ({ name: count > 1 ? `Pasted text ${i + 1}.txt` : "Pasted text.txt", url: "", mimeType: "text/plain", size: 0, content: pastedTexts?.[i] }));
+    return [...sent, ...texts];
+  }, [files, pasted, pastedTexts]);
   return (
-    <div className={cn("flex w-full flex-col items-end gap-1.5", waiting ? "mb-3" : "mb-4")}>
-      {chips.length > 0 && (
-        <div className="flex max-w-[75%] flex-wrap justify-end gap-1.5">
-          {chips.map((name, i) => <span key={`${name}-${i}`} className="max-w-[220px] truncate rounded-lg border border-black/10 dark:border-white/10 px-2.5 py-1 text-[13px] text-muted-foreground">{name}</span>)}
-        </div>
-      )}
-      {text.trim() && <div className={cn("max-w-[75%] rounded-[16px] px-[14px] py-[6px] bg-[#f1f1ef] dark:bg-[#2C2C2C] text-[15px] leading-relaxed text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]")}>{text}</div>}
+    <div className={cn("flex w-full flex-col items-end", waiting ? "mb-3" : "mb-4")}>
+      <div className="flex min-w-0 max-w-[75%] flex-col items-end gap-1.5">
+        {text.trim() && <div className={cn("rounded-[16px] px-[14px] py-[6px] bg-[#f1f1ef] dark:bg-[#2C2C2C] text-[15px] leading-relaxed text-foreground whitespace-pre-wrap [overflow-wrap:anywhere]")}>{text}</div>}
+        {attachments.length > 0 && <SentAttachments attachments={attachments} idBase={id} hasText={!!text.trim()} onShowFile={onShowFile} onShowPasted={onShowPasted} />}
+      </div>
     </div>
   );
 });
@@ -3462,6 +3636,10 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
       && viewImage({ src: typeof f.src === "string" ? f.src : URL.createObjectURL(f.src as Blob), name: f.name })) return;
     setPreviewFile(withServerCopy(f));
   };
+  // (one function for the whole life of the panel: a line of the chat that is kept by memo is not drawn again for it)
+  const showFileRef = useRef(showFile);
+  showFileRef.current = showFile;
+  const showFileNow = useCallback((f: FilePreviewSource) => showFileRef.current(f), []);
   // A file card in an answer asks for our viewer (outside Studio it opens here, full screen)
   useEffect(() => {
     const onPreview = (e: Event) => { const f = (e as CustomEvent<FilePreviewSource>).detail; if (f?.src) setPreviewFile(f); };
@@ -7060,7 +7238,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                                             <ReplySteps thought={part.thought} steps={part.steps} live={lastPart && liveNow} thinking={lastPart && thinkingNow} workedMs={lastPart ? message.workedMs : undefined} label={lastPart ? compactLabel : undefined} />
                                           </div>
                                         )}
-                                        {part.said !== undefined && !part.said.trim().startsWith("[SYSTEM:") && <SaidWhileWorking text={part.said} files={part.saidFiles} pasted={part.saidPasted} />}
+                                        {part.said !== undefined && !part.said.trim().startsWith("[SYSTEM:") && <SaidWhileWorking id={part.saidId} text={part.said} files={part.saidFiles} pasted={part.saidPasted} onShowFile={showFileNow} onShowPasted={setViewingPastedText} />}
                                       </React.Fragment>
                                     );
                                   });
@@ -7178,148 +7356,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
 
                       {/* â”€â”€ Attachments (Outside Bubble) â”€â”€ */}
                       {isUser && message.attachments && message.attachments.length > 0 && (
-                        <div className="flex flex-col gap-2 items-end">
-
-                          {/* Images using DocsImageViewer */}
-                          {message.attachments.filter(a => a.mimeType.startsWith("image/")).length > 0 && (
-                            <DocsImageViewer
-                              images={message.attachments.filter(a => a.mimeType.startsWith("image/")).map((a, idx) => ({
-                                id: `${a.name}-${idx}-${message.id}`,
-                                src: a.url,
-                                alt: a.name
-                              }))}
-                              renderThumbnails={(images, openImage) => (
-                                <div className="flex flex-wrap gap-2 justify-end">
-                                  {images.map((img) => (
-                                    <button
-                                      key={img.id}
-                                      type="button"
-                                      onClick={(e) => openImage(img, e)}
-                                      title={img.alt}
-                                      className={cn(
-                                        "relative group overflow-hidden flex items-center justify-center bg-black/5 dark:bg-white/10 border border-black/10 dark:border-white/10 hover:border-emerald-500/50 transition-all shadow-sm cursor-pointer",
-                                        images.length === 1 && !message.content ? "rounded-2xl rounded-tr-none h-auto w-[180px] sm:w-[220px]" : "rounded-xl h-20 w-20 sm:h-[88px] sm:w-[88px]"
-                                      )}
-                                    >
-                                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                                      <img
-                                        src={img.src}
-                                        alt={img.alt}
-                                        loading="lazy"
-                                        className={cn("absolute inset-0 h-full w-full transition-transform duration-300 group-hover:scale-105", images.length === 1 && !message.content ? "relative object-contain" : "object-cover")}
-                                      />
-                                      <div className="absolute inset-0 bg-black/0 group-hover:bg-black/10 dark:group-hover:bg-white/10 transition-colors" />
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
-                            />
-                          )}
-
-                          {/* All Non-Image Documents (Unified Sleek Card) */}
-                          {isUser && message.attachments && message.attachments.filter(a => !a.mimeType.startsWith("image/")).length > 0 && (
-                            <div className="flex flex-col gap-2 mt-2 w-full max-w-[400px]">
-                              {message.attachments.filter(a => !a.mimeType.startsWith("image/")).map((att, i) => {
-                                const extension = att.name.split('.').pop()?.toLowerCase();
-                                let Icon = FileText;
-                                let iconBgClass = "bg-slate-100/50 dark:bg-white/5";
-                                let iconColorClass = "text-slate-500 dark:text-slate-400";
-                                // Real file type (PPTX, TXT, MD...) instead of a generic "FILE" when the name has one
-                                let fileTypeLabel = extension && /^[a-z0-9]{1,5}$/.test(extension) ? extension.toUpperCase() : "FILE";
-
-                                if (extension === 'pdf' || att.mimeType === 'application/pdf') {
-                                  Icon = FileText;
-                                  iconBgClass = "bg-red-100/50 dark:bg-red-900/20";
-                                  iconColorClass = "text-red-600 dark:text-red-400";
-                                  fileTypeLabel = "PDF";
-                                } else if (extension === 'xlsx' || extension === 'csv' || att.mimeType.includes('spreadsheet') || att.mimeType.includes('csv')) {
-                                  Icon = FileSpreadsheet;
-                                  iconBgClass = "bg-emerald-100/50 dark:bg-emerald-900/20";
-                                  iconColorClass = "text-emerald-600 dark:text-emerald-400";
-                                  fileTypeLabel = (extension || "FILE").toUpperCase();
-                                } else if (extension === 'docx' || extension === 'doc' || att.mimeType.includes('document')) {
-                                  Icon = FileIcon;
-                                  iconBgClass = "bg-blue-100/50 dark:bg-blue-900/20";
-                                  iconColorClass = "text-blue-600 dark:text-blue-400";
-                                  fileTypeLabel = (extension || "DOCX").toUpperCase();
-                                } else if (att.mimeType.startsWith("video/")) {
-                                  Icon = Video;
-                                  iconBgClass = "bg-blue-100/50 dark:bg-blue-900/20";
-                                  iconColorClass = "text-blue-600 dark:text-blue-400";
-                                  fileTypeLabel = "VIDEO";
-                                } else if (att.mimeType.startsWith("audio/")) {
-                                  Icon = Music;
-                                  iconBgClass = "bg-purple-100/50 dark:bg-purple-900/20";
-                                  iconColorClass = "text-purple-600 dark:text-purple-400";
-                                  fileTypeLabel = "AUDIO";
-                                }
-
-                                // A desktop app picture that was sent inline and isn't kept on this computer
-                                if (att.mimeType === LOCAL_IMAGE_MISSING) {
-                                  return (
-                                    <div
-                                      key={`${att.name}-${i}`}
-                                      title="This picture went to the AI from the Classgrid desktop app and was not stored online"
-                                      className="inline-flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2.5 shadow-sm min-w-[220px] max-w-[400px]"
-                                    >
-                                      <div className="h-8 w-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                                        <FileImage className="h-4 w-4 text-muted-foreground" />
-                                      </div>
-                                      <div className="flex flex-col min-w-0 overflow-hidden text-left gap-0.5">
-                                        <span className="text-[13px] font-medium text-foreground truncate leading-tight">{att.name}</span>
-                                        <span className="text-[12px] text-muted-foreground truncate leading-tight">image (only on this PC)</span>
-                                      </div>
-                                    </div>
-                                  );
-                                }
-
-                                if (att.name.startsWith("Pasted text")) {
-                                  return (
-                                    <div
-                                      key={`${att.name}-${i}`}
-                                      className="group relative inline-flex items-center gap-3 rounded-xl border border-border bg-muted/40 px-3 py-2.5 shadow-sm min-w-[250px] max-w-[400px] transition-all cursor-pointer hover:bg-muted/60"
-                                      onClick={() => att.content && setViewingPastedText({ title: att.name.replace(".txt", ""), content: att.content })}
-                                    >
-                                      <div className="h-8 w-8 rounded-lg bg-blue-500/10 flex items-center justify-center shrink-0">
-                                        <FileText className="h-4 w-4 text-blue-500" />
-                                      </div>
-                                      <div className="flex flex-col min-w-0 overflow-hidden text-left gap-0.5">
-                                        <span className="text-[13px] font-medium text-foreground truncate leading-tight">
-                                          {att.name}
-                                        </span>
-                                        <span className="text-[12px] text-muted-foreground truncate leading-tight">
-                                          Document
-                                        </span>
-                                      </div>
-                                    </div>
-                                  );
-                                }
-
-                                return (
-                                  <div
-                                    key={`${att.name}-${i}`}
-                                    onClick={() => showFile({ name: att.name, src: att.url, mimeType: extension === 'pdf' ? 'application/pdf' : att.mimeType })}
-                                    className="bg-white dark:bg-[#151515] rounded-xl border border-slate-200/80 dark:border-white/10 flex items-center justify-between p-4 shadow-sm dark:shadow-none w-full hover:bg-slate-50 dark:hover:bg-[#1a1a1a] transition-all duration-500 ease-in-out cursor-pointer group"
-                                  >
-                                    <div className="flex items-center gap-3 overflow-hidden">
-                                      <div className={cn("h-10 w-10 shrink-0 rounded-lg flex items-center justify-center", iconBgClass, iconColorClass)}>
-                                        <Icon className="h-5 w-5" />
-                                      </div>
-                                      <div className="flex flex-col overflow-hidden text-left">
-                                        <span className="text-[14px] font-medium text-slate-800 dark:text-[#eeeeee] truncate">
-                                          {att.name}
-                                        </span>
-                                        <span className="text-[13px] text-slate-500 dark:text-[#8a8a8a] mt-0.5">
-                                          Click to preview • {fileTypeLabel}
-                                        </span>
-                                      </div>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
+                        <SentAttachments attachments={message.attachments} idBase={message.id} hasText={!!message.content} onShowFile={showFileNow} onShowPasted={setViewingPastedText} />
                       )}
 
                       {/* Hover actions (time, Edit, Copy) of a user's message: under the whole message, its attached pictures
@@ -7384,7 +7421,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
             {peerPending > 0 && <div className="ml-10 w-fit rounded-full border border-border/60 px-2.5 py-0.5 text-xs text-muted-foreground">{peerPending} message{peerPending === 1 ? "" : "s"} from another session waiting</div>}
 
             {/* Sent while the AI works and not read yet: they wait here, then move into the answer */}
-            {sentNotes.map((n) => <SaidWhileWorking key={n.id} text={n.text} files={n.files} pasted={n.pasted?.length || 0} waiting />)}
+            {sentNotes.map((n) => <SaidWhileWorking key={n.id} id={n.id} text={n.text} files={n.files} pasted={n.pasted?.length || 0} pastedTexts={n.pasted} waiting onShowFile={showFileNow} onShowPasted={setViewingPastedText} />)}
 
             {/* Rendering priority message right after the normal messages */}
             {priorityMessage && (
