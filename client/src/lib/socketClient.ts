@@ -74,6 +74,45 @@ const BACKEND_URL = import.meta.env.VITE_API_URL || (import.meta.env.DEV ? "" : 
 
 let socket: Socket | null = null;
 
+// The rescue server is only for while the main one is away. A connection that ended up on it (two failed connects in
+// a row: the main server restarting for a deploy, or this computer's own network dropping) stayed on it for as long
+// as the page was open, and the rescue server holds no live voice line: every voice talk after that went turn by
+// turn with the read-aloud player until the app was reloaded (owner, 2026-12-26: "it was working, my network went,
+// then it shows that aloud on every message"). So while the connection is on the rescue server the main one is asked
+// every few seconds, and once it answers the connection moves back to it.
+const MAIN_CHECK_MS = 8000;
+let mainCheck: ReturnType<typeof setInterval> | null = null;
+const stopMainCheck = () => {
+  if (mainCheck) { clearInterval(mainCheck); mainCheck = null; }
+};
+/** True when the main server itself answers (its health route; a server that is away gives 502 or nothing). */
+async function mainAnswers(): Promise<boolean> {
+  try {
+    const res = await fetch(`${BACKEND_URL}/api/health`, { method: "GET", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(5000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+function backToMainWhenUp(s: Socket) {
+  if (mainCheck) return;
+  let asking = false;
+  mainCheck = setInterval(async () => {
+    if (socket !== s || s.io.opts.path !== RESCUE_SOCKET_PATH) { stopMainCheck(); return; }
+    // (not connected: it is still looking for a server, and connect_error tries both in turn)
+    if (!s.connected || asking) return;
+    asking = true;
+    const up = await mainAnswers();
+    asking = false;
+    if (!up || socket !== s || !s.connected || s.io.opts.path !== RESCUE_SOCKET_PATH) return;
+    stopMainCheck();
+    console.warn("🔁 Socket.io going back to the main server");
+    s.io.opts.path = "/socket.io";
+    s.disconnect();
+    s.connect();
+  }, MAIN_CHECK_MS);
+}
+
 /**
  * Initialize Socket.io connection with JWT auth.
  * Call this after user login with a valid JWT token.
@@ -102,6 +141,10 @@ export function connectSocket(token: string): Socket {
   let failedConnects = 0;
   socket.on("connect", () => {
     failedConnects = 0;
+    // (connected to the rescue server: back to the main one as soon as it answers; see backToMainWhenUp)
+    const s = socket;
+    if (s && s.io.opts.path === RESCUE_SOCKET_PATH) backToMainWhenUp(s);
+    else stopMainCheck();
   });
   socket.on("connect_error", (err) => {
     console.warn("🔴 Socket.io connection error:", err.message);
@@ -160,6 +203,7 @@ export function getSocket(): Socket | null {
  * Disconnect the socket (call on logout).
  */
 export function disconnectSocket() {
+  stopMainCheck();
   if (socket) {
     socket.disconnect();
     socket = null;
