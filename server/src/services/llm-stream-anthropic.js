@@ -49,6 +49,7 @@ import { cutToolResult } from "../utils/tool-result-cut.js";
 import { pricesFor } from "./ai-token-pricing.js";
 import { StreamChatError, CONTINUE_PROMPT, THINKING_CUT_PROMPT, budgetStopAnswer, makeRepeatGuard, REFUSED_RESULT, MAX_REFUSED_ROUNDS } from "./llm-stream.js";
 import { bedrockClaudeClient, claudeOnBedrockOpen, anthropicDidNotAnswer, anthropicSeenDown, noteAnthropicDown, bedrockStandIns } from "./claude-on-bedrock.js";
+import { anthropicKey, anthropicKeyName, anthropicKeyRefused, hasAnthropicKey, nextAnthropicKey, noteKeyRefused } from "./anthropic-keys.js";
 
 export const CLAUDE_CHAT_MODELS = new Set([
     "claude-haiku-5-5",
@@ -90,10 +91,12 @@ function contentAfterFallback(content) {
 // The key comes from the server's .env, which every deploy writes from the GitHub secret PRODUCTION_ENV
 // (deploy-backend.yml): a key changed on the server by hand lasts only until the next push. Change the secret,
 // then a deploy runs it in at the next quiet minute (server/scripts/deploy-when-idle.sh).
-let client = null;
-function getClient() {
-    if (!client) client = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY, maxRetries: 2 });
-    return client;
+// There are two keys (services/anthropic-keys.js): the first is asked first, the second when Anthropic refuses the
+// first one. One client per key.
+const clients = new Map();
+function getClient(key = anthropicKey()) {
+    if (!clients.has(key)) clients.set(key, new Anthropic({ apiKey: key, maxRetries: 2 }));
+    return clients.get(key);
 }
 
 // The explicit cache markers (tools, the fixed system prompt, the user's text) keep their entries for an hour instead
@@ -693,8 +696,11 @@ export async function streamClaudeChat({
     // Anthropic's address first; Amazon Bedrock when it does not answer (owner, 2026-12-22; services/
     // claude-on-bedrock.js: the same model, asked with the same request). An answer starts there when Anthropic's
     // address failed in the last two minutes, or has no key at all.
-    let viaBedrock = (!process.env.ANTHROPIC_API_KEY || anthropicSeenDown()) && (await claudeOnBedrockOpen());
-    if (!viaBedrock && !process.env.ANTHROPIC_API_KEY) throw new StreamChatError("ANTHROPIC_API_KEY is not set");
+    let viaBedrock = (!hasAnthropicKey() || anthropicSeenDown()) && (await claudeOnBedrockOpen());
+    if (!viaBedrock && !hasAnthropicKey()) throw new StreamChatError("ANTHROPIC_API_KEY is not set");
+    // The key this answer asks Anthropic with, and the keys it was refused with (services/anthropic-keys.js)
+    let keyNow = anthropicKey();
+    const refusedKeys = new Set();
 
     // The system prompt is the system messages in front of the conversation; a system note inside the history goes
     // with the next user message (toClaudeMessages)
@@ -845,10 +851,25 @@ export async function streamClaudeChat({
     // One request, to the address this answer is on. Once a round has moved to Bedrock the rounds after it stay
     // there (Bedrock keeps its own prompt cache, and the answer does not wait for Anthropic to fail again), but for
     // the month's Bedrock limit: at the limit the next round is Anthropic's again.
-    const send = (body) => (viaBedrock ? bedrockClaudeClient() : getClient()).beta.messages.stream(body, { signal, timeout: timeoutMs });
-    // A failed request: true when Bedrock takes the answer over from here (the caller sends the request again)
+    const send = (body) => (viaBedrock ? bedrockClaudeClient() : getClient(keyNow)).beta.messages.stream(body, { signal, timeout: timeoutMs });
+    // A failed request: true when the server's other key, or Bedrock, takes the answer over from here (the caller
+    // sends the request again)
     const takeOver = async (e) => {
-        if (viaBedrock || signal?.aborted || !anthropicDidNotAnswer(e) || !(await claudeOnBedrockOpen())) return false;
+        if (viaBedrock || signal?.aborted) return false;
+        // Anthropic refused the key itself (dead, no credit, its limit): the other key takes the round, at Anthropic's
+        // own address. Bedrock only when no key is left.
+        if (anthropicKeyRefused(e)) {
+            noteKeyRefused(keyNow, e);
+            refusedKeys.add(keyNow);
+            const other = nextAnthropicKey(refusedKeys);
+            if (other) {
+                console.warn(`[AI-STREAM] Claude: Anthropic refused the ${anthropicKeyName(keyNow)} key (${String(e?.message || e).replace(/\s+/g, " ").slice(0, 160)}); ${model} goes on with the ${anthropicKeyName(other)} key (round ${depth}, toolsRun=${toolsRun})`);
+                keyNow = other;
+                if (roundUsage) { addUsage(usage, roundUsage, longMark()); roundUsage = null; }
+                return true;
+            }
+        }
+        if (!anthropicDidNotAnswer(e) || !(await claudeOnBedrockOpen())) return false;
         viaBedrock = true;
         usage.via = "bedrock";
         noteAnthropicDown();

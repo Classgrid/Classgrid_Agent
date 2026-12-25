@@ -715,9 +715,10 @@ export async function claudeVoiceAnswer({ system, tools, messages, noTools = fal
         messages,
     };
     // (Anthropic's address first; the same model on Amazon Bedrock when it does not answer: claude-on-bedrock.js)
-    const ask = () => claudeFetchWithBedrock(() => fetch("https://api.anthropic.com/v1/messages", {
+    // (the key is the one claudeFetchWithBedrock hands over: the second when the first is refused, anthropic-keys.js)
+    const ask = () => claudeFetchWithBedrock((key) => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
-        headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify(body),
         signal: stopAfter(45000, signal),
     }), body, { signal: () => stopAfter(45000, signal), stopped: () => !!signal?.aborted, label: "spoken answer" });
@@ -987,9 +988,9 @@ async function callSummary(call) {
     // (the recap is written by the model that answers the call: no Claude for it when the plan has none, callModelFor)
     const recapAsk = { model: CALL_MODEL, max_tokens: 300, system: RECAP_PROMPT, messages: [{ role: "user", content: lines }] };
     // (Anthropic's address first; the same model on Amazon Bedrock when it does not answer: claude-on-bedrock.js)
-    const res = call.model !== CALL_MODEL ? null : await claudeFetchWithBedrock(() => fetch("https://api.anthropic.com/v1/messages", {
+    const res = call.model !== CALL_MODEL ? null : await claudeFetchWithBedrock((key) => fetch("https://api.anthropic.com/v1/messages", {
         method: "POST",
-        headers: { "x-api-key": process.env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
         body: JSON.stringify(recapAsk),
         signal: AbortSignal.timeout(20000),
     }), recapAsk, { signal: () => AbortSignal.timeout(20000), label: "call recap" });

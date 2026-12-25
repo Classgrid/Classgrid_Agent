@@ -32,6 +32,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { eventStreamMessages } from "./bedrock.service.js";
 import { bedrockCapReached, countBedrockUsage } from "./bedrock-spend.service.js";
+import { anthropicKey, anthropicKeyName, anthropicKeyRefused, hasAnthropicKey, nextAnthropicKey, noteKeyRefused } from "./anthropic-keys.js";
 
 const region = () => String(process.env.BEDROCK_REGION || "us-east-1").trim();
 const apiKey = () => String(process.env.BEDROCK_API_KEY || "").trim();
@@ -252,7 +253,9 @@ export function bedrockClaudeClient() {
 /**
  * One Messages request for the jobs that ask Anthropic's address with a plain fetch (a picture read while Cloudflare
  * is capped, the spoken answers of voice mode and the WhatsApp call, the call's recap): `askAnthropic()` is their own
- * request as it is. When that gives no answer for a reason on Anthropic's side (anthropicDidNotAnswer) and Bedrock is
+ * request as it is, sent with the key it is handed (`askAnthropic(key)`: the server's second key when Anthropic
+ * refuses the first, services/anthropic-keys.js). When that gives no answer for a reason on Anthropic's side
+ * (anthropicDidNotAnswer) and Bedrock is
  * open, the same request goes to Bedrock, and its answer comes back in the same form: a Response holding Anthropic's
  * message, or Anthropic's stream for a request with `stream: true`. (A stream that breaks after it began is the
  * caller's to handle, as before.)
@@ -264,21 +267,36 @@ export async function claudeFetchWithBedrock(askAnthropic, body, { signal = null
     const isStopped = () => { try { return !!stopped?.(); } catch { return false; } };
     const onBedrock = () => bedrockClaudeFetch("", { signal: typeof signal === "function" ? signal() : signal || undefined, headers: betaHeader ? { "anthropic-beta": betaHeader } : {}, body: JSON.stringify(body) });
     const mayMove = async () => !isStopped() && (await claudeOnBedrockOpen());
-    if (!process.env.ANTHROPIC_API_KEY || anthropicSeenDown()) {
+    if (!hasAnthropicKey() || anthropicSeenDown()) {
         if (await mayMove()) return onBedrock();
     }
+    // The server has two keys (services/anthropic-keys.js): `askAnthropic(key)` is asked with the first, and again
+    // with the other one when Anthropic refuses the key itself (dead, no credit, its limit). Bedrock only when no
+    // key is left, or for a failure that is not the key's.
+    let key = anthropicKey();
+    const refusedKeys = new Set();
     let res;
-    try {
-        res = await askAnthropic();
-    } catch (e) {
-        if (!(await mayMove())) throw e;
-        noteAnthropicDown();
-        console.warn(`[claude-on-bedrock] ${label}: Anthropic's address did not answer (${String(e?.message || e).slice(0, 120)}); asked ${body?.model} on Amazon Bedrock`);
-        return onBedrock();
-    }
-    if (res.ok) return res;
     let said = "";
-    try { said = await res.clone().text(); } catch { said = ""; }
+    for (;;) {
+        try {
+            res = await askAnthropic(key);
+        } catch (e) {
+            if (!(await mayMove())) throw e;
+            noteAnthropicDown();
+            console.warn(`[claude-on-bedrock] ${label}: Anthropic's address did not answer (${String(e?.message || e).slice(0, 120)}); asked ${body?.model} on Amazon Bedrock`);
+            return onBedrock();
+        }
+        if (res.ok) return res;
+        try { said = await res.clone().text(); } catch { said = ""; }
+        const refusal = { status: res.status, message: said };
+        if (!anthropicKeyRefused(refusal) || isStopped()) break;
+        noteKeyRefused(key, refusal);
+        refusedKeys.add(key);
+        const other = nextAnthropicKey(refusedKeys);
+        if (!other) break;
+        console.warn(`[claude-on-bedrock] ${label}: Anthropic refused the ${anthropicKeyName(key)} key (${res.status}); asked ${body?.model} with the ${anthropicKeyName(other)} key`);
+        key = other;
+    }
     if (!anthropicDidNotAnswer({ status: res.status, message: said }) || !(await mayMove())) return res;
     noteAnthropicDown();
     console.warn(`[claude-on-bedrock] ${label}: Anthropic answered ${res.status}; asked ${body?.model} on Amazon Bedrock`);
