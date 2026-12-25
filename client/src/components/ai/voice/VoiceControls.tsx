@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Mic, MicOff, X } from "lucide-react";
 import { cn } from "../utils";
 import type { VoiceLine, VoiceMode } from "./useVoiceMode";
@@ -104,6 +104,19 @@ export function VoiceLines({ lines }: { lines: VoiceLine[] }) {
   );
 }
 
+/** How long this talk has been going, counting up each second (owner, 2026-12-25: "it needs to show the running minutes"). */
+function TalkTime() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const from = Date.now();
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - from) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+  const shown = `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${String(s).padStart(2, "0")}`;
+  return <span className="shrink-0 text-[13px] tabular-nums text-muted-foreground" aria-label="Time in this voice chat">{shown}</span>;
+}
+
 /**
  * working / waiting: the chat's own work (the work lane) is running / waits for an approval card. They are the
  * chat's, not voice mode's: the area only says so.
@@ -129,6 +142,7 @@ export function VoiceBar({ voice, working, waiting, className }: { voice: VoiceM
           <p role="status" className="truncate text-sm font-medium text-foreground">{status}</p>
           {work && <p className="truncate text-xs text-muted-foreground">{work}</p>}
         </div>
+        <TalkTime />
         <button
           type="button"
           onClick={voice.toggleMute}

@@ -604,10 +604,12 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             line.end();
             if (running === me) running = null;
             // (the desktop talking lane remembers this exchange itself: it is not in the chat. An answer the person
-            // spoke over is marked so, as they may not have heard all of it)
+            // spoke over is marked so, as they may not have heard all of it. The mark is a field of its own, never
+            // words inside the answer: the talking model copied those words into its next answer, and they were
+            // shown in the chat, owner 2026-12-25. The turn tells the model in a note of its own, ai-voice.controller.js)
             if (set.desktop) {
                 const answer = turnSaid.trim().slice(0, MAX_HEARD_CHARS);
-                recent.push({ role: "user", content: heard }, ...(answer ? [{ role: "assistant", content: cut ? `${answer} [cut off: the user spoke over this, so they may not have heard all of it]` : answer }] : []));
+                recent.push({ role: "user", content: heard }, ...(answer ? [{ role: "assistant", content: answer, ...(cut ? { cut: true } : {}) }] : []));
                 while (recent.length > RECENT_KEPT) recent.shift();
                 // (a note stopped before it was heard is said once more, after the person's turn)
                 if (note && cut && !note.again) notesWaiting.unshift({ said: note.said, again: true });

@@ -322,7 +322,8 @@ test("a note cut before it was heard is said once more after the person's turn, 
     await sleep(30);
     assert.equal(t.turns.filter((x) => x.turn.note).length, 2, "no third time");
     const memory = t.turns.at(-1).turn.recent;
-    assert.ok(memory.some((m) => m.role === "assistant" && /cut off: the user spoke over this/.test(m.content)), "the cut answer is marked");
+    assert.ok(memory.some((m) => m.role === "assistant" && m.cut === true), "the cut answer is marked");
+    assert.ok(!memory.some((m) => /cut off/.test(m.content)), "and the mark is never words inside the answer");
     t.talk.close();
 });
 

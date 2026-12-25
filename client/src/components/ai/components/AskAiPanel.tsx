@@ -6909,7 +6909,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
     <div ref={variant !== "full-page" ? chatScrollRef : undefined} className={cn("relative overscroll-contain chat-scrollbar [scrollbar-gutter:stable]", variant === "full-page" ? "w-full" : centerEmptyInput ? "shrink-0" : "flex-1 min-h-0 overflow-y-auto")}>
 
 
-      <div className={cn("flex flex-col gap-4 px-4 py-4 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]", variant === "full-page" && "max-w-[48rem] mx-auto w-full pb-48", variant === "full-page" && readingOn && "pb-[17rem]", variant === "full-page" && masteroAsk && "pb-[25rem]")}>
+      <div className={cn("flex flex-col gap-4 px-4 py-4 transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]", variant === "full-page" && "max-w-[48rem] mx-auto w-full pb-48", variant === "full-page" && (readingOn || voice.on) && "pb-[17rem]", variant === "full-page" && masteroAsk && "pb-[25rem]")}>
         {offlineCopyOf && offlineCopyOf === sessionId && !isLoadingChat && (
           <div className="self-center rounded-full border border-border/60 px-3 py-1 text-xs text-muted-foreground">{OFFLINE_CHAT_NOTE}</div>
         )}

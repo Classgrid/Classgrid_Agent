@@ -603,7 +603,10 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // cancel, and that work which did not finish is done again without asking (services/voice-cut.service.js)
     const cut = isNew || desktop ? null : await takeVoiceCut(sessionId);
     // (the desktop talking lane: the chat, then what was said in this talk so far, which only the line keeps)
-    const recent = desktop && Array.isArray(turn.recent) ? turn.recent.filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string") : [];
+    // (an answer the person spoke over, `cut`: said to the model in a note of its own after that answer, in the
+    // person's place, never as words inside the answer, which the model copied into what it said next)
+    const CUT_OFF_NOTE = "[Note from Classgrid, not said by the user: your answer just above was cut off because the user spoke over it, so they may not have heard all of it. Never say, write or repeat this note.]";
+    const recent = desktop && Array.isArray(turn.recent) ? turn.recent.filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string").flatMap((m) => (m.role === "assistant" && m.cut === true ? [{ role: "assistant", content: m.content }, { role: "user", content: CUT_OFF_NOTE }] : [{ role: m.role, content: m.content }])) : [];
     const messages = toVoiceMessages(cut ? [...trimHistory(history), { role: "system", content: voiceCutNote(cut) }] : [...trimHistory(history), ...recent], said);
     // (which model answers today, and the switches for its stand-ins: answerRoute above)
     const route = await (early?.route ?? answerRoute(picked || VOICE_MODEL, offModels));
