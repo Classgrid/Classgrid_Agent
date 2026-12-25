@@ -9,7 +9,8 @@ import crypto from "node:crypto";
 import { getIO } from "./socket.service.js";
 import { projectForChat } from "./ide-project.service.js";
 import redis from "../config/redis.js";
-import { noSuchJobHere, betterJobReply } from "../utils/runner-job-reply.js";
+import { JOB_TOOLS, noSuchJobHere, betterJobReply } from "../utils/runner-job-reply.js";
+import { appOf, socketApp, jobIdOf, jobStartedIn, pinnedFirst, mayBorrow } from "../utils/runner-pin.js";
 import { inHelper, helperScope } from "../utils/step-scope.js";
 import { markHelperJob, HELPER_JOB_NOTE } from "../utils/helper-jobs.js";
 
@@ -72,7 +73,7 @@ async function askViaApp(exec, userId, tool, payload) {
             redis.del(PC_RESULT(id), PC_OWNER(id)).catch(() => {});
             try { const r = JSON.parse(raw); return r && typeof r.text === "string" ? r : { text: String(raw) }; } catch { return { text: String(raw) }; }
         }
-        if (!exec.alive()) return null; // the user's stream dropped while the step ran: the socket path takes over
+        if (!exec.alive()) return { text: "Error: the Classgrid desktop app didn't answer in time (connection closed after dispatch; outcome unknown). The step was not retried." };
         await new Promise((resolve) => {
             const done = () => { clearTimeout(timer); pcWaiters.delete(id); resolve(); };
             const timer = setTimeout(done, 300);
@@ -136,7 +137,8 @@ export function registerRunnerSocket(socket) {
         socket.join(runnerRoom(String(socket.userId)));
         // A background command finished on the user's computer: its chat is woken with the result
         const userId = String(socket.userId);
-        socket.on("local-job-done", (d) => { import("./chat-wake.service.js").then((m) => m.onLocalJobDone(userId, d)).catch(() => {}); });
+        // (the app that reports a command's end is the one that has it: said again here, so the chat's check goes to it)
+        socket.on("local-job-done", (d) => { noteJobOwner(userId, d?.jobId, d?.appId); import("./chat-wake.service.js").then((m) => m.onLocalJobDone(userId, d)).catch(() => {}); });
         // Remote PC: which computer this is, and how long it has been connected (remote-device.service.js)
         import("./remote-device.service.js").then((m) => {
             m.runnerConnected(socket).catch((e) => console.warn("[Remote PC] connection not noted:", e?.message));
@@ -222,22 +224,134 @@ export function setSocketCheckpoint(sessionId, checkpoint) {
 }
 export const socketCheckpointFor = (sessionId) => (sessionId ? socketCheckpoints.get(String(sessionId)) || null : null);
 
+// ── A chat's steps go to the app the chat is open in (owner, 2026-12-25; utils/runner-pin.js) ────────────────────
+// With two or three Classgrid apps open on one account (the desktop app, its test copy, the editor extension), a step
+// with no app on its stream (a woken chat, a helper after the answer, a step in the seconds a stream drops) went to
+// the oldest connection, whichever app that was: a background command was started in one app and checked in another
+// ("Error: no background command job22-tox5"), a file was read by an app too old to read it. The app a chat is open
+// in is now remembered from its own answers' steps, and the app that started each background command from the reply
+// that started it; steps with no app on their stream ask that app first.
+const CHAT_APP = (chat) => `runnerchat:${chat}`;
+const JOB_APP = (userId, job) => `runnerjob:${userId}:${job}`;
+const CHAT_PIN_S = 30 * 24 * 3600;
+const JOB_PIN_S = 7 * 24 * 3600;
+// What this server process knows about a chat's or a background command's app: key -> { app, at, saved, ttl }.
+//  - `at`: when it was last read or written here. After PIN_TIMES.readMs Redis is asked again, so a change made by
+//    another server process is followed within seconds, and nothing is believed here for ever.
+//  - `saved`: when it last reached Redis. 0: the write failed, so what is known here stands (a Redis outage loses no
+//    owner) and is written again at the next step. A pin that stays the same is written again every
+//    PIN_TIMES.writeMs, which also moves its expiry on (a command running for weeks keeps its owner while it is used).
+//  - At most PINS_MAX are kept, whichever way they came in; the oldest goes first.
+export const PIN_TIMES = { readMs: 15 * 1000, writeMs: 60 * 60 * 1000, redisMs: 1500 }; // (only changed by the tests)
+const PINS_MAX = 5000;
+const pins = new Map();
+function keepPin(key, entry) {
+    pins.delete(key);
+    if (pins.size >= PINS_MAX) pins.delete(pins.keys().next().value);
+    pins.set(key, entry);
+    return entry;
+}
+function writePin(key, entry) {
+    entry.saved = Date.now();
+    Promise.resolve().then(() => (entry.app ? redis.set(key, entry.app, "EX", entry.ttl) : redis.del(key))).catch(() => { entry.saved = 0; });
+}
+function setPin(key, app, ttl) {
+    const now = Date.now();
+    const e = pins.get(key);
+    if (e && e.app === app && e.saved && now - e.saved < PIN_TIMES.writeMs) { e.at = now; return; }
+    writePin(key, keepPin(key, { app, at: now, saved: 0, ttl }));
+}
+async function pinOf(key, ttl) {
+    const now = Date.now();
+    const e = pins.get(key);
+    if (e && !e.saved) { writePin(key, e); return e.app; }
+    if (e && now - e.at < PIN_TIMES.readMs) return e.app;
+    let stored;
+    // (Redis is away, or connected but not answering: what is known here stands. Without the time limit a Redis that
+    // stopped answering held every step on the computer, for the apps from before this too.)
+    try { stored = await Promise.race([redis.get(key), new Promise((_, no) => setTimeout(() => no(new Error("redis timeout")), PIN_TIMES.redisMs))]); } catch { return e ? e.app : null; }
+    const app = appOf({ appId: stored });
+    keepPin(key, { app, at: now, saved: e && e.app === app ? e.saved : now, ttl });
+    return app;
+}
+const chatAppOf = async (chat) => (chat ? pinOf(CHAT_APP(chat), CHAT_PIN_S) : null);
+// (app null: the chat's own answer was run by an app that says no id, an older one. The chat is open there now, so
+// it is no longer sent to the app it was open in before.)
+const noteChatApp = (chat, app) => writePin(CHAT_APP(chat), keepPin(CHAT_APP(chat), { app, at: Date.now(), saved: 0, ttl: CHAT_PIN_S }));
+/** The app that has this background command: said by the step that started it, and again when the app reports its end */
+export function noteJobOwner(userId, job, app) {
+    const id = jobIdOf(String(job ?? ""));
+    const owner = appOf({ appId: app });
+    if (userId && id && owner) setPin(JOB_APP(String(userId), id), owner, JOB_PIN_S);
+}
+function noteJobApp(userId, tool, reply) {
+    noteJobOwner(userId, jobStartedIn(tool, reply), appOf(reply));
+    return reply;
+}
+const jobAppOf = async (userId, tool, args) => {
+    const id = JOB_TOOLS.has(String(tool)) ? jobIdOf(String(args?.job_id ?? "")) : null;
+    return id ? pinOf(JOB_APP(String(userId), id), JOB_PIN_S) : null;
+};
+// A background command's own app that isn't connected at this moment (the server restarted a moment ago and another
+// app connected again first, its connection dropped, or nothing is connected at all): the step waits for it instead
+// of taking another app's "no background command" as the answer. `forMs` and `everyMs` are only changed by the tests.
+export const JOB_APP_WAIT = { forMs: 30 * 1000, everyMs: 2000 };
+// A step about a background command whose app is known goes to that app alone, on whichever server process it is
+// connected to: never to the person's other apps (they don't have it) and never to all of them at once. While its
+// app isn't connected, only its connection is looked for (nothing is sent to anyone), under one deadline; the step
+// is sent once, when the app is there.
+async function askJobApp(userId, tool, payload, app) {
+    const until = Date.now() + JOB_APP_WAIT.forMs;
+    while (Date.now() < until) {
+        const reply = await askRunnerOnce(userId, tool, payload, app, true, until);
+        if (reply) return reply;
+        const remaining = until - Date.now();
+        if (remaining <= 0) break;
+        await wait(Math.min(remaining, JOB_APP_WAIT.everyMs));
+    }
+    return { text: `Error: background command ${payload?.args?.job_id} was started in another Classgrid app on this computer, and that app isn't connected right now (it was closed or restarted, or its connection dropped), so its output can't be read. Tell the user that, and run the command again if its result is needed.` };
+}
+// (an answer the app itself gave, not the server's own "didn't answer in time")
+const fromTheApp = (reply) => typeof reply?.text === "string" && !/didn't answer in time/.test(reply.text);
+
 // Sends one tool call to the user's desktop app. Returns its whole answer ({ text, ... }), or null when the app isn't open.
 async function askRunner(userId, tool, payload) {
     const quiet = withQuietProgress(tool, payload);
+    const chat = payload?.chat ? String(payload.chat) : null;
+    // The app this step belongs to, when known: the one that started the background command it is about, else the
+    // one its chat is open in
+    const jobApp = await jobAppOf(userId, tool, payload?.args);
+    const wanted = jobApp || await chatAppOf(chat);
     // The app that is chatting runs it (see pcExecutors above); the socket only when there is no such app
-    const exec = pcExecutorFor(userId, payload?.chat);
+    let exec = pcExecutorFor(userId, chat);
+    const own = !!(exec && chat && exec.sessionId === chat); // the chat's own answer, not another chat's
+    // (another chat's answer, the only one running: its app runs this chat's step only when it is this step's app)
+    if (exec && !own && chat && exec.sessionId && !mayBorrow(exec.appId, wanted)) exec = null;
+    // (a background command's step goes down an answer's stream only when that answer's app is the one that has it)
+    if (exec && jobApp && exec.appId !== jobApp) exec = null;
     // (the answer's checkpoint goes along on the socket too, so the app keeps its before-copies for the Review tab)
-    const checkpoint = exec?.checkpoint || socketCheckpointFor(payload?.chat);
-    const viaSocket = () => askRunnerOnce(userId, tool, checkpoint ? { ...quiet, checkpoint } : quiet);
+    const checkpoint = exec?.checkpoint || socketCheckpointFor(chat);
+    const overSocket = checkpoint ? { ...quiet, checkpoint } : quiet;
+    const done = (reply) => withOtherSessionNote(withWakeNote(noteJobApp(userId, tool, reply)));
+    let reply = null;
     if (exec) {
-        const reply = await askViaApp(exec, userId, tool, quiet);
-        // A background job is kept by the app that started it: when the chatting app doesn't have it, the person's other
-        // Classgrid apps are asked too, and its own answer stands only when none of them has the job either
-        if (reply && noSuchJobHere(tool, reply)) return withWakeNote(betterJobReply(tool, reply, await viaSocket().catch(() => null)));
-        if (reply) return withOtherSessionNote(withWakeNote(reply));
+        reply = await askViaApp(exec, userId, tool, quiet);
+        const app = appOf(reply);
+        if (app) exec.appId = app;
+        if (own && fromTheApp(reply)) noteChatApp(chat, app); // the chat's own answer: this is its app (none: an older app)
     }
-    return withOtherSessionNote(withWakeNote(await viaSocket()));
+    if (jobApp) {
+        if (!reply) reply = await askJobApp(userId, tool, overSocket, jobApp);
+        // (its app answered about it: the command is still that app's, and its pin's expiry moves on)
+        if (fromTheApp(reply) && !noSuchJobHere(tool, reply)) noteJobOwner(userId, payload?.args?.job_id, jobApp);
+        return done(reply);
+    }
+    // A background job nothing is known about (started by an older app) is kept by the app that started it: when the
+    // chatting app doesn't have it, the person's other Classgrid apps are asked too, and its own answer stands only
+    // when none of them has the job either
+    if (reply && noSuchJobHere(tool, reply)) reply = betterJobReply(tool, reply, await askRunnerOnce(userId, tool, overSocket, wanted).catch(() => null));
+    if (!reply) reply = await askRunnerOnce(userId, tool, overSocket, wanted);
+    return done(reply);
 }
 // Windows PowerShell draws a progress bar for every piece of a download (Invoke-WebRequest, Expand-Archive...), even in a
 // hidden window, which makes them many times slower: it is switched off for the AI's PowerShell commands
@@ -268,6 +382,12 @@ const PROBE_MS = 4000;
 export const BUSY_GRACE_MS = 3 * 60 * 1000;
 export const FRESH_MS = 60 * 1000;
 const answeredNow = (s) => { try { if (s.data) s.data.lastAnswerAt = Date.now(); } catch { /* a connection on another process */ } };
+// (which app the connection is, learnt from its reply: utils/runner-pin.js)
+const heardFrom = (s, reply) => {
+    const app = appOf(reply);
+    if (!app) return;
+    try { if (s.data) s.data.appId = app; } catch { /* a connection on another process */ }
+};
 const lastHeardFrom = (s) => Math.max(Number(s.data?.lastAnswerAt) || 0, Number(s.handshake?.issued) || 0);
 /** True when the connection is asked the quick question before a step: it has answered nothing for FRESH_MS. */
 export const needsQuickCheck = (s, now = Date.now()) => now - lastHeardFrom(s) >= FRESH_MS;
@@ -296,51 +416,87 @@ const CANT_RUN_HERE = /can't run on this computer|wasn't opened in the Classgrid
 // The next connection is asked when this one can't do the step, or says the background job isn't one of its own
 // (each Classgrid app keeps the jobs it started: utils/runner-job-reply.js)
 const askNextApp = (tool, reply) => typeof reply?.text === "string" && (CANT_RUN_HERE.test(reply.text) || noSuchJobHere(tool, reply));
-async function askRunnerOnce(userId, tool, payload) {
+// One connection is asked: on this server process directly; on another process through its own room (its id), so
+// no other connection gets the step
+async function askOne(io, s, away, payload, ms) {
+    if (!away) return s.timeout(ms).emitWithAck("local-tool", payload);
+    const replies = await io.to(s.id).timeout(ms).emitWithAck("local-tool", payload);
+    return Array.isArray(replies) ? replies[0] ?? null : null;
+}
+// The connections on other server processes that answer the quick question (all of them when none does: busy, not gone)
+async function liveAway(io, away) {
+    const ok = await Promise.all(away.map((s) => askOne(io, s, true, { tool: "ping", args: {} }, PROBE_MS).then((r) => !!r, () => false)));
+    const live = away.filter((_s, i) => ok[i]);
+    return live.length ? live : away;
+}
+// (wanted: the app this step belongs to, asked first. only: no other app is asked, and the answer is null when
+// that app isn't connected anywhere.)
+// A step is always sent to ONE connection at a time, and to the next only when that one says it can't do it: before
+// 2026-12-25 a step for a person connected only to another server process went to all their apps at once (a command
+// then ran in each of them), and an app connected to another process was never asked while any app was connected here.
+async function askRunnerOnce(userId, tool, payload, wanted = null, only = false, until = Infinity) {
     const io = getIO();
     const room = runnerRoom(String(userId));
+    const isOwn = (s) => socketApp(s) === wanted;
     try {
         // The app's socket on this server process: ask it directly (no Redis round trip)
         // (oldest connection first, as before 2026-11-04: newest first sent Studio's browser steps to Classgrid Code's
         // connection whenever it was opened after the app; owner asked to undo only that change, 2026-11-05)
         const all = await io.local.in(room).fetchSockets();
         const here = all.length ? await liveSockets(all) : all;
-        if (all.length && !here.length) return null; // every connection here is dead: the app isn't really open
-        if (here.length) {
-            // (only the editor state goes to all of them, being read-only: the first answer is used)
-            if (tool === "editor_context" && here.length > 1) {
-                const reply = await Promise.any(here.map((s) => s.timeout(timeoutFor(tool, payload?.args)).emitWithAck("local-tool", payload))).catch(() => null);
-                return typeof reply?.text === "string" ? reply : null;
-            }
-            // A connection that can't do this step (Classgrid Code's has no browser, only the desktop app's has) says so at
-            // once, and the next one is asked: the newest connection was Classgrid Code's whenever it was open, so the AI's
-            // browser fell back to an empty cloud browser instead of the Studio browser on screen (2026-11-05)
-            // A connection that doesn't answer at all (Classgrid Code left open after the app was closed: every step of the
-            // chat and its helpers timed out on it, 2026-11-08) is skipped, and the next one is asked
-            let reply = null;
-            let lastError = null;
-            for (const s of here) {
-                try {
-                    reply = await s.timeout(timeoutFor(tool, payload?.args)).emitWithAck("local-tool", payload);
-                    answeredNow(s);
-                } catch (err) {
-                    lastError = err;
-                    reply = null;
-                    try { s.disconnect(true); } catch { /* already gone */ } // it answered the probe but not the step: not asked again
-                    continue;
-                }
-                if (!askNextApp(tool, reply)) break;
-            }
-            if (typeof reply?.text !== "string" && lastError) throw lastError;
+        // The other server processes are looked at (through the Redis adapter, a few seconds at most) only when no live
+        // connection is here, or the step's own app isn't among them. With connections here, only the step's own app
+        // is taken from elsewhere: the rest goes as before.
+        let away = [];
+        if (!here.length || (wanted && !here.some(isOwn))) {
+            const mine = new Set(all.map((s) => s.id));
+            const anywhere = await Promise.race([io.in(room).fetchSockets(), new Promise((r) => setTimeout(() => r([]), 4000))]).catch(() => []);
+            away = (Array.isArray(anywhere) ? anywhere : []).filter((s) => !mine.has(s.id)).sort((a, b) => (Number(a.handshake?.issued) || 0) - (Number(b.handshake?.issued) || 0));
+            if (here.length || only) away = away.filter(isOwn);
+            if (away.length) away = await liveAway(io, away);
+        }
+        const isAway = new Set(away);
+        // (the step's own app first, when it is known and connected: utils/runner-pin.js)
+        let sockets = pinnedFirst([...here, ...away], wanted);
+        if (only) {
+            const owner = sockets.find(isOwn);
+            if (!owner || Date.now() >= until) return null;
+            return await askOne(io, owner, isAway.has(owner), payload, timeoutFor(tool, payload?.args))
+                ?? { text: "Error: the Classgrid desktop app didn't answer in time (outcome unknown). The step was not retried." };
+        }
+        if (!sockets.length) return null; // nothing live is connected (or not the app this step is for): the app isn't really open
+        // (only the editor state goes to all of them, being read-only: the first answer is used; to the chat's own
+        // app alone when that one is connected, so the chat sees its own editor and not another app's)
+        if (tool === "editor_context" && !sockets.some((s) => wanted && isOwn(s)) && here.length > 1) {
+            const own = wanted ? here.filter(isOwn) : [];
+            const reply = await Promise.any((own.length ? own : here).map((s) => s.timeout(timeoutFor(tool, payload?.args)).emitWithAck("local-tool", payload))).catch(() => null);
             return typeof reply?.text === "string" ? reply : null;
         }
-        // Connected to another server process: reach it through the Redis adapter (a few seconds to find it)
-        const anywhere = await Promise.race([io.in(room).fetchSockets(), new Promise((r) => setTimeout(() => r([]), 4000))]).catch(() => []);
-        if (!anywhere.length) return null;
-        const replies = await io.to(room).timeout(timeoutFor(tool, payload?.args)).emitWithAck("local-tool", payload);
-        // (every connection answered: one that could do the step wins over one that says it can't)
-        const answered = Array.isArray(replies) ? replies.filter((r) => r && typeof r.text === "string") : [];
-        return answered.find((r) => !askNextApp(tool, r)) || answered[0] || null;
+        // A connection that can't do this step (Classgrid Code's has no browser, only the desktop app's has) says so at
+        // once, and the next one is asked: the newest connection was Classgrid Code's whenever it was open, so the AI's
+        // browser fell back to an empty cloud browser instead of the Studio browser on screen (2026-11-05)
+        // A connection that doesn't answer at all (Classgrid Code left open after the app was closed: every step of the
+        // chat and its helpers timed out on it, 2026-11-08) is skipped, and the next one is asked
+        const ms = timeoutFor(tool, payload?.args);
+        let reply = null;
+        let lastError = null;
+        for (const s of sockets) {
+            const elsewhere = isAway.has(s);
+            try {
+                reply = await askOne(io, s, elsewhere, payload, ms);
+                if (elsewhere && typeof reply?.text !== "string") { reply = null; continue; } // (it went away just now: nobody got the step)
+                if (!elsewhere) answeredNow(s);
+                heardFrom(s, reply);
+            } catch (err) {
+                lastError = err;
+                reply = null;
+                if (!elsewhere) { try { s.disconnect(true); } catch { /* already gone */ } } // it answered the probe but not the step: not asked again
+                continue;
+            }
+            if (!askNextApp(tool, reply)) break;
+        }
+        if (typeof reply?.text !== "string" && lastError) throw lastError;
+        return typeof reply?.text === "string" ? reply : null;
     } catch (err) {
         return { text: `Error: the Classgrid desktop app didn't answer in time (${err.message}). Ask the user to check the app is open.` };
     }

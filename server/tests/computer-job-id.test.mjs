@@ -26,8 +26,12 @@ test("a computer's job id and a cloud project's job id are told apart", () => {
 test("the ids the desktop app makes are the computer's kind", () => {
     const runner = readFileSync(join(here, "..", "..", "desktop", "runner.js"), "utf8");
     // (the line that names a job, as it is written in the app)
-    assert.match(runner, /const id = `job\$\{jobs\.size \+ 1\}-\$\{Date\.now\(\)\.toString\(36\)\.slice\(-4\)\}`;/);
-    for (let n = 1; n <= 40; n++) assert.equal(isComputerJobId(`job${n}-${(Date.now() + n * 7919).toString(36).slice(-4)}`), true);
+    // (8 random letters or digits since 2026-12-25: the clock's last 4 gave two apps the same id)
+    assert.match(runner, /const newJobId = \(\) => `job\$\{jobs\.size \+ 1\}-\$\{Array\.from\(require\("node:crypto"\)\.randomBytes\(8\), \(b\) => \(b % 36\)\.toString\(36\)\)\.join\(""\)\}`;/);
+    assert.equal((runner.match(/const id = newJobId\(\);/g) || []).length, 2, "both places that name a job use it");
+    assert.doesNotMatch(runner, /Date\.now\(\)\.toString\(36\)\.slice\(-4\)/);
+    for (let n = 1; n <= 40; n++) assert.equal(isComputerJobId(`job${n}-${(Date.now() + n * 7919).toString(36).slice(-4)}`), true); // (the ids of apps from before)
+    for (let n = 1; n <= 40; n++) assert.equal(isComputerJobId(`job${n}-${Array.from({ length: 8 }, (_, i) => ((n * 31 + i * 7) % 36).toString(36)).join("")}`), true);
     // (a cloud project's job id: 8 hex characters, as its own check requires)
     const cloud = readFileSync(join(here, "..", "src", "services", "ide-project.service.js"), "utf8");
     assert.match(cloud, /\/\^\[a-f0-9\]\{8\}\$\/\.test\(String\(jobId \|\| ""\)\)/);

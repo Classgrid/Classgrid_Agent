@@ -16,6 +16,17 @@ const VIEW_LINES = 3000; // lines view_project_file shows when no end_line is gi
 const REPLY_CHARS = 300000; // most text in one tool answer sent to the server (its socket messages are 1 MB at most)
 const AUTO_BACKGROUND_S = Number(process.env.CG_AUTO_BACKGROUND_S) || 120; // a command still running after this (when the AI set no timeout_seconds) keeps running as a background job
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+// This app, among the person's Classgrid apps open at the same time (the desktop app, its test copy, Classgrid Code,
+// the editor extension): a new id each time the app starts, said in the connection's login and on every reply to a
+// step. The server sends a chat's steps to the app the chat is open in, and a background command's steps to the app
+// that started it (owner, 2026-12-25: a command started in one app was checked in another, "no background command";
+// server utils/runner-pin.js). A new id per start is right: an app that restarted has lost its background commands.
+const APP_ID = require("node:crypto").randomBytes(12).toString("hex");
+// A background command's id: "job<N>-<8 random letters or digits>". The end was the clock's last 4 characters, so two
+// of the person's apps starting their first command in the same millisecond gave the same id, and it came round again
+// every 28 minutes: a check or a stop could then reach another app's command. (The server takes up to 8 characters
+// there: utils/computer-job-id.js, services/remote-pc-tabs.service.js.)
+const newJobId = () => `job${jobs.size + 1}-${Array.from(require("node:crypto").randomBytes(8), (b) => (b % 36).toString(36)).join("")}`;
 const SKIP_DIRS = new Set(["node_modules", ".git", "dist", "build", ".next", ".turbo", ".cache", "__pycache__", ".venv", "venv", ".gradle", ".cxx"]);
 // A search on this computer answers before the server stops waiting for it (local-runner.service.js timeoutFor: 60 s
 // for a file tool): past this it ends with what it found so far and says so, instead of the AI being told "the desktop
@@ -798,12 +809,16 @@ const tools = {
   run_code(root, { language = "bash", code = "", timeout_seconds, __chat, __call }) {
     if (!String(code).trim()) return Promise.resolve("Error: code is empty");
     const lang = String(language).toLowerCase();
-    if (lang === "bash" || lang === "shell" || lang === "sh" || lang === "powershell") return tools.execute_terminal_command(root, { command: code, timeout_seconds, __chat, __call });
+    // (a background command it starts is named on the step's own args, see execute_terminal_command: handed on to this step's)
+    const outer = arguments[1];
+    const named = (inner) => (text) => { if (inner.__startedJob && outer) outer.__startedJob = inner.__startedJob; return text; };
+    if (lang === "bash" || lang === "shell" || lang === "sh" || lang === "powershell") { const inner = { command: code, timeout_seconds, __chat, __call }; return tools.execute_terminal_command(root, inner).then(named(inner)); }
     const ext = lang === "python" ? "py" : "js";
     const file = path.join(require("node:os").tmpdir(), `classgrid-run-${Date.now()}.${ext}`);
     fs.writeFileSync(file, String(code), "utf8");
     const runner = lang === "python" ? (process.platform === "win32" ? "python" : "python3") : "node";
-    return tools.execute_terminal_command(root, { command: `${runner} "${file}"`, timeout_seconds, __chat, __call }).finally(() => fs.rm(file, { force: true }, () => {}));
+    const inner = { command: `${runner} "${file}"`, timeout_seconds, __chat, __call };
+    return tools.execute_terminal_command(root, inner).then(named(inner)).finally(() => fs.rm(file, { force: true }, () => {}));
   },
 
   // A command in the project folder (PowerShell on Windows). The AI waits for it in the foreground for timeout_seconds
@@ -833,12 +848,15 @@ const tools = {
         moved = true;
         clearTimeout(toBackground);
         if (callId) foreground.delete(callId);
-        const id = `job${jobs.size + 1}-${Date.now().toString(36).slice(-4)}`;
+        const id = newJobId();
         job.id = id;
         job.chat = arguments[1] && arguments[1].__chat;
         job.movedAt = Date.now();
         job.startedBy = byUser ? "user" : "wait";
         job.waitedSeconds = byUser ? null : waitS;
+        // (the step's reply says which background command it started as a field of its own, runTool: the server keeps
+        // which app has it from that, never from the command's printed text)
+        if (arguments[1]) arguments[1].__startedJob = id;
         jobs.set(id, job);
         jobChanged(job);
         resolve(`${cap(job.log.trim()) || "(no output yet)"}\n[${byUser ? "The user moved this command to the background while it was still running" : `Still running after ${waitS} seconds`}, so it keeps running in the background as job_id ${id}. Wait for it to finish with check_background_command (job_id "${id}", wait_seconds up to 120), or stop it with stop_background_command.]`);
@@ -855,7 +873,7 @@ const tools = {
     if (!command) return "Error: command is empty";
     const blocked = blockedByHooks(root, command);
     if (blocked) return `Error: this project's hooks block commands containing "${blocked}" (.classgrid/hooks.json), so it didn't run.`;
-    const id = `job${jobs.size + 1}-${Date.now().toString(36).slice(-4)}`;
+    const id = newJobId();
     const proc = shellSpawn(String(command), root, shell);
     const job = {
       id, proc, command: String(command), log: "", startedAt: Date.now(), exitCode: null, chat: arguments[1] && arguments[1].__chat,
@@ -868,6 +886,7 @@ const tools = {
     // (a command that could not start at all: it is over, not "running" for ever in the list)
     proc.on("error", (err) => { if (!jobRunning(job)) return; job.exitCode = -1; add(`${err.message}\n`); jobEnded(job); });
     jobs.set(id, job);
+    if (arguments[1]) arguments[1].__startedJob = id; // (named on the step's reply: runTool)
     jobChanged(job);
     return `Started in the background on the user's computer. job_id: ${id}. Check it with check_background_command.`;
   },
@@ -1300,7 +1319,7 @@ function jobDone(job) {
   // At once, the moment it ends (a chat whose AI is waiting on it with check_background_command gets the result there)
   if (job.reported || job.watching) return;
   // (stoppedByUser: the person pressed Stop in the Background work list. The one that started the command is told so.)
-  const note = { jobId: job.id, chat: job.chat, command: job.command.slice(0, 1000), exitCode: job.exitCode, seconds, output: cap(job.log.slice(-6000).trim()), ...(job.stoppedBy === "user" ? { stoppedByUser: true } : {}) };
+  const note = { jobId: job.id, chat: job.chat, command: job.command.slice(0, 1000), exitCode: job.exitCode, seconds, output: cap(job.log.slice(-6000).trim()), appId: APP_ID, ...(job.stoppedBy === "user" ? { stoppedByUser: true } : {}) };
   const bySocket = () => { if (socket) socket.emit("local-job-done", note); };
   if (!currentToken || typeof fetch !== "function") return bySocket();
   fetch(`${API}/api/ai/local-job-done`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${currentToken}` }, body: JSON.stringify(note) })
@@ -1321,7 +1340,7 @@ function connect(token) {
   if (!token) return;
   let deviceId = null;
   try { deviceId = typeof identity.deviceId === "function" ? identity.deviceId() : identity.deviceId; } catch { deviceId = null; }
-  socket = io(API, { auth: { token, runner: true, ...(deviceId ? { deviceId } : {}), ...(identity.app ? { app: identity.app } : {}), ...(typeof windowOpen === "boolean" ? { windowOpen } : {}) }, transports: ["websocket"], reconnection: true });
+  socket = io(API, { auth: { token, runner: true, appId: APP_ID, ...(deviceId ? { deviceId } : {}), ...(identity.app ? { app: identity.app } : {}), ...(typeof windowOpen === "boolean" ? { windowOpen } : {}) }, transports: ["websocket"], reconnection: true });
   socket.on("connect", () => {
     console.log("[runner] connected to", API);
     // (a reconnect sends the window as it is now: the connection's own auth has the one from when it was made)
@@ -1692,7 +1711,12 @@ async function runTool(req) {
   const counts = req?.tool !== "ping" && !SCREEN_TOOLS.has(req?.tool);
   if (counts) { stepsRunning++; try { onActivity?.(); } catch { /* the listener's own problem */ } }
   try {
-    const r = await runToolStep(req);
+    const args = { ...req?.args };
+    delete args.__startedJob;
+    const done = await runToolStep({ ...req, args });
+    // (which app answered, and the background command this step started here, if it did: see APP_ID)
+    const started = args.__startedJob;
+    const r = done && typeof done === "object" ? { ...done, appId: APP_ID, ...(started ? { startedJobId: String(started) } : {}) } : done;
     // Unread peer messages go only to the main AI of the answer on this screen: the chat screen says so with
     // `peer: true` on the steps of its own answer that are not a helper's. A helper's step, another chat's step, a
     // woken or WhatsApp task's step and anything asked over the socket never carry it. (In 1.0.48 every step did: a

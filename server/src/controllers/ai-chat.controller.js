@@ -9685,6 +9685,9 @@ export const turnStop = async (req, res) => {
 export const localJobDone = async (req, res) => {
     const b = req.body || {};
     if (!b.chat || !b.jobId) return res.status(400).json({ error: "chat and jobId are needed" });
+    // (the app that reports a command's end is the one that has it: the chat's check of it goes to that app)
+    const { noteJobOwner } = await import("../services/local-runner.service.js");
+    noteJobOwner(String(req.user?.id), String(b.jobId), b.appId);
     const { onLocalJobDone } = await import("../services/chat-wake.service.js");
     onLocalJobDone(String(req.user?.id), {
         chat: String(b.chat), jobId: String(b.jobId), command: String(b.command || "").slice(0, 1000),
