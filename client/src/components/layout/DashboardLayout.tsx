@@ -153,9 +153,6 @@ function DashboardSwitcher({ mainRole, additionalRoles }: { mainRole: string; ad
 
   const dashboards = getAccessibleDashboards(mainRole, additionalRoles);
 
-  // Only render if user has 2+ distinct dashboards
-  if (dashboards.length < 2) return null;
-
   // Close on outside click
   useEffect(() => {
     const handler = (e: MouseEvent) => {
@@ -164,6 +161,10 @@ function DashboardSwitcher({ mainRole, additionalRoles }: { mainRole: string; ad
     document.addEventListener("mousedown", handler);
     return () => document.removeEventListener("mousedown", handler);
   }, []);
+
+  // Only render if user has 2+ distinct dashboards (after every hook: a hook below a return breaks the page
+  // when the number of dashboards changes)
+  if (dashboards.length < 2) return null;
 
   return (
     <div className="relative" ref={ref}>

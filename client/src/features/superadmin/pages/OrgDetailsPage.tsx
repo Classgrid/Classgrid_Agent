@@ -129,21 +129,9 @@ export function OrgDetailsPage() {
     [organizationName],
   );
 
-  if (!orgId) {
-    return (
-      <main className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
-        <Alert variant="destructive" className="px-4 py-3">
-          <AlertCircle aria-hidden="true" />
-          <AlertTitle>Organization ID is missing</AlertTitle>
-          <AlertDescription>Please navigate here from the Organizations or Domains list. Direct links without the internal ID are not supported yet.</AlertDescription>
-        </Alert>
-      </main>
-    );
-  }
-
   useEffect(() => {
     const socket = getSocket();
-    if (!socket) return;
+    if (!socket || !orgId) return;
     
     const handleUpdate = (data: { orgId: string }) => {
       if (data?.orgId === orgId) {
@@ -156,6 +144,18 @@ export function OrgDetailsPage() {
       socket.off("superadmin:org_updated", handleUpdate);
     };
   }, [orgId, controlCenter]);
+
+  if (!orgId) {
+    return (
+      <main className="mx-auto w-full max-w-7xl p-4 sm:p-6 lg:p-8">
+        <Alert variant="destructive" className="px-4 py-3">
+          <AlertCircle aria-hidden="true" />
+          <AlertTitle>Organization ID is missing</AlertTitle>
+          <AlertDescription>Please navigate here from the Organizations or Domains list. Direct links without the internal ID are not supported yet.</AlertDescription>
+        </Alert>
+      </main>
+    );
+  }
 
   return (
     <main className="mx-auto w-full max-w-[1500px] space-y-6 p-4 pb-12 sm:p-6 lg:p-8">

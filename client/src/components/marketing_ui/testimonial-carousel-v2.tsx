@@ -201,9 +201,6 @@ export default function TestimonialCarouselV2({
   autoPlayInterval?: number;
 }) {
   const data = (testimonials && testimonials.length > 0 ? testimonials : []).filter(Boolean);
-  if (!data.length && !useFallbackContent) return null;
-  if (!data.length) return null;
-
   const [current, setCurrent] = useState(0);
   const [direction, setDirection] = useState(1);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -237,6 +234,9 @@ export default function TestimonialCarouselV2({
       if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [total, autoPlayInterval, goNext]);
+
+  if (!data.length && !useFallbackContent) return null;
+  if (!data.length) return null;
 
   return (
     <div className="relative w-full max-w-[900px] mx-auto">
