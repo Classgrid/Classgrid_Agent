@@ -540,16 +540,14 @@ function SheetView({ url }: { url: string }) {
     return () => { off = true; };
   }, [url]);
 
-  if (failed) return <Centered><p className="text-sm text-muted-foreground">This sheet couldn't be shown. Open it with your computer's app instead.</p></Centered>;
-  if (!book) return <Centered><Spinner className="size-5" /></Centered>;
-  const name = book.names[sheet] ?? "";
-  const rows = book.rows[name] || [];
-  const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
-  const letter = (i: number) => { let s = ""; for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
-  
+  // Every hook is called before the two returns below: a hook after them ran only once the sheet had loaded,
+  // and React stops the whole app when a later render calls more hooks than the one before.
+  const name = book?.names[sheet] ?? "";
+  const rows = book?.rows[name] || [];
   const boxRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: 800, row: 29 });
   const some = rows.length > 100;
+  const shown = !!book && !failed;
   useLayoutEffect(() => {
     const box = boxRef.current;
     if (!box || !some) return;
@@ -570,7 +568,12 @@ function SheetView({ url }: { url: string }) {
     const watch = new ResizeObserver(later);
     watch.observe(box);
     return () => { box.removeEventListener("scroll", later); watch.disconnect(); if (frame) cancelAnimationFrame(frame); };
-  }, [some, rows.length]);
+  }, [some, rows.length, shown]);
+
+  if (failed) return <Centered><p className="text-sm text-muted-foreground">This sheet couldn't be shown. Open it with your computer's app instead.</p></Centered>;
+  if (!book) return <Centered><Spinner className="size-5" /></Centered>;
+  const cols = rows.reduce((n, r) => Math.max(n, r.length), 0);
+  const letter = (i: number) => { let s = ""; for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s; return s; };
 
   const first = some ? Math.max(0, Math.floor(view.top / view.row) - 20) : 0;
   const last = some ? Math.min(rows.length, Math.ceil((view.top + view.height) / view.row) + 20) : rows.length;
