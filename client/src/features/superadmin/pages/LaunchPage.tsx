@@ -223,7 +223,7 @@ export function LaunchPage() {
     finally { setSaving(null); }
   };
 
-  const people = useMemo(() => (data?.waitlist.people || []).filter((p) => filter === "all" || p.status === filter), [data, filter]);
+  const declinePicked = async () => { if (!picked.size) return; if (!confirm(`Are you sure you want to decline and remove ${picked.size} people? They will be emailed.`)) return; setSaving("decline"); try { const r = await apiClient.post<Launch & { declined: number }>("/api/super-admin/launch/decline", { ids: [...picked] }); fill(r.data); setPicked(new Set()); toast.success(r.data.declined ? `${r.data.declined} ${r.data.declined === 1 ? "person was" : "people were"} declined and emailed.` : "They were already processed."); } catch (e) { toast.error(errText(e, "Could not decline people. Please try again.")); } finally { setSaving(null); } }; const people = useMemo(() => (data?.waitlist.people || []).filter((p) => filter === "all" || p.status === filter), [data, filter]);
   // (only people still waiting can be picked; a pick that is no longer waiting is dropped)
   const waitingShown = useMemo(() => people.filter((p) => p.status === "waiting"), [people]);
   useEffect(() => {
@@ -381,7 +381,7 @@ export function LaunchPage() {
             tabs={[
               { id: "waiting", label: `Waiting ${data.waitlist.waiting.toLocaleString()}` },
               { id: "let_in", label: `Let in ${data.waitlist.letIn.toLocaleString()}` },
-              { id: "joined", label: `Signed up ${data.waitlist.joined.toLocaleString()}` },
+              { id: "joined", label: `Signed up ${data.waitlist.joined.toLocaleString()}` }, { id: "declined", label: "Declined" },
               { id: "all", label: "Everyone" },
             ]}
             activeId={filter}
@@ -392,9 +392,7 @@ export function LaunchPage() {
             <div className="flex items-center gap-2">
               <span className="whitespace-nowrap text-sm text-muted-foreground">{picked.size} picked</span>
               <Button size="sm" variant="ghost" disabled={saving === "letin"} onClick={() => setPicked(new Set())}>Clear</Button>
-              <Button size="sm" disabled={saving === "letin"} onClick={() => void letInPicked()}>
-                {saving === "letin" && <Spinner className="mr-2 size-3.5" />}Let in {picked.size === 1 ? "this person" : `these ${picked.size}`}
-              </Button>
+              <Button size="sm" variant="outline" className="text-destructive hover:text-destructive" disabled={saving === "letin" || saving === "decline"} onClick={() => void declinePicked()}>{saving === "decline" && <Spinner className="mr-2 size-3.5" />}Decline</Button><Button size="sm" disabled={saving === "letin" || saving === "decline"} onClick={() => void letInPicked()}>{saving === "letin" && <Spinner className="mr-2 size-3.5" />}Let in {picked.size === 1 ? "this person" : `these ${picked.size}`}</Button>
             </div>
           ) : (
             <div className="flex items-center gap-2">
@@ -442,7 +440,7 @@ export function LaunchPage() {
                   <TableCell className="text-right tabular-nums text-muted-foreground">{p.tries}</TableCell>
                   <TableCell className="text-muted-foreground">{when(p.createdAt)}</TableCell>
                   <TableCell className="pr-5 text-right sm:pr-6">
-                    <Badge variant={p.status === "waiting" ? "warning" : p.status === "let_in" ? "info" : "success"}>{p.status === "waiting" ? "Waiting" : p.status === "let_in" ? `Let in ${when(p.let_in_at)}` : `Signed up ${when(p.joined_at)}`}</Badge>
+                    <Badge variant={p.status === "waiting" ? "warning" : p.status === "let_in" ? "info" : p.status === "declined" ? "destructive" : "success"}>{p.status === "waiting" ? "Waiting" : p.status === "let_in" ? `Let in ${when(p.let_in_at)}` : p.status === "declined" ? "Declined" : `Signed up ${when(p.joined_at)}`}</Badge>
                   </TableCell>
                 </TableRow>
               ))}
@@ -553,3 +551,8 @@ export function LaunchPage() {
 }
 
 export default LaunchPage;
+
+
+
+
+

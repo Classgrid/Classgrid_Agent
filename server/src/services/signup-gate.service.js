@@ -163,6 +163,26 @@ export async function letInPeople(ids) {
     return letInRows(rows);
 }
 
+/**
+ * Declines the people picked on the Launch page: marks them declined and emails them. Answers how many were declined.
+ */
+export async function declinePeople(ids) {
+    const list = [...new Set((Array.isArray(ids) ? ids : []).map(String))].filter((id) => /^[0-9a-f]{24}$/i.test(id)).slice(0, 1000);
+    if (!list.length) return 0;
+    const rows = await SignupWaitlist.find({ _id: { $in: list }, status: "waiting" }).select("_id email name").lean();
+    if (!rows.length) return 0;
+    
+    let moved = 0;
+    for (const r of rows) {
+        const done = await SignupWaitlist.updateOne({ _id: r._id, status: "waiting" }, { $set: { status: "declined" } });
+        if (!done.modifiedCount) continue;
+        moved++;
+        declineEmail(r).catch((err) => console.error("[signup-gate] decline email:", err?.message || err));
+    }
+    launchChanged();
+    return moved;
+}
+
 async function letInRows(next) {
     if (!next.length) return 0;
     const now = new Date();
@@ -269,8 +289,32 @@ async function letInEmail({ email, name, createdAt, invite }) {
         text: `${first ? `Hi ${first},` : "Hi,"}\n\nGood news: there's now room for you on Classgrid, and you can make your account.\n\nWhy you're getting this email: On ${tried}, you tried to sign up for Classgrid. Because of our launch, all the places for new accounts were taken at that moment, so we put you on the waitlist. Your turn has now come.\n\nHow to sign up:\n${invite ? `- Open the link below. Your email (${email}) is already confirmed and your name is already filled in, so there's no new code to enter.\n- Choose a password and add your WhatsApp number, age and role, and you're in.\n- On a phone with the Classgrid app, the link opens the app. It is only for you and works for ${INVITE_DAYS} days.` : `- Open Classgrid and sign up with ${email}. Google, GitHub or an email code all work, as long as it's this email address.\n- Your place is kept for this address, so it works even if sign-ups fill up again for others.`}\n\nMake my account: ${link}\n\nWelcome to Classgrid,\nThe Classgrid team`,
     });
 }
+/** Sent when a person is declined from the waitlist */
+async function declineEmail({ email, name }) {
+    const [{ sendEmail }, { baseTemplate }] = await Promise.all([import("./aws-ses.service.js"), import("./email-templates.service.js")]);
+    const first = firstName(name);
+    const hello = first ? `Hi ${escHtml(first)},` : "Hi,";
+    await sendEmail({
+        fromName: "Classgrid",
+        fromEmail: "hello@classgrid.in",
+        to: email,
+        subject: "Update on your Classgrid waitlist status",
+        html: baseTemplate({
+            title: "Waitlist Update",
+            content:
+                `<h2 style="font-size:20px">Update on your waitlist status</h2>` +
+                `<p>${hello}</p>` +
+                `<p>Thank you for your interest in Classgrid. We are currently experiencing high demand and are strictly limiting new accounts to ensure a fast and reliable experience for our active users.</p>` +
+                `<p>Unfortunately, we are unable to offer you an account at this time, and we have removed your email from the waitlist.</p>` +
+                `<p>We appreciate your understanding.</p>` +
+                `<p>Best regards,<br>The Classgrid team</p>`,
+        }),
+        text: `${first ? `Hi ${first},` : "Hi,"}\n\nThank you for your interest in Classgrid. We are currently experiencing high demand and are strictly limiting new accounts to ensure a fast and reliable experience for our active users.\n\nUnfortunately, we are unable to offer you an account at this time, and we have removed your email from the waitlist.\n\nWe appreciate your understanding.\n\nBest regards,\nThe Classgrid team`,
+    });
+}
+
 /** For a test send from a script (both emails, to one address) */
-export const waitlistEmails = { waitlistEmail, letInEmail };
+export const waitlistEmails = { waitlistEmail, letInEmail, declineEmail };
 
 /** The Launch page's numbers: the window now, the waitlist, and the month's Claude spend */
 export async function launchOverview() {

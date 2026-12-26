@@ -9,7 +9,7 @@ import LaunchSettings from "../../models/LaunchSettings.js";
 import PlanConfig from "../../models/PlanConfig.js";
 import AdminAuditLog from "../../models/AdminAuditLog.js";
 import { forgetPlans } from "../../services/plan-limits.service.js";
-import { forgetLaunchSettings, launchChanged, launchOverview, letInPeople, letNextIn } from "../../services/signup-gate.service.js";
+import { forgetLaunchSettings, launchChanged, launchOverview, letInPeople, letNextIn, declinePeople } from "../../services/signup-gate.service.js";
 
 async function overview() {
     const [data, free, planCost] = await Promise.all([
@@ -118,6 +118,20 @@ export const updateLaunch = async (req, res) => {
     } catch (error) {
         console.error("[updateLaunch]", error);
         res.status(500).json({ success: false, message: "Server error saving the launch settings." });
+    }
+};
+
+export const declineFromWaitlist = async (req, res) => {
+    try {
+        if (!Array.isArray(req.body?.ids) || !req.body.ids.length) {
+            return res.status(400).json({ success: false, message: "Pick the people to decline." });
+        }
+        const done = await declinePeople(req.body.ids);
+        audit(req, "launch.decline", { picked: req.body.ids.length, declined: done });
+        return res.json({ success: true, declined: done, ...(await overview()) });
+    } catch (error) {
+        console.error("[declineFromWaitlist]", error);
+        res.status(500).json({ success: false, message: "Server error declining people." });
     }
 };
 
