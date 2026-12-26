@@ -79,8 +79,13 @@ let socket: Socket | null = null;
 // as the page was open, and the rescue server holds no live voice line: every voice talk after that went turn by
 // turn with the read-aloud player until the app was reloaded (owner, 2026-12-26: "it was working, my network went,
 // then it shows that aloud on every message"). So while the connection is on the rescue server the main one is asked
-// every few seconds, and once it answers the connection moves back to it.
-const MAIN_CHECK_MS = 8000;
+// at once and then every two seconds, and once it answers the connection moves back to it. (Every 8 seconds with the
+// first asking after 8: a voice talk waited 10 to 17 seconds for its line after a blip of the network; 2026-12-26.)
+const MAIN_CHECK_MS = 2000;
+// (a main server that answers its health route while this connection cannot reach it, as behind some proxies: after
+// three moves back in a minute that did not hold, it is asked only this often)
+const MAIN_CHECK_SLOW_MS = 8000;
+let movedBack: number[] = [];
 let mainCheck: ReturnType<typeof setInterval> | null = null;
 const stopMainCheck = () => {
   if (mainCheck) { clearInterval(mainCheck); mainCheck = null; }
@@ -97,7 +102,9 @@ async function mainAnswers(): Promise<boolean> {
 function backToMainWhenUp(s: Socket) {
   if (mainCheck) return;
   let asking = false;
-  mainCheck = setInterval(async () => {
+  movedBack = movedBack.filter((at) => Date.now() - at < 60_000);
+  const flapping = movedBack.length >= 3;
+  const check = async () => {
     if (socket !== s || s.io.opts.path !== RESCUE_SOCKET_PATH) { stopMainCheck(); return; }
     // (not connected: it is still looking for a server, and connect_error tries both in turn)
     if (!s.connected || asking) return;
@@ -108,11 +115,14 @@ function backToMainWhenUp(s: Socket) {
     stopMainCheck();
     // (it answered: not held as down for the rest of its 30 seconds, which kept the live voice line from opening)
     markMainUp();
+    movedBack.push(Date.now());
     console.warn("🔁 Socket.io going back to the main server");
     s.io.opts.path = "/socket.io";
     s.disconnect();
     s.connect();
-  }, MAIN_CHECK_MS);
+  };
+  mainCheck = setInterval(check, flapping ? MAIN_CHECK_SLOW_MS : MAIN_CHECK_MS);
+  if (!flapping) void check();
 }
 
 /**
@@ -132,7 +142,9 @@ export function connectSocket(token: string): Socket {
     reconnection: true,
     reconnectionAttempts: Infinity,   // NEVER give up reconnecting
     reconnectionDelay: 1000,
-    reconnectionDelayMax: 5000,
+    // (3 s, was 5 s: a voice talk waits for this connection after every drop; owner, 2026-12-26. The 20 seconds one
+    // attempt may take stay: a slow network needs them, and the talk waits for its line however long it takes)
+    reconnectionDelayMax: 3000,
     timeout: 20000,
   });
 
@@ -165,7 +177,7 @@ export function connectSocket(token: string): Socket {
   socket.on("disconnect", (reason) => {
     console.warn("🔌 Socket.io disconnected:", reason);
     // Closed by the server: the library does not come back by itself from this one
-    if (reason === "io server disconnect") setTimeout(() => { if (socket && !socket.connected && !socket.active) socket.connect(); }, 5000);
+    if (reason === "io server disconnect") setTimeout(() => { if (socket && !socket.connected && !socket.active) socket.connect(); }, 1000);
   });
 
   return socket;

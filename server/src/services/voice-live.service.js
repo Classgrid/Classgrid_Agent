@@ -21,6 +21,10 @@
 //                    voice:set    { sessionId?, model?, voice?, language?, speak? }   a choice changed in the talk
 //                    voice:barge  the person stopped the answer by hand
 //                    voice:stop   the talk is over
+//                    voice:ping   ack { ok, live }   "is this line still there?". The connection's own check waits a
+//                                 day (socket.service.js), so an app whose connection died without a word would
+//                                 hold a dead line for open; the ack `ping: true` of voice:start says this server
+//                                 answers, and the app then asks every few seconds
 //   server → phone   voice:event  one object, `type`:
 //                      the turn's own (as the POST's stream: session, heard, notice, text, audio, tool, done, error),
 //                      each with `turn` (the turn's number in this talk), then { type: "end", turn }
@@ -55,6 +59,13 @@
 //   server → phone   voice:event  handoff { id, request, chat, queued? }   send this into the open chat
 //                                 stop_work { id, chat }                  the person asked to stop the chat's work
 // None of these exist for a phone that does not send `desktop: true`: its talk is exactly as before.
+//
+// One talk over several lines (owner, 2026-12-26: a line that drops must never end voice to voice; the app waits for
+// a new line and goes on). A desktop talk names itself (`voice:start { talk }`, the same id for every line of the
+// talk), and what the talk knows that is in no chat (what was said, the work it handed over whose end is still to be
+// told, notes waiting to be said) is kept in Redis for half an hour under that id: the line that comes after a drop
+// or a server restart goes on from it. Without it the talking model forgot the talk at every drop, and the end of
+// work handed over before the drop was never said (a new line took no note for work it had not handed over).
 //
 // An app that pauses its own voice (owner, 2026-12-25: "the voice gets cut when I have not said anything", "speaking
 // to interrupt does not work while the sound is playing"). A computer's microphone hears its speakers, and from here
@@ -135,6 +146,38 @@ async function takeLiveTicket(id) {
     try { return raw ? JSON.parse(raw) : null; } catch { return null; }
 }
 
+const TALK_TTL_S = 30 * 60; // what a talk knows is kept this long for the line that comes after a drop
+const TALK_KEEP_EVERY_MS = 10 * 60 * 1000;
+const TALK_ID = /^[\w-]{8,64}$/;
+const talkKey = (userId, talk) => `voice:live:talk:${userId}:${talk}`;
+const HANDOFFS_OPEN_MOST = 5, NOTES_KEPT_MOST = 4, HANDED_KEPT_MOST = 20;
+
+/** What a talk knew, as it is read back (anything that is not of the right shape is left out). */
+export function cleanMemory(m) {
+    if (!m || typeof m !== "object") return null;
+    const count = (v, most) => Math.min(most, Math.max(0, Math.floor(Number(v)) || 0));
+    const list = (v) => (Array.isArray(v) ? v : []);
+    return {
+        recent: list(m.recent).filter((r) => r && (r.role === "user" || r.role === "assistant") && typeof r.content === "string")
+            .slice(-RECENT_KEPT).map((r) => ({ role: r.role, content: r.content.slice(0, MAX_HEARD_CHARS), ...(r.cut === true ? { cut: true } : {}) })),
+        handoffsOpen: count(m.handoffsOpen, HANDOFFS_OPEN_MOST),
+        approvalTold: m.approvalTold === true,
+        typedOpen: count(m.typedOpen, 3),
+        handed: list(m.handed).filter((h) => h && typeof h.request === "string" && Number.isFinite(h.at))
+            .slice(-HANDED_KEPT_MOST).map((h) => ({ request: h.request.slice(0, 4000), at: h.at, ...(Number.isFinite(h.endedAt) ? { endedAt: h.endedAt } : {}) })),
+        // (a note is kept with its mark "said once already and cut": read back without it, it could be said twice more)
+        notes: list(m.notes).map((n) => (typeof n === "string" ? { said: n, again: false } : n && typeof n.said === "string" ? { said: n.said, again: n.again === true } : null))
+            .filter((n) => n && n.said).slice(0, NOTES_KEPT_MOST).map((n) => ({ said: n.said.slice(0, MAX_HEARD_CHARS), again: n.again })),
+    };
+}
+// (Redis away: the line starts as a new talk, and nothing is kept; never a reason to refuse a line)
+async function readTalk(userId, talk) {
+    try { const raw = await redis.get(talkKey(userId, talk)); return raw ? cleanMemory(JSON.parse(raw)) : null; } catch { return null; }
+}
+function saveTalk(userId, talk, memory) {
+    try { Promise.resolve(redis.set(talkKey(userId, talk), JSON.stringify(memory), "EX", TALK_TTL_S)).catch(() => {}); } catch { /* not kept */ }
+}
+
 const words = (text) => String(text || "").toLowerCase().match(/[\p{L}\p{N}]+/gu) || [];
 /**
  * Whether what was heard is the answer's own voice coming back through the microphone: three words or more, nearly
@@ -213,9 +256,10 @@ async function realDeps() {
 
 /**
  * One live talk. `emit(event)` sends to the phone. Returns { audio(chunk), set(choices), barge(), hold(o), short(o), gate(o), close(reason) }.
- * `deps` are the real parts unless a test gives its own.
+ * `deps` are the real parts unless a test gives its own. `memory`: what an earlier line of the same desktop talk knew
+ * (cleanMemory); `remember(memory)`: called whenever that changes, to keep it for the line after this one.
  */
-export function createTalk({ emit, io = null, userId, issuedAtMs = null, website = false, choices = {}, deps, onClosed = null }) {
+export function createTalk({ emit, io = null, userId, issuedAtMs = null, website = false, choices = {}, deps, onClosed = null, memory = null, remember = null }) {
     let set = cleanChoices(choices);
     let turnNo = 0, closed = false;
     let running = null; // the turn that is being answered: { no, stop(), said }
@@ -341,6 +385,28 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     // Notes from the work lane wait for the person: never said while they speak, or before their words are answered
     // ({ said, again }: again = it was cut once before it was heard and is said one more time, never more)
     let notesWaiting = [], noteChained = false;
+    // This line comes after another one of the same talk (the connection dropped, the server restarted): it goes on
+    // from what that one knew
+    if (set.desktop && memory) {
+        recent.push(...memory.recent);
+        handoffsOpen = memory.handoffsOpen;
+        approvalTold = memory.approvalTold;
+        typedOpen = memory.typedOpen;
+        handedPast.push(...memory.handed);
+        notesWaiting = memory.notes.map((n) => ({ said: n.said, again: n.again === true }));
+    }
+    // (the note that is being said now: until its turn has ended it is in neither list, and a line that ends in that
+    // moment would keep a memory without it, so the next line would never say that the work ended)
+    let noteNow = null;
+    const keep = () => {
+        if (!set.desktop || !remember) return;
+        const notes = [...(noteNow && !noteNow.again ? [{ said: noteNow.said, again: true }] : []), ...notesWaiting.map((n) => ({ said: n.said, again: n.again === true }))];
+        try { remember({ recent: recent.slice(), handoffsOpen, approvalTold, typedOpen, handed: handedPast.slice(), notes }); } catch { /* not kept */ }
+    };
+    // (what is kept lasts half an hour from when it was last written: a talk that is quiet for longer writes it again,
+    // or a line that drops without a word after that would find nothing)
+    const keepTimer = set.desktop && remember ? setInterval(keep, TALK_KEEP_EVERY_MS) : null;
+    keepTimer?.unref?.();
     const personBusy = () => speaking || pending.length > 0 || (speechStartedAt && Date.now() - speechStartedAt < 10000);
     const drainNotes = () => {
         if (closed || !set.desktop || noteChained || !notesWaiting.length || running || personBusy()) return;
@@ -546,6 +612,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     });
     // (made now, so the first thing said is heard from its first word)
     wordsNow();
+    // (notes the line before this one had not said yet: said once the person's own words, which the app sends first
+    // when it kept any while it had no line, have had their moment)
+    if (notesWaiting.length) { const t = setTimeout(drainNotes, HOLD_WAIT_MS); t.unref?.(); }
 
     // note: a turn for an update from the desktop app's work lane (voice:note), not for words of the person's
     async function runTurn(no, heard, heardSeconds, heardAt, note = false) {
@@ -560,6 +629,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         let ended = false, onLineClose = null;
         const me = { no, stopped: false, stop() { if (ended) return; ended = true; cut = true; me.stopped = true; try { onLineClose?.(); } catch { /* the turn is over */ } } };
         running = me;
+        if (note) noteNow = note;
         const line = {
             refuse: (status, payload) => { if (!ended && !closed) emit({ type: "error", turn: no, status, ...payload }); },
             open() {},
@@ -570,7 +640,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 if (ended || closed) return;
                 if (event.type === "session" && event.sessionId) set.sessionId = String(event.sessionId);
                 if (event.type === "text" && typeof event.delta === "string") { lastSaid += event.delta; turnSaid += event.delta; }
-                if (event.type === "handoff" && set.desktop) { handoffsOpen += 1; approvalTold = false; }
+                if (event.type === "handoff" && set.desktop) { handoffsOpen += 1; approvalTold = false; keep(); }
                 // (the sound as base64: how long it plays, after what was sent before it. Raw 16-bit sound by its
                 // samples, a compressed sentence by its bit rate: "mp3_24000_48" is 48 thousand bits a second)
                 if (event.type === "audio" && typeof event.data === "string" && event.data) {
@@ -604,6 +674,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             try { voiceInput?.settle(); } catch (e) { console.error("[voice live] voice input not settled:", e.message); }
             line.end();
             if (running === me) running = null;
+            if (note && noteNow === note) noteNow = null;
             // (the desktop talking lane remembers this exchange itself: it is not in the chat. An answer the person
             // spoke over is marked so, as they may not have heard all of it. The mark is a field of its own, never
             // words inside the answer: the talking model copied those words into its next answer, and they were
@@ -614,6 +685,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
                 while (recent.length > RECENT_KEPT) recent.shift();
                 // (a note stopped before it was heard is said once more, after the person's turn)
                 if (note && cut && !note.again) notesWaiting.unshift({ said: note.said, again: true });
+                keep();
                 queueMicrotask(drainNotes);
             }
         }
@@ -624,7 +696,9 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         // (every end is a line in the log: an end nobody could see was read from the missing lines, 2026-12-26)
         log(`the line ends (${reason}) after ${Math.round((Date.now() - openedAt) / 1000)} s, ${turnNo} turns`);
         if (reason !== "stopped" && reason !== "disconnected") { try { emit({ type: "live_ended", reason }); } catch { /* the phone has gone */ } }
+        keep();
         closed = true;
+        clearInterval(keepTimer);
         clearTimeout(resumeTimer); clearTimeout(holdTimer);
         stopSoFar();
         sound = []; before = [];
@@ -726,6 +800,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
             }
             const said = noteText(kind, typeof detail === "string" ? detail : "", ofTyped);
             notesWaiting.push({ said, again: false });
+            keep();
             drainNotes();
             return true;
         },
@@ -733,6 +808,7 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
         typed() {
             if (closed || !set.desktop) return;
             typedOpen = Math.min(3, typedOpen + 1);
+            keep();
         },
         // An app that pauses its own voice has paused it: the person began to speak over it (bargeGate.ts). From here
         // on it is a pause like this server's own: their words drop the answer, no words and it plays on.
@@ -799,6 +875,10 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
 // read-aloud player. Only past LIVE_TALKS_MAX does the newest talk take the oldest one's line.
 export const LIVE_TALKS_MAX = 10;
 const talks = new Map(); // userId -> the person's live talks, oldest first
+// The newest line of each talk that names itself ("userId:talk id"). Only that line writes the talk's memory: an older
+// line of the same talk, whose connection died without a word and is held for open here until the network says so,
+// would write what it knew over what the newer line has learned since (and its hearing is paid for all that time).
+const talkLines = new Map();
 const liveTalksOf = (userId) => [...(talks.get(String(userId)) || [])].filter((t) => !t.closed);
 
 /**
@@ -820,24 +900,38 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
             const deps = given || await realDeps();
             const choices = cleanChoices(opts);
             if (!deps.sonicHears(choices.language)) return answer({ ok: false, code: "language" });
-            if (talk) talk.close("stopped");
             const userId = ticket.userId;
+            // (a desktop talk that names itself goes on from what its line before this one knew)
+            const talkId = choices.desktop && typeof opts?.talk === "string" && TALK_ID.test(opts.talk) ? opts.talk : "";
+            const talkKeyHere = talkId ? `${userId}:${talkId}` : "";
+            // (an older line of this same talk that is still held for open here ends now, before its memory is read)
+            if (talkKeyHere) { const older = talkLines.get(talkKeyHere); if (older && !older.closed) older.close("stopped"); }
+            const memory = talkId ? await readTalk(userId, talkId) : null;
+            // (the connection went away while this was read: a talk begun now would never be closed)
+            if (socket.disconnected === true) return answer({ ok: false, code: "gone" });
+            if (talk) talk.close("stopped");
             // (every line of the person's is taken: the oldest talk gives its line up)
             const open = liveTalksOf(userId);
             if (open.length >= LIVE_TALKS_MAX) open[0].close("replaced");
             const mine = createTalk({
                 emit, io, userId, issuedAtMs: ticket.issuedAtMs, website: ticket.website, choices, deps,
+                memory, remember: talkId ? (m) => { if (talkLines.get(talkKeyHere) === mine) saveTalk(userId, talkId, m); } : null,
                 onClosed: () => {
                     const theirs = talks.get(userId);
                     if (theirs) { theirs.delete(mine); if (!theirs.size) talks.delete(userId); }
                     if (talk === mine) talk = null;
+                    // (it stays the talk's newest line for a minute more: an answer that was cut by the end is still
+                    // written to the memory when its turn has unwound)
+                    if (talkKeyHere) { const t = setTimeout(() => { if (talkLines.get(talkKeyHere) === mine) talkLines.delete(talkKeyHere); }, 60000); t.unref?.(); }
                 },
             });
+            if (talkKeyHere) talkLines.set(talkKeyHere, mine);
             mine.socketId = socket.id;
             talk = mine;
             if (!talks.has(userId)) talks.set(userId, new Set());
             talks.get(userId).add(mine);
-            answer({ ok: true });
+            // (ping: this server answers voice:ping, so the app may hold a line that does not answer it for dead)
+            answer({ ok: true, ping: true });
         } catch (e) {
             console.error("[voice live] could not start:", e);
             answer({ ok: false, code: "live_unavailable" });
@@ -852,5 +946,6 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
     socket.on("voice:note", (o) => { talk?.note(o?.kind, o?.text, o?.typed === true); });
     socket.on("voice:typed", () => { talk?.typed(); });
     socket.on("voice:stop", () => { talk?.close("stopped"); });
+    socket.on("voice:ping", (ack) => { if (typeof ack === "function") ack({ ok: true, live: !!talk && !talk.closed }); });
     socket.on("disconnect", () => { talk?.close("disconnected"); });
 }

@@ -80,8 +80,16 @@ const setState = (next: ReadingState | null) => {
 const SELECTION_MARK = "#selected:";
 export const selectionReadingId = (messageId: string, text: string) => `${messageId}${SELECTION_MARK}${text}`;
 export const isSelectionReading = (readingId?: string | null) => !!readingId?.includes(SELECTION_MARK);
+/**
+ * Voice mode's own voice, in a talk that can have no live line at all (a language the line does not hear): the
+ * answer is spoken by this same engine, but it is the talk's voice, not the read-aloud player. It is never drawn as
+ * the player and the chat leaves no room for one (owner, 2026-12-26: read aloud is never shown in a voice talk).
+ */
+const VOICE_MARK = "#voice-mode";
+export const voiceReadingId = (messageId: string) => `${messageId}${VOICE_MARK}`;
+export const isVoiceReading = (readingId?: string | null) => !!readingId?.endsWith(VOICE_MARK);
 /** The answer a reading belongs to, whether all of it or selected words of it are read. */
-export const answerOfReading = (readingId: string) => readingId.split(SELECTION_MARK)[0] ?? readingId;
+export const answerOfReading = (readingId: string) => (readingId.endsWith(VOICE_MARK) ? readingId.slice(0, -VOICE_MARK.length) : readingId).split(SELECTION_MARK)[0] ?? readingId;
 
 export const getReading = () => state;
 export const subscribeReading = (listener: () => void) => {
@@ -93,7 +101,7 @@ export const subscribeReading = (listener: () => void) => {
 /** What the reading is doing now, or null when nothing is being read (the bar: it follows every moment of it). */
 export const useReading = () => useSyncExternalStore(subscribeReading, getReading, getReading);
 
-const readingOn = () => state !== null;
+const readingOn = () => state !== null && !isVoiceReading(state.messageId);
 /** Whether a reading is on: the chat leaves room for the bar. Changes only when a reading starts or is closed. */
 export const useReadingOn = () => useSyncExternalStore(subscribeReading, readingOn, readingOn);
 

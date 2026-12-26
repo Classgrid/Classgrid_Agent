@@ -10,6 +10,13 @@
 //   - a turn stopped while its checks were still running is told at once
 //   - a blocked account, a person who is gone, a language Sonic does not hear, hearing that failed: the line ends
 //   - the ticket: one use, this person's socket only
+//   - a desktop talk goes on over the line that comes after a drop: what was said, the work handed over whose end
+//     is still to be told and a note that was waiting are known to the new line; a talk that names no id, another
+//     talk's id and another person's are new talks; Redis away never refuses a line; a note that was being said when
+//     the line ended is said on the next line, once more and never a third time; an older line of the talk that is
+//     still held for open is ended by the new one and never writes over what the new one learned; a long quiet line
+//     writes what it knows again; a connection gone while the line was opening gets no talk
+//   - "is this line still there?" is answered
 //   - as fast as the owner's test page: the words go to the phone the moment they are heard, before the turn; the
 //     turn's checks are read while the person speaks and handed to the turn; the words so far are shown while a long
 //     sentence is said; a phone that plays the voice in pieces is told to the turn
@@ -20,11 +27,12 @@ import assert from "node:assert/strict";
 const store = new Map();
 mock.module("../src/config/redis.js", {
     defaultExport: {
-        set: async (k, v) => { store.set(k, v); return "OK"; },
+        set: async (k, v) => { if (store.down) throw new Error("redis is away"); store.set(k, v); return "OK"; },
+        get: async (k) => { if (store.down) throw new Error("redis is away"); return store.get(k) ?? null; },
         multi: () => { const ops = []; const m = { get: (k) => { ops.push(() => [null, store.get(k) ?? null]); return m; }, del: (k) => { ops.push(() => [null, store.delete(k) ? 1 : 0]); return m; }, exec: async () => ops.map((f) => f()) }; return m; },
     },
 });
-const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket, liveElsewhere, LIVE_TALKS_MAX } = await import("../src/services/voice-live.service.js");
+const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket, liveElsewhere, LIVE_TALKS_MAX, cleanMemory } = await import("../src/services/voice-live.service.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 100 ms of answer voice, as a voice turn sends it (24 kHz 16-bit as base64)
@@ -355,7 +363,7 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     const mine = socketOf("s1", "u1");
     registerVoiceLiveSocket(mine, { deps });
     const ticket = await makeLiveTicket({ userId: "u1", socketId: "s1", issuedAtMs: 5, website: false });
-    assert.deepEqual(await start(mine, { ticket, language: "en-IN" }), { ok: true });
+    assert.deepEqual(await start(mine, { ticket, language: "en-IN" }), { ok: true, ping: true });
     assert.deepEqual(await start(mine, { ticket, language: "en-IN" }), { ok: false, code: "bad_ticket" }, "a ticket is used once");
 
     const other = socketOf("s2", "u2");
@@ -376,7 +384,7 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     for (let i = 2; i <= LIVE_TALKS_MAX; i += 1) {
         const next = socketOf(`d${i}`, "u1");
         registerVoiceLiveSocket(next, { deps });
-        assert.deepEqual(await start(next, { ticket: await makeLiveTicket({ userId: "u1", socketId: `d${i}` }), language: "en-IN" }), { ok: true }, `talk ${i} of the same person starts`);
+        assert.deepEqual(await start(next, { ticket: await makeLiveTicket({ userId: "u1", socketId: `d${i}` }), language: "en-IN" }), { ok: true, ping: true }, `talk ${i} of the same person starts`);
         more.push(next);
     }
     assert.equal(ended(mine).length, 0, "the first talk keeps its line while nine more of the person's are open");
@@ -388,18 +396,18 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     // An eleventh talk takes the oldest one's line; that one has a line back only once one is free
     const eleventh = socketOf("d11", "u1");
     registerVoiceLiveSocket(eleventh, { deps });
-    assert.deepEqual(await start(eleventh, { ticket: await makeLiveTicket({ userId: "u1", socketId: "d11" }), language: "en-IN" }), { ok: true });
+    assert.deepEqual(await start(eleventh, { ticket: await makeLiveTicket({ userId: "u1", socketId: "d11" }), language: "en-IN" }), { ok: true, ping: true });
     assert.deepEqual(mine.emitted.at(-1), ["voice:event", { type: "live_ended", reason: "replaced" }], "the oldest talk is told its line was taken over");
     for (const s of more) assert.equal(ended(s).length, 0, "the other nine keep theirs");
     assert.equal(liveElsewhere("u1", "s1"), true, "the oldest talk asks to come back: every line is taken");
     more[0].fire("voice:stop");
     assert.equal(liveElsewhere("u1", "s1"), false, "one talk is over: the oldest one may have a line back");
-    assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "en-IN" }), { ok: true });
+    assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "en-IN" }), { ok: true, ping: true });
     assert.equal(ended(eleventh).length, 0, "and coming back takes nobody's line");
     // another person's talks are their own
     const stranger = socketOf("x1", "u2");
     registerVoiceLiveSocket(stranger, { deps });
-    assert.deepEqual(await start(stranger, { ticket: await makeLiveTicket({ userId: "u2", socketId: "x1" }), language: "en-IN" }), { ok: true });
+    assert.deepEqual(await start(stranger, { ticket: await makeLiveTicket({ userId: "u2", socketId: "x1" }), language: "en-IN" }), { ok: true, ping: true });
     assert.equal(ended(eleventh).length, 0);
     for (const s of [mine, eleventh, stranger, ...more]) s.fire("disconnect");
     assert.equal(liveElsewhere("u1", "new"), false, "every talk is over: no line is taken");
@@ -613,4 +621,230 @@ test("the live words cannot be had: the words so far come the slower way; ended 
     again.ears().onSpeechStart();
     assert.equal(words.opened[2].language, "hi-IN");
     again.talk.close();
+});
+
+// ── One talk over several lines ──
+const lineSocket = (id, userId) => {
+    const handlers = {};
+    return { id, userId, emitted: [], on: (name, fn) => { handlers[name] = fn; }, emit(name, e) { this.emitted.push([name, e]); }, fire: (name, ...args) => handlers[name]?.(...args), events() { return this.emitted.filter(([n]) => n === "voice:event").map(([, e]) => e); } };
+};
+// (each line has its own ears; the voice turn says one sentence, hands work over when asked to, and says a note)
+const linesWith = () => {
+    const ears = [], turns = [];
+    const api = { hang: false };
+    const deps = {
+        openEars: (handlers) => { ears.push(handlers); return { audio() {}, close() {} }; },
+        sonicHears: () => true, loadUser: async () => ({ _id: "u1" }), accessBlock: async () => null, voiceTurnInput: () => ({ settle() {} }),
+        answerVoiceTurn: async (turn, line) => {
+            turns.push(turn);
+            line.open();
+            line.write({ type: "heard", text: turn.body.text });
+            // (a note that is still being said: its turn ends only when the line does)
+            if (turn.note && api.hang) { await new Promise((resolve) => line.onClose(resolve)); return; }
+            if (/make the file/.test(turn.body.text)) { turn.handed.push({ request: "make the file", at: Date.now() }); line.write({ type: "handoff", id: `h${turns.length}`, request: "make the file", chat: "chat-1" }); }
+            line.write({ type: "text", delta: turn.note ? "It's done." : "Okay." });
+            line.write({ type: "done" });
+            line.end();
+        },
+    };
+    const start = async (socket, opts) => { registerVoiceLiveSocket(socket, { deps }); return new Promise((resolve) => socket.fire("voice:start", { ticket: null, ...opts }, resolve)); };
+    const open = async (socket, opts = {}) => start(socket, { ticket: await makeLiveTicket({ userId: socket.userId, socketId: socket.id }), language: "en-IN", desktop: true, ...opts });
+    const say = async (text) => { const e = ears.at(-1); e.onSpeechStart(); e.onSpeechEnd(); e.onHeard(text); await sleep(30); };
+    return Object.assign(api, { deps, ears, turns, open, say });
+};
+
+test("a desktop talk goes on over the line that comes after a drop: what was said and the work handed over are known to it, and that work's end is said", async () => {
+    const t = linesWith();
+    const first = lineSocket("a1", "u1");
+    assert.deepEqual(await t.open(first, { talk: "talk-12345678" }), { ok: true, ping: true });
+    await t.say("please make the file");
+    assert.equal(t.turns.length, 1);
+    assert.ok(first.events().some((e) => e.type === "handoff"), "the work was handed over on the first line");
+    // the connection drops (a server restart is the same: the socket is gone, and what the talk knew is in Redis)
+    first.fire("disconnect");
+    const second = lineSocket("a2", "u1");
+    assert.deepEqual(await t.open(second, { talk: "talk-12345678" }), { ok: true, ping: true });
+    // the work ends while the new line is open: its end is said, though this line handed nothing over itself
+    second.fire("voice:note", { kind: "done", text: "The file is on the desktop." });
+    await sleep(30);
+    assert.equal(t.turns.length, 2, "the note is a turn of the talking model");
+    assert.equal(t.turns[1].note, true);
+    assert.match(t.turns[1].body.text, /the work you started for the user has finished/);
+    assert.deepEqual(t.turns[1].recent.map((r) => r.content), ["please make the file", "Okay."], "the talking model still knows what was said before the drop");
+    assert.equal(t.turns[1].handed.length, 1);
+    assert.ok(t.turns[1].handed[0].endedAt, "and the work it handed over is marked as ended");
+    assert.ok(second.events().some((e) => e.type === "text" && e.delta === "It's done."));
+    // once: a second note for the same work is refused, as on one line
+    second.fire("voice:note", { kind: "done", text: "again" });
+    await sleep(30);
+    assert.equal(t.turns.length, 2);
+    // a third line of the talk knows all of it, the note's turn too
+    second.fire("disconnect");
+    const third = lineSocket("a3", "u1");
+    await t.open(third, { talk: "talk-12345678" });
+    await t.say("thanks");
+    assert.equal(t.turns[2].recent.length, 4);
+    third.fire("disconnect");
+});
+
+test("a note that was waiting to be said when the line dropped is said on the next line", async () => {
+    const t = linesWith();
+    const first = lineSocket("b1", "u1");
+    await t.open(first, { talk: "talk-waiting-1" });
+    await t.say("please make the file");
+    // the person is speaking when the work ends: the note waits; then the line drops
+    t.ears.at(-1).onSpeechStart();
+    first.fire("voice:note", { kind: "done", text: "Made." });
+    await sleep(20);
+    assert.equal(t.turns.length, 1, "nothing is said over the person");
+    first.fire("disconnect");
+    const second = lineSocket("b2", "u1");
+    await t.open(second, { talk: "talk-waiting-1" });
+    await sleep(1700); // (after the moment left for words the app kept while it had no line)
+    assert.equal(t.turns.length, 2, "the new line says it");
+    assert.equal(t.turns[1].note, true);
+    second.fire("disconnect");
+});
+
+test("a line with no talk id, another talk's id or another person's is a new talk; Redis away never refuses a line", async () => {
+    const t = linesWith();
+    const first = lineSocket("c1", "u1");
+    await t.open(first, { talk: "talk-mine-0001" });
+    await t.say("please make the file");
+    first.fire("disconnect");
+    for (const [socket, opts, why] of [
+        [lineSocket("c2", "u1"), {}, "no talk id"],
+        [lineSocket("c3", "u1"), { talk: "talk-other-001" }, "another talk"],
+        [lineSocket("c4", "u2"), { talk: "talk-mine-0001" }, "another person"],
+        [lineSocket("c5", "u1"), { talk: "../../etc" }, "not an id"],
+        [lineSocket("c6", "u1"), { talk: "talk-mine-0001", desktop: undefined }, "a phone's talk"],
+    ]) {
+        const before = t.turns.length;
+        assert.equal((await t.open(socket, opts)).ok, true, why);
+        socket.fire("voice:note", { kind: "done", text: "x" });
+        await sleep(20);
+        assert.equal(t.turns.length, before, `${why}: no note is taken for work this talk did not hand over`);
+        socket.fire("disconnect");
+    }
+    store.down = true;
+    try {
+        // (the ticket itself needs Redis; the talk's memory must not)
+        const ticket = "t".repeat(24);
+        store.down = false; store.set(`voice:live:ticket:${ticket}`, JSON.stringify({ userId: "u1", socketId: "c7" })); store.down = true;
+        const socket = lineSocket("c7", "u1");
+        registerVoiceLiveSocket(socket, { deps: t.deps });
+        const multi = () => { const m = { get: () => m, del: () => m, exec: async () => [[null, store.get(`voice:live:ticket:${ticket}`)], [null, 1]] }; return m; };
+        const redis = (await import("../src/config/redis.js")).default;
+        const real = redis.multi;
+        redis.multi = multi;
+        try { assert.deepEqual(await new Promise((resolve) => socket.fire("voice:start", { ticket, language: "en-IN", desktop: true, talk: "talk-mine-0001" }, resolve)), { ok: true, ping: true }, "the line opens as a new talk"); } finally { redis.multi = real; }
+        await t.say("hello");
+        assert.deepEqual(t.turns.at(-1).recent, [], "with nothing known from before");
+        socket.fire("disconnect");
+    } finally { store.down = false; }
+});
+
+test("what a talk knew is read back clean", () => {
+    assert.equal(cleanMemory(null), null);
+    assert.equal(cleanMemory("x"), null);
+    const m = cleanMemory({ recent: [{ role: "user", content: "a" }, { role: "system", content: "b" }, { role: "assistant", content: "c", cut: true }, "junk", { role: "user" }], handoffsOpen: 99, approvalTold: "yes", typedOpen: -4, handed: [{ request: "r", at: 5, endedAt: 9 }, { request: 3, at: 1 }, { request: "q" }], notes: ["n", 4, ""] });
+    assert.deepEqual(m, { recent: [{ role: "user", content: "a" }, { role: "assistant", content: "c", cut: true }], handoffsOpen: 5, approvalTold: false, typedOpen: 0, handed: [{ request: "r", at: 5, endedAt: 9 }], notes: [{ said: "n", again: false }] });
+    // (a note is kept with its mark: said once already or not. What an older server kept, plain words, is read too)
+    assert.deepEqual(cleanMemory({ notes: ["old", { said: "cut once", again: true }, { said: "new" }, { said: 4 }, { again: true }, null, { said: "" }] }).notes, [{ said: "old", again: false }, { said: "cut once", again: true }, { said: "new", again: false }]);
+    assert.deepEqual(cleanMemory({}), { recent: [], handoffsOpen: 0, approvalTold: false, typedOpen: 0, handed: [], notes: [] });
+});
+
+test("a note that was being said when the line ended is said on the next line, once more and never a third time", async () => {
+    const t = linesWith();
+    const first = lineSocket("d1", "u1");
+    await t.open(first, { talk: "talk-saying-01" });
+    await t.say("please make the file");
+    // the work ends and its note is being said when the connection drops: it is in no list at that moment
+    t.hang = true;
+    first.fire("voice:note", { kind: "done", text: "Made." });
+    await sleep(30);
+    assert.equal(t.turns.length, 2, "the note's turn has begun");
+    first.fire("disconnect");
+    await sleep(20);
+    const second = lineSocket("d2", "u1");
+    await t.open(second, { talk: "talk-saying-01" });
+    await sleep(1700);
+    assert.equal(t.turns.length, 3, "the new line says the note the old one could not finish");
+    assert.equal(t.turns[2].note, true);
+    // it is cut again, the same way: twice is the most a note is said
+    second.fire("disconnect");
+    await sleep(20);
+    t.hang = false;
+    const third = lineSocket("d3", "u1");
+    await t.open(third, { talk: "talk-saying-01" });
+    await sleep(1700);
+    assert.equal(t.turns.length, 3, "a third line does not say it again");
+    third.fire("disconnect");
+});
+
+test("a new line of a talk ends the older one that is still held for open, and the older one never writes over what the new one learned", async () => {
+    const t = linesWith();
+    const first = lineSocket("e1", "u1");
+    await t.open(first, { talk: "talk-two-lines1" });
+    await t.say("one");
+    // the connection died without a word: this server still holds the first line for open when the app asks again
+    const second = lineSocket("e2", "u1");
+    assert.deepEqual(await t.open(second, { talk: "talk-two-lines1" }), { ok: true, ping: true });
+    assert.deepEqual(await new Promise((resolve) => first.fire("voice:ping", resolve)), { ok: true, live: false }, "the older line was ended");
+    assert.ok(!first.events().some((e) => e.type === "live_ended"), "without a word to the app: its talk goes on over the new line");
+    await t.say("two");
+    assert.deepEqual(t.turns.at(-1).recent.map((r) => r.content), ["one", "Okay."], "the new line knows what the older one heard");
+    // only now does the network tell the server that the first connection is gone
+    first.fire("disconnect");
+    second.fire("disconnect");
+    const third = lineSocket("e3", "u1");
+    await t.open(third, { talk: "talk-two-lines1" });
+    await t.say("three");
+    assert.deepEqual(t.turns.at(-1).recent.map((r) => r.content), ["one", "Okay.", "two", "Okay."], "nothing the newer line learned was lost");
+    third.fire("disconnect");
+});
+
+test("a line that stays open and quiet writes what the talk knows again, so a late drop still finds it", async () => {
+    const t = linesWith();
+    mock.timers.enable({ apis: ["setInterval"] });
+    try {
+        const first = lineSocket("f1", "u1");
+        await t.open(first, { talk: "talk-long-quiet" });
+        await t.say("one");
+        const key = [...store.keys()].find((k) => k.includes("talk-long-quiet"));
+        assert.ok(key, "what the talk knows is kept");
+        // (what was kept runs out after half an hour: here it is simply gone)
+        store.delete(key);
+        mock.timers.tick(10 * 60 * 1000);
+        assert.ok(store.has(key), "it is written again while the line lives");
+        assert.deepEqual(JSON.parse(store.get(key)).recent.map((r) => r.content), ["one", "Okay."]);
+        first.fire("disconnect");
+        store.delete(key);
+        mock.timers.tick(10 * 60 * 1000);
+        assert.ok(!store.has(key), "and no more once the line has ended");
+    } finally { mock.timers.reset(); }
+});
+
+test("a connection that went away while its line was opening gets no talk", async () => {
+    const t = linesWith();
+    const socket = lineSocket("g1", "u1");
+    const opening = t.open(socket, { talk: "talk-gone-0001" });
+    socket.disconnected = true;
+    assert.deepEqual(await opening, { ok: false, code: "gone" });
+    assert.equal(t.ears.length, 0, "no hearing was opened for it");
+    assert.deepEqual(await new Promise((resolve) => socket.fire("voice:ping", resolve)), { ok: true, live: false });
+});
+
+test("\"is this line still there?\" is answered, with and without a talk", async () => {
+    const t = linesWith();
+    const socket = lineSocket("p1", "u1");
+    registerVoiceLiveSocket(socket, { deps: t.deps });
+    assert.deepEqual(await new Promise((resolve) => socket.fire("voice:ping", resolve)), { ok: true, live: false });
+    await new Promise((resolve) => socket.fire("voice:start", { ticket: null }, resolve));
+    const open = lineSocket("p2", "u1");
+    await t.open(open);
+    assert.deepEqual(await new Promise((resolve) => open.fire("voice:ping", resolve)), { ok: true, live: true });
+    open.fire("voice:stop");
+    assert.deepEqual(await new Promise((resolve) => open.fire("voice:ping", resolve)), { ok: true, live: false });
+    open.fire("voice:ping"); // (an app that sends no ack function breaks nothing)
 });

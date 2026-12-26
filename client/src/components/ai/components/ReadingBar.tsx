@@ -6,6 +6,7 @@ import {
   ANSWER_FEEDBACK_SET,
   type AnswerFeedback,
   answerOfReading,
+  isVoiceReading,
   clockTime,
   closeReading,
   nextReadingSpeed,
@@ -73,7 +74,8 @@ export function ReadingBar({ className }: { className?: string }) {
     return () => window.removeEventListener(ANSWER_FEEDBACK_SET, onSet);
   }, []);
 
-  if (!reading) return null;
+  // (voice mode's own voice is not the player: the voice bar shows it)
+  if (!reading || isVoiceReading(reading.messageId)) return null;
 
   const { phase, positionMs, durationMs, complete, speed } = reading;
   const loading = phase === "loading";

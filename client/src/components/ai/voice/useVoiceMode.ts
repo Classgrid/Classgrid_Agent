@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { fetchWithRescue } from "@/lib/rescue";
-import { closeReading, getReading, selectionReadingId, startReading, subscribeReading } from "../reading";
+import { getSocket } from "@/lib/socketClient";
+import { closeReading, getReading, isVoiceReading, startReading, subscribeReading, voiceReadingId } from "../reading";
 import type { Mic, MicTurn } from "./mic";
 import { getSpeaksAnswers, getVoiceChoice, subscribeVoice, useVoiceChoice } from "./voiceChoice";
 import { getSpokenLanguage, subscribeSpokenLanguage } from "./voicePrefs";
@@ -9,6 +10,7 @@ import { openLiveVoice, type LiveEvent, type LiveVoice, type LiveWork } from "./
 import { createPcmPlayer, type PcmPlayer } from "./pcmPlayer";
 import { BargeGate } from "./bargeGate";
 import { unlockEditorSound } from "./editorSound";
+import { AwayKeep, FINAL_END, FINAL_NO, lineKeeper, pacedOut, type BackHow } from "./lineKeeper";
 
 /**
  * Voice to voice in the desktop app (owner, 2026-12-24), in two lanes of the one open chat:
@@ -27,9 +29,14 @@ import { unlockEditorSound } from "./editorSound";
  *    it with this computer's files, terminal and approval cards. The line is told how it goes, and when it ends the
  *    talking model gives a short spoken summary. The chat's own answer is never read aloud on top: one voice at a time.
  *
- * When the live line cannot be had (a language Sonic does not hear, the server refuses, the line drops), voice mode
- * goes on turn by turn without ending: one turn as a WAV -> /api/voice/transcribe -> the panel's own send -> the
- * answer read aloud (reading.ts) -> listen again. That way the chat's own answer is the spoken one.
+ * A line that is away for a moment (the connection dropped, the server restarts, Amazon's hearing failed, another
+ * talk of the person's has it, or it is not there yet when the talk begins) never turns the talk into turn by turn
+ * (owner, 2026-12-26: read aloud is never shown in a talk): the talk waits for it, keeps what is said in that time
+ * and sends it to the new line first (lineKeeper.ts), and the new line goes on from what the old one knew (the
+ * talk's own id, voice-live.service.js). Only when the server itself says the line cannot be had at all (a language
+ * Sonic does not hear, the day's voice minutes used up, signed out) does voice mode go on turn by turn: one turn as
+ * a WAV -> /api/voice/transcribe -> the panel's own send -> the answer spoken in the talk's own voice (reading.ts
+ * voiceReadingId: the same engine, never drawn as the read-aloud player) -> listen again.
  *
  * `step` numbers what voice mode is doing now: anything that finishes late looks at it first.
  */
@@ -126,15 +133,6 @@ const KEPT_FRAMES = 20; // the microphone's last 0.4 s while the voice plays: th
 const KEPT_CHECKING = 60; // ... and all of the moment in which a pause is being checked
 const TAIL_S = 0.1; // a stopped voice is still heard this long (the room, the microphone's own delay), and the sound card's delay more
 const HOLD_LOST_MS = 10_000; // the server never said what a pause was for (it does within 8 s): the voice plays on
-const BACK_FIRST_MS = 300; // a live line that is gone is asked for again at once (the asking waits for the connection),
-const BACK_EVERY_MS = 3_000; // ... then this often...
-const BACK_FOR_MS = 3 * 60_000; // ... for this long, and after that...
-const BACK_SLOW_MS = 15_000; // ... this often, for as long as the talk goes on
-// The server's own no that asking again does not change: a language the line does not hear, a limit, signed out.
-// Every other reason (the server could not be asked, "not_ready", one this app does not know) is asked again.
-const FINAL_NO = new Set(["language", "unavailable", "signed_out"]);
-// A line that ended for one of these is not asked for again: the language, signed out, a blocked account.
-const FINAL_END = new Set(["language", "signed_out", "not_allowed"]);
 const SILENCE = new Int16Array(320); // one 20 ms frame of nothing
 const DEV = import.meta.env.DEV;
 
@@ -274,6 +272,21 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   const airLeft = useRef(0); // frames in which a voice that has just ended is still heard
   const holding = useRef(false); // ... it was the person, and the server was told: it says whether there were words
   const holdTimer = useRef(0);
+  // The live line is away for a moment: the talk waits for it (lineKeeper.ts), never turn by turn
+  const away = useRef(false);
+  const awayHow = useRef<BackHow | undefined>(undefined); // (how it is asked for: politely when a newer talk took it)
+  const awayKeep = useRef(new AwayKeep()); // what is said in that time: it goes to the new line first
+  const drain = useRef<ReturnType<typeof pacedOut> | null>(null); // ... ahead of the microphone, at the pace the server takes
+  const talkId = useRef(""); // this talk's own id, the same for every line of it
+  const talkNo = useRef(0); // (counts the talks: what finishes late for a talk that is over looks at it)
+  const closedWhy = useRef(new WeakMap<LiveVoice, string>()); // a line that ended before the talk took it
+  // (work of the chat that ended in that time: the new line is told)
+  const awayNotes = useRef<{ kind: "done" | "failed" | "stopped" | "approval"; text?: string; typed?: boolean }[]>([]);
+  // The talk's first asking for a line is on its way (start): nothing else asks meanwhile. Two askings for one talk
+  // open two lines one after the other, the second ends the first on the server, and the talk was left holding the
+  // dead one with nobody asking.
+  const firstAsk = useRef(false);
+  const typedOwed = useRef(false); // (a message sent from the chat box in that time: the new line is told of it first)
 
   const go = useCallback((next: VoicePhase) => { phaseRef.current = next; setPhase(next); }, []);
   const setWayBoth = useCallback((next: VoiceWay) => { wayRef.current = next; setWay(next); }, []);
@@ -320,9 +333,11 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     const my = ++step.current;
     go("speaking");
     ownReading.current = true;
-    const result = await startReading(text, selectionReadingId(answer.id, "voice mode"));
+    const result = await startReading(text, voiceReadingId(answer.id));
     if (step.current !== my) return;
     ownReading.current = false;
+    // (heard to its end: nothing of it stays behind; a reading the person started meanwhile is theirs and stays)
+    if (isVoiceReading(getReading()?.messageId)) closeReading();
     if (!result.ok && !result.stopped) setNotice(result.message);
     quota();
     listen();
@@ -363,6 +378,12 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   }, [go, levels, listen, setMute]);
 
   // ── The live line ──
+  /** Sound for the line: behind what was kept while the line was away, as long as that is still going out. */
+  const out = useCallback((pcm: Int16Array, sure?: boolean) => {
+    const d = drain.current;
+    if (d?.active) d.add(pcm);
+    else live.current?.audio(pcm, sure);
+  }, []);
   const pack = useCallback((frame: Int16Array) => {
     if (!live.current?.open) return;
     let at = 0;
@@ -371,9 +392,9 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       pcm.current.set(frame.subarray(at, at + take), pcmFill.current);
       pcmFill.current += take;
       at += take;
-      if (pcmFill.current === PIECE_SAMPLES) { live.current.audio(pcm.current.slice()); pcmFill.current = 0; }
+      if (pcmFill.current === PIECE_SAMPLES) { out(pcm.current.slice()); pcmFill.current = 0; }
     }
-  }, []);
+  }, [out]);
 
   /** This app's pause of the voice is over: it was told what it was, or the voice was stopped. */
   const endHold = useCallback(() => {
@@ -398,8 +419,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     for (const k of frames) { all.set(k.pcm, at); at += k.pcm.length; }
     // (silence that was still waiting to go out would land after these words, in the middle of what is said)
     pcmFill.current = 0;
-    live.current?.audio(all, true);
-  }, []);
+    out(all, true);
+  }, [out]);
 
   /** One 20 ms frame of the microphone, with how loud it is. */
   const sendPiece = useCallback((frame: Int16Array, level: number) => {
@@ -411,6 +432,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       if (checking.current) { endHold(); voice?.resume(); }
       pcmFill.current = 0;
       kept.current = [];
+      // (the line is away: what the person says now is kept for it)
+      if (away.current && !mutedRef.current) awayKeep.current.add(frame, level);
       return;
     }
     // The voice is paused for the person and the server knows: the microphone goes out as it is
@@ -470,29 +493,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     g.paused(sounding ? tail : airLeft.current);
   }, [endHold, pack, sendKept]);
 
-  // The live line dropped with the connection (the server restarted): it is opened again by itself, see comeBack
-  const backTimer = useRef(0);
-  const comeBackRef = useRef<(how?: { slow?: boolean; back?: boolean }) => void>(() => undefined);
+  const comeBackRef = useRef<(how?: BackHow) => void>(() => undefined);
   const lastNo = useRef(""); // why the line was last not opened (liveVoice.ts onNo)
-  /** The live line is gone (or was never had): voice mode goes on turn by turn. */
-  const toTurns = useCallback((why: string) => {
-    live.current = null;
-    // (the line that was told of a chat-box message is gone: a new line is never asked to say that answer's end)
-    typedMsg.current = null;
-    endHold();
-    player.current?.stop();
-    if (phaseRef.current === "off") return;
-    if (DEV) console.info("[voice] turn by turn:", why);
-    setWayBoth("turns");
-    mic.current?.stream(null);
-    listen();
-    // Asked for again, whatever ended it (owner, 2026-12-26: "at not a single case it should happen now again"):
-    // the connection dropped, an older server ended it because nobody spoke, the hearing failed (slowly, Amazon
-    // needs a moment), a newer talk of the person's took it over (slowly, and it is given back only once that talk
-    // is over: `back`). Never: see FINAL_END.
-    if (FINAL_END.has(why)) return;
-    comeBackRef.current(why === "replaced" ? { slow: true, back: true } : why === "hearing_failed" ? { slow: true } : undefined);
-  }, [endHold, listen, setWayBoth]);
 
   const putSaid = useCallback((text: string) => {
     shownText.current = text;
@@ -537,6 +539,63 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     }, each);
     typing.current = { timer, full: `${base}${sentence}` };
   }, [putSaid, stopTyping]);
+
+  /** The server's own no (FINAL_NO, FINAL_END): this talk has no live line, and goes on turn by turn. */
+  const noLine = useCallback(() => {
+    away.current = false;
+    drain.current?.stop();
+    drain.current = null;
+    awayKeep.current.clear();
+    awayNotes.current = [];
+    if (phaseRef.current === "off") return;
+    setWayBoth("turns");
+    mic.current?.stream(null);
+    listen();
+  }, [listen, setWayBoth]);
+
+  /** The talk has no line at this moment and waits for it: the microphone goes on, kept for the line. */
+  const waitForLine = useCallback((opened: Mic, how?: BackHow) => {
+    away.current = true;
+    awayHow.current = how;
+    awayKeep.current.clear();
+    setWayBoth("live");
+    opened.stream(sendPiece);
+    go("listening");
+  }, [go, sendPiece, setWayBoth]);
+
+  /**
+   * The live line is gone: the connection dropped, the server restarted, Amazon's hearing failed, another talk of the
+   * person's took it. The talk stays voice to voice and waits for its line, which is asked for again at once
+   * (owner, 2026-12-26: "at not a single case it should happen now again", "showing aloud is banned"). Before, the
+   * talk went on turn by turn here, and what was said until the line was back was read by the read-aloud player.
+   */
+  const lineGone = useCallback((why: string) => {
+    live.current = null;
+    // (what was kept for it and had not gone out yet is the person's: it waits for the next line)
+    const unsent = drain.current?.stop() ?? [];
+    drain.current = null;
+    endHold();
+    player.current?.stop();
+    if (phaseRef.current === "off") return;
+    // (what was being said shows as far as it was heard; nothing more of that turn comes)
+    stopTyping(true);
+    dropBefore.current = turnNow.current;
+    turnEnded.current = true;
+    turnText.current = "";
+    if (FINAL_END.has(why)) {
+      if (DEV) console.info("[voice] turn by turn:", why);
+      noLine();
+      return;
+    }
+    if (DEV) console.info("[voice] the live line is away:", why);
+    const opened = mic.current;
+    if (!opened) return;
+    // (a newer talk of the person's took it: asked for politely and slowly, it is given back once a line is free)
+    const how = why === "replaced" ? { slow: true, back: true } : undefined;
+    waitForLine(opened, how);
+    if (!mutedRef.current) awayKeep.current.putBack(unsent);
+    comeBackRef.current(how);
+  }, [endHold, noLine, stopTyping, waitForLine]);
 
   const onLive = useCallback((e: LiveEvent) => {
     if (phaseRef.current === "off") return;
@@ -637,20 +696,32 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     }
   }, [endHold, go, listen, setMute, showSaid, stopTyping, typeSaid, youSaid]);
 
+  // One asking for a line at a time: a second "voice:start" on this connection ends the first one's talk on the
+  // server, and closing either line here would then end the other's talk too.
+  const asking = useRef<Promise<unknown> | null>(null);
   const openLine = useCallback(async (my: number, back = false) => {
-    const line = await openLiveVoice(
+    while (asking.current) await asking.current.catch(() => undefined);
+    let got: LiveVoice | null = null;
+    let early = ""; // (it ended in the instant it was opened)
+    const mine = openLiveVoice(
       { sessionId: opts.current.chatId, model: opts.current.model, voice: getVoiceChoice(), language: getSpokenLanguage(), speak: getSpeaksAnswers(), muted: mutedRef.current, work: workOf(opts.current) },
       (e) => { if (step.current >= my) onLive(e); },
-      (reason) => { if (live.current) toTurns(reason); },
+      (reason) => { if (got && live.current === got) lineGone(reason); else if (got) closedWhy.current.set(got, reason); else early = reason; },
       (reason) => { lastNo.current = reason; },
       back,
+      talkId.current,
     );
-    return line;
-  }, [onLive, toTurns]);
+    asking.current = mine;
+    try { got = await mine; } finally { if (asking.current === mine) asking.current = null; }
+    if (got && early) closedWhy.current.set(got, early);
+    return got;
+  }, [lineGone, onLive]);
 
   /** The talk goes on over this live line: its voice is played here and the microphone is sent to it. */
   const goLive = useCallback((line: LiveVoice, opened: Mic) => {
     live.current = line;
+    // (a talk that was turn by turn until now, after a language change: its own voice ends here)
+    if (ownReading.current) { ownReading.current = false; if (isVoiceReading(getReading()?.messageId)) closeReading(); }
     if (!player.current) {
       player.current = createPcmPlayer(
         (on) => {
@@ -678,49 +749,98 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     go("listening");
   }, [go, sendPiece, setWayBoth, showSaid]);
 
-  // The live line dropped with the connection (owner, 2026-12-25: the server restarted in the middle of a talk and
-  // the rest of the talk was the read-aloud player). While the talk goes on turn by turn the line is asked for again
-  // every few seconds, only between turns (never while words are heard, an answer is written or read), and the talk
-  // goes back to it.
-  // Owner, 2026-12-25: a talk begun while the server was restarting never had the line and stayed on the read-aloud
-  // player to its end, and so did a talk whose server stayed away longer than three minutes. So the line is asked
-  // for as long as the talk goes on (every few seconds at first, then more slowly), also for a talk that began
-  // without it. It stops when the server itself says no (a limit, the language, signed out): asking again changes
-  // nothing there (FINAL_NO).
-  const comeBack = useCallback((how?: { slow?: boolean; back?: boolean }) => {
-    window.clearTimeout(backTimer.current);
-    const quickUntil = how?.slow ? 0 : Date.now() + BACK_FOR_MS;
-    let first = !how?.slow;
-    const again = () => {
-      const wait = first ? BACK_FIRST_MS : Date.now() < quickUntil ? BACK_EVERY_MS : BACK_SLOW_MS;
-      first = false;
-      backTimer.current = window.setTimeout(async () => {
-        if (phaseRef.current === "off" || wayRef.current !== "turns") return;
-        if (phaseRef.current !== "listening" || opts.current.generating || readingNow()) { again(); return; }
-        const my = step.current;
-        lastNo.current = "";
-        const line = await openLine(my, !!how?.back).catch(() => null);
-        if (!line) { if (FINAL_NO.has(lastNo.current)) return; again(); return; }
-        const opened = mic.current;
-        // (the person began to speak, or the talk ended, while the line was opening: this line is not used)
-        if (step.current !== my || phaseRef.current !== "listening" || wayRef.current !== "turns" || !opened) { line.close(); again(); return; }
-        step.current += 1; // (a turn-by-turn listen that was about to start does not)
-        // (a new line counts its turns from the start)
-        turnNow.current = 0;
-        dropBefore.current = 0;
-        turnEnded.current = true;
-        turnText.current = "";
-        if (DEV) console.info("[voice] the live line is back");
-        goLive(line, opened);
-      }, wait);
+  /** The line is had again (or for the first time, for a talk that began without it): the talk goes on over it. */
+  const backLive = useCallback((line: LiveVoice) => {
+    const opened = mic.current;
+    if (!opened) { line.close(); return; }
+    if (!line.open) {
+      // (it ended before the talk could take it: the server's own end is final, anything else is asked for again)
+      if (FINAL_END.has(closedWhy.current.get(line) || "")) noLineRef.current();
+      else comeBackRef.current(awayHow.current);
+      return;
+    }
+    step.current += 1;
+    // (a new line counts its turns from the start)
+    turnNow.current = 0;
+    dropBefore.current = 0;
+    turnEnded.current = true;
+    turnText.current = "";
+    away.current = false;
+    if (DEV) console.info("[voice] the live line is back");
+    goLive(line, opened);
+    // The line was asked for with what stood at that moment, and the asking may have waited seconds for the
+    // connection: the microphone switched off meanwhile, the chat's work ended, another model or language was
+    // picked. It is told how things stand now.
+    line.set({ sessionId: opts.current.chatId, model: opts.current.model, voice: getVoiceChoice(), language: getSpokenLanguage(), speak: getSpeaksAnswers(), muted: mutedRef.current, work: workNow() });
+    // What was said while it was away goes first, so it is answered voice to voice; then what the chat's work did
+    // in that time is told (after the person's own words, never over them)
+    pcmFill.current = 0;
+    const pieces = mutedRef.current ? [] : awayKeep.current.take();
+    awayKeep.current.clear();
+    if (typedOwed.current) { typedOwed.current = false; line.typed(); }
+    const tellNow = () => {
+      if (live.current !== line || !line.open) return;
+      for (const told of awayNotes.current.splice(0)) line.note(told.kind, told.text, told.typed);
     };
-    again();
-  }, [goLive, openLine]);
+    if (!pieces.length) { tellNow(); return; }
+    const d = pacedOut((pcm) => { if (live.current === line) line.audio(pcm, true); });
+    drain.current = d;
+    d.start(pieces, tellNow);
+  }, [goLive, workNow]);
+
+  // The line is asked for again for as long as the talk goes on and has none (lineKeeper.ts): at once, then every
+  // second, then every few seconds, whatever the chat is doing meanwhile. Owner, 2026-12-25 and 26: the server
+  // restarted in the middle of a talk and the rest of the talk was the read-aloud player; a talk begun while the
+  // server was restarting never had the line; "not a single case". It stops only at the server's own no (FINAL_NO).
+  const keeper = useRef<ReturnType<typeof lineKeeper<LiveVoice>> | null>(null);
+  const backLiveRef = useRef(backLive);
+  backLiveRef.current = backLive;
+  const openLineRef = useRef(openLine);
+  openLineRef.current = openLine;
+  const noLineRef = useRef(noLine);
+  noLineRef.current = noLine;
+  const waitForLineRef = useRef(waitForLine);
+  waitForLineRef.current = waitForLine;
+  const comeBack = useCallback((how?: BackHow) => {
+    if (!keeper.current) {
+      keeper.current = lineKeeper<LiveVoice>({
+        open: async (back) => {
+          lastNo.current = "";
+          const talk = talkNo.current;
+          const line = await openLineRef.current(step.current, back).catch(() => null);
+          // (the talk it was asked for ended meanwhile, and another may have begun: this line carries the old
+          // talk's id and is not the new talk's)
+          if (line && talkNo.current !== talk) { line.close(); return { line: null, no: "unreachable" }; }
+          return { line, no: lastNo.current || "unreachable" };
+        },
+        waiting: () => phaseRef.current !== "off" && away.current && !firstAsk.current,
+        got: (line) => backLiveRef.current(line),
+        drop: (line) => line.close(),
+        final: () => noLineRef.current(),
+      });
+    }
+    keeper.current.ask(how);
+  }, []);
   comeBackRef.current = comeBack;
+
+  /** The chat's work has news for the talking model; while the line is away the newest is kept for it. */
+  const tell = useCallback((kind: "done" | "failed" | "stopped" | "approval", text?: string, typed?: boolean) => {
+    const line = live.current;
+    if (line?.open) line.note(kind, text, typed);
+    else if (away.current) awayNotes.current = [...awayNotes.current, { kind, text, typed }].slice(-4);
+  }, []);
 
   const end = useCallback(() => {
     if (phaseRef.current === "off") return;
-    window.clearTimeout(backTimer.current);
+    keeper.current?.stop();
+    talkNo.current += 1;
+    away.current = false;
+    drain.current?.stop();
+    drain.current = null;
+    awayKeep.current.clear();
+    awayNotes.current = [];
+    typedOwed.current = false;
+    firstAsk.current = false;
     step.current += 1;
     go("off");
     setWayBoth(null);
@@ -757,6 +877,8 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     // (inside an editor: sound is started here, in the click, or the editor refuses it later)
     unlockEditorSound();
     const my = ++step.current;
+    const talk = ++talkNo.current;
+    talkId.current = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `talk-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     lastNo.current = "";
     hush();
     setNotice("");
@@ -775,32 +897,40 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     try {
       const { openMic } = await import("./mic");
       // The microphone and the line open together: the line is ready before the first word
-      const [opened, line] = await Promise.all([
-        openMic({
+      firstAsk.current = true;
+      const asked = openLine(my).catch(() => null).finally(() => { if (talkNo.current === talk) firstAsk.current = false; });
+      let opened: Mic;
+      try {
+        opened = await openMic({
           onLevel: (v) => levels.set(mutedRef.current ? 0 : v),
           onSpeaking: (on) => { if (on) setNotice(""); },
           onTurn: (turn) => { void heardTurn(turn); },
           onError: (message) => { end(); toast.error(message); },
-        }),
-        openLine(my).catch(() => null),
-      ]);
-      if (step.current !== my) { opened.close(); line?.close(); return; }
-      mic.current = opened;
-      if (line) {
-        goLive(line, opened);
-      } else {
-        setWayBoth("turns");
-        listen();
-        // (the server could not be asked, as while it restarts, or said "not now": the line is asked for again, see comeBack)
-        if (!FINAL_NO.has(lastNo.current)) comeBackRef.current();
+        });
+      } catch (e) {
+        // (no microphone, no talk: the line that was asked for is given back, or the server kept its talk open)
+        void asked.then((line) => line?.close());
+        throw e;
       }
+      if (step.current !== my) { opened.close(); void asked.then((line) => line?.close()); return; }
+      mic.current = opened;
+      // The talk begins the moment the microphone is open, and takes its line when it comes: what is said before
+      // that is kept for it. (Waiting for the line here held the talk on "starting" for up to 16 seconds while the
+      // server was restarting, and a line that ended while the microphone was opening left a talk that heard nothing.)
+      waitForLine(opened);
+      const line = await asked;
+      if (talkNo.current !== talk || phaseRef.current === "off") { line?.close(); return; }
+      if (!away.current || live.current) { if (line && live.current !== line) line.close(); return; }
+      if (line?.open) backLive(line);
+      else if (line ? FINAL_END.has(closedWhy.current.get(line) || "") : FINAL_NO.has(lastNo.current)) noLine(); // (the server's own no: this talk has no live line)
+      else comeBackRef.current(); // (the server could not be asked, as while it restarts, or said "not now")
     } catch (e) {
       if (step.current !== my) return;
       go("off");
       setWayBoth(null);
       toast.error(e instanceof Error ? e.message : "The microphone could not start. Try again.");
     }
-  }, [end, endHold, go, goLive, heardTurn, hush, levels, listen, openLine, setMute, setWayBoth, showSaid]);
+  }, [backLive, end, endHold, go, heardTurn, hush, levels, noLine, openLine, setMute, setWayBoth, showSaid, waitForLine]);
 
   // ── The chat's own answer ──
   // Turn by turn: it began (the microphone waits) and it finished (it is read). Live: the line is told how the work
@@ -828,12 +958,12 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
         handed.current.active = false;
         const kind = handed.current.stopped ? "stopped" : "done";
         handed.current.stopped = false;
-        live.current?.note(opts.current.answer?.quota ? "failed" : kind, summaryOf());
+        tell(opts.current.answer?.quota ? "failed" : kind, summaryOf());
       } else if (typedMsg.current?.began) {
         // (the answer to what the person sent from the chat box: said like work that was handed over)
         const t = typedMsg.current;
         typedMsg.current = null;
-        live.current?.note(opts.current.answer?.quota ? "failed" : t.stopped ? "stopped" : "done", summaryOf(), true);
+        tell(opts.current.answer?.quota ? "failed" : t.stopped ? "stopped" : "done", summaryOf(), true);
       }
       return;
     }
@@ -855,12 +985,12 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
       if (phaseRef.current === "thinking" && !opts.current.generating) void readAnswer();
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [generating, go, hush, levels, readAnswer]);
+  }, [generating, go, hush, levels, readAnswer, tell, workNow]);
   useEffect(() => {
     if (wayRef.current !== "live") return;
     live.current?.set({ work: workNow() });
-    if (waiting && handed.current.active) live.current?.note("approval");
-  }, [waiting, workStep, workNow]);
+    if (waiting && handed.current.active) tell("approval");
+  }, [waiting, workStep, workNow, tell]);
 
   // Turn by turn: another reading (the speaker button under an answer) starts while listening: the microphone waits
   useEffect(() => subscribeReading(() => {
@@ -889,8 +1019,28 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   // A voice or a language picked in Settings, or the voice switched off there, applies to the running talk
   useEffect(() => {
     const voiceOff = subscribeVoice(() => { live.current?.set({ voice: getVoiceChoice(), speak: getSpeaksAnswers() }); });
-    const languageOff = subscribeSpokenLanguage(() => { live.current?.set({ language: getSpokenLanguage() }); });
+    const languageOff = subscribeSpokenLanguage(() => {
+      if (live.current?.open) { live.current.set({ language: getSpokenLanguage() }); return; }
+      // (a talk that had no line because of its language: asked for again in the language picked now)
+      const now = phaseRef.current;
+      const opened = mic.current;
+      if (now === "off" || now === "starting" || wayRef.current !== "turns" || !opened) return;
+      step.current += 1;
+      words.current?.abort();
+      hush();
+      waitForLineRef.current(opened);
+      comeBackRef.current();
+    });
     return () => { voiceOff(); languageOff(); };
+  }, [hush]);
+
+  // The connection is back, or the computer is online again: the line is asked for now, not at the next round
+  useEffect(() => {
+    const kick = () => { if (phaseRef.current !== "off" && away.current && !firstAsk.current) comeBackRef.current(awayHow.current); };
+    const socket = getSocket();
+    socket?.on("connect", kick);
+    window.addEventListener("online", kick);
+    return () => { socket?.off("connect", kick); window.removeEventListener("online", kick); };
   }, []);
 
   // Another chat was opened, or this one ended. (A new chat getting its first id is the same chat.)
@@ -923,6 +1073,18 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
     if (wayRef.current === "live") {
       live.current?.set({ muted: on });
       pcmFill.current = 0;
+      // (nothing said with the microphone off is kept for a line that is away, and what was still going out is dropped)
+      if (on) {
+        awayKeep.current.clear();
+        const going = drain.current;
+        drain.current = null;
+        if (going) {
+          going.stop();
+          // (work of the chat that ended while the line was away was to be told after that sound: it is told now)
+          const line = live.current;
+          if (line?.open) for (const told of awayNotes.current.splice(0)) line.note(told.kind, told.text, told.typed);
+        }
+      }
       levels.set(0);
       if (on && phaseRef.current === "hearing") go("listening");
       return;
@@ -973,16 +1135,17 @@ export function useVoiceMode(options: VoiceOptions): VoiceMode {
   }, []);
 
   const typed = useCallback((what: string) => {
-    if (wayRef.current !== "live" || !live.current?.open) return;
+    // (also while the talk waits for its line: the line that comes is told, so the answer's end is still said)
+    if (wayRef.current !== "live" || !(live.current?.open || away.current)) return;
     const now = phaseRef.current;
     if (now === "off" || now === "starting") return;
     // (a message that joins work the talking model handed over is part of that work: its end is told as the work's)
     if (handed.current.active) return;
     // (one at a time: a second message before the first one's answer ended is told with it)
     const before = typedMsg.current;
-    if (!before) live.current.typed();
+    if (!before) { if (live.current?.open) live.current.typed(); else typedOwed.current = true; }
     typedMsg.current = { what: what.replace(/\s+/g, " ").trim().slice(0, 480), at: Date.now(), stopped: false, began: !!before?.began || opts.current.generating };
-    live.current.set({ work: workNow() });
+    live.current?.set({ work: workNow() });
   }, [workNow]);
 
   return { lines, on: phase !== "off", phase, way, muted, notice, level: levels, voice, heard, said, start, end, tap, toggleMute, answerStopped, typed };
