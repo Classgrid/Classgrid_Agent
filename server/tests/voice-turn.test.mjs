@@ -323,6 +323,56 @@ test("still asking for tools after the allowed rounds: one last answer without t
     assert.equal(turn.text, "Here is what I found.");
 });
 
+// The desktop talking lane's follow-through check (owner, 2026-12-26: the fast voice model said "I'll open that page"
+// and handed nothing over)
+test("an answer in words only: the follow-through check is asked once, what it starts is run, nothing more is said", async () => {
+    const { askModel, asked } = stubModel([{ pieces: ["I'll open that page now."] }]);
+    const events = [], ran = [], rounds = [], checks = [];
+    const turn = await runVoiceTurn({
+        messages: [{ role: "user", content: "open the page" }], askModel, speak: null, send: (e) => events.push(e),
+        runTool: async (tool) => { ran.push(tool); return { content: "Started.", event: { handoff: "h1" } }; },
+        onRound: (model, usage) => rounds.push({ model, usage }),
+        followThrough: async ({ messages }) => { checks.push(messages.map((m) => m.role)); return { model: "check-model", usage: { prompt_tokens: 50, completion_tokens: 5 }, tools: [{ id: "c1", name: "hand_to_chat", input: { request: "Open the page" } }] }; },
+    });
+    assert.equal(asked.length, 1, "the talking model is not asked again");
+    assert.deepEqual(checks, [["user", "assistant"]], "the check gets the talk with the answer just given");
+    assert.deepEqual(ran.map((t) => [t.name, t.input.request]), [["hand_to_chat", "Open the page"]]);
+    assert.deepEqual(events.filter((e) => e.type === "tool"), [{ type: "tool", name: "hand_to_chat", status: "start" }, { type: "tool", name: "hand_to_chat", status: "done", handoff: "h1" }]);
+    assert.equal(turn.text, "I'll open that page now.");
+    assert.deepEqual(turn.steps.map((s) => s.tool), ["hand_to_chat"]);
+    assert.equal(rounds.length, 2, "the check's own usage is counted");
+    assert.equal(rounds[1].model, "check-model");
+    assert.equal(events.at(-1).type, "done");
+});
+
+test("the follow-through check: not asked when the answer used a tool itself, and nothing to start runs nothing", async () => {
+    let checks = 0;
+    const tool = { id: "toolu_1", name: "hand_to_chat", input: { request: "Open the page" } };
+    const first = stubModel([{ pieces: ["Okay."], tool }, { pieces: ["I'm on it."] }]);
+    const ran = [];
+    await runVoiceTurn({ messages: [{ role: "user", content: "open the page" }], askModel: first.askModel, speak: null, send: () => {}, runTool: async (t) => { ran.push(t.name); return { content: "Started." }; }, followThrough: async () => { checks += 1; return null; } });
+    assert.equal(checks, 0);
+    assert.deepEqual(ran, ["hand_to_chat"]);
+
+    const talk = stubModel([{ pieces: ["Five."] }]);
+    const rounds = [];
+    const turn = await runVoiceTurn({ messages: [{ role: "user", content: "what is two plus three" }], askModel: talk.askModel, speak: null, send: () => {}, runTool: async (t) => { ran.push(t.name); return { content: "x" }; }, onRound: (model) => rounds.push(model), followThrough: async () => { checks += 1; return { model: "check-model", usage: { prompt_tokens: 40, completion_tokens: 3 }, tools: [] }; } });
+    assert.equal(checks, 1);
+    assert.deepEqual(ran, ["hand_to_chat"], "nothing more was run");
+    assert.equal(turn.text, "Five.");
+    assert.equal(rounds.length, 2);
+});
+
+test("the follow-through check fails: the turn ends as it did before", async () => {
+    const { askModel } = stubModel([{ pieces: ["I'll open that page now."] }]);
+    const events = [];
+    const turn = await runVoiceTurn({ messages: [{ role: "user", content: "open the page" }], askModel, speak: null, send: (e) => events.push(e), runTool: async () => { throw new Error("must not run"); }, followThrough: async () => { throw new Error("the model could not answer"); } });
+    assert.equal(turn.text, "I'll open that page now.");
+    assert.deepEqual(turn.steps, []);
+    assert.equal(turn.rounds.length, 1);
+    assert.equal(events.at(-1).type, "done");
+});
+
 test("a model failure is passed on with what was already said", async () => {
     const events = [];
     const askModel = async ({ onText }) => { onText("Half an "); throw new Error("model down"); };

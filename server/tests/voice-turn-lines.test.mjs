@@ -18,7 +18,7 @@ const log = { saved: [], history: [], asked: [], counted: [], charged: [], settl
 const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [] };
 const kept = new Map(); // what the turn keeps in Redis (the mark of a cut answer)
 const reads = { tokens: 0, input: 0, plan: 0, history: 0, session: 0 }; // how many times each check was read
-const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats", "agent", "kinds"]) log[k] = []; kept.clear(); log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [], fallbackFails: false, claudeFor: null, geminiFor: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
+const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats", "agent", "kinds"]) log[k] = []; kept.clear(); log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [], fallbackFails: false, claudeFor: null, geminiFor: null, checkHands: "", checkFails: false }); for (const k of Object.keys(reads)) reads[k] = 0; };
 
 const named = (path, namedExports, defaultExport) => mock.module(path, { namedExports, ...(defaultExport !== undefined ? { defaultExport } : {}) });
 const model = { updateOne: () => ({ catch() {} }), findById: () => ({ select: () => ({ lean: () => ({ catch: async () => null }) }) }), create: async () => ({}) };
@@ -68,8 +68,14 @@ const voiceAnswer = async ({ system, messages, onSentence, onText, signal }) => 
 };
 // (which kind of model was asked, and with which model; the fast voice model can be made to fail)
 const asKind = (kind) => async (ask) => {
-    log.kinds.push({ kind, model: ask.model });
+    log.kinds.push({ kind, model: ask.model, ...(ask.mustCall ? { mustCall: true, tools: ask.tools.map((t) => t.name), lines: ask.messages[0].content } : {}) });
     if (kind === "fallback" && knobs.fallbackFails) throw new Error("the model could not answer");
+    // (the desktop talking lane's follow-through check: it has to call one of its two tools)
+    if (ask.mustCall) {
+        if (knobs.checkFails) throw new Error("the check could not be asked");
+        const tool = knobs.checkHands ? { id: "c1", name: "hand_to_chat", input: { request: knobs.checkHands } } : { id: "c1", name: "nothing_to_start", input: {} };
+        return { model: "test-model", content: [{ type: "tool_use", ...tool }], text: "", tools: [tool], cutOff: false, usage: { prompt_tokens: 60, completion_tokens: 6 }, aborted: false };
+    }
     return voiceAnswer(ask);
 };
 named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: asKind("fallback"), claudeVoiceAnswer: asKind("claude"), geminiVoiceAnswer: asKind("gemini"), bedrockVoiceAnswer: asKind("bedrock"), runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
@@ -488,4 +494,66 @@ test("the fast voice model cannot answer and Claude Haiku is switched off: the t
     await voiceTurn(request({ text: "what is the capital of japan", language: "en-IN", voice: "classgrid" }), res);
     assert.deepEqual(log.kinds.map((k) => k.kind), ["fallback"]);
     assert.ok(!res.events().some((e) => e.type === "audio"), "nothing is spoken by another model");
+});
+
+// Owner, 2026-12-26: "You need to force DeepSeek to pass the work." In the desktop app's talk the fast voice model
+// answered a request for work in words only; the server asks it once more, and there it has to hand the work over or
+// say there is nothing to start.
+test("the desktop talk: an answer in words only is followed by the check, and the work it names is handed over", async () => {
+    reset();
+    knobs.checkHands = "Open wikipedia.com in the browser";
+    const out = liveLine();
+    knobs.session = { id: "chat-d1", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "open wikipedia", language: "en-IN", speak: true, desktop: true, model: "gpt-6.2-sol", sessionId: "chat-d1" } }, out.line, input());
+    assert.deepEqual(log.kinds.map((k) => [k.kind, !!k.mustCall]), [["fallback", false], ["fallback", true]]);
+    assert.deepEqual(log.kinds[1].tools, ["hand_to_chat", "nothing_to_start"]);
+    assert.match(log.kinds[1].lines, /User: open wikipedia\nAssistant: Tokyo is the capital of Japan\./, "the check sees what was asked and what was answered");
+    const handoff = out.events.find((e) => e.type === "handoff");
+    assert.equal(handoff?.request, "Open wikipedia.com in the browser");
+    assert.ok(out.events.findIndex((e) => e.type === "handoff") < out.events.findIndex((e) => e.type === "done"), "handed over before the turn is done");
+    assert.equal(out.events.filter((e) => e.type === "text").map((e) => e.delta).join(""), "Tokyo is the capital of Japan.", "nothing more is said");
+});
+
+test("the desktop talk: the check finds nothing to start, or fails, and the turn ends as before", async () => {
+    reset();
+    let out = liveLine();
+    knobs.session = { id: "chat-d2", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "what is the capital of japan", language: "en-IN", speak: true, desktop: true, model: "gpt-6.2-sol", sessionId: "chat-d2" } }, out.line, input());
+    assert.deepEqual(log.kinds.map((k) => !!k.mustCall), [false, true]);
+    assert.ok(!out.events.some((e) => e.type === "handoff"));
+    assert.equal(out.events.at(-1).type, "done");
+
+    reset();
+    knobs.checkFails = true;
+    out = liveLine();
+    knobs.session = { id: "chat-d3", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "open wikipedia", language: "en-IN", speak: true, desktop: true, model: "gpt-6.2-sol", sessionId: "chat-d3" } }, out.line, input());
+    assert.ok(!out.events.some((e) => e.type === "handoff"));
+    assert.equal(out.events.at(-1).type, "done", "a failed check does not fail the turn");
+    assert.ok(out.events.some((e) => e.type === "audio"), "the answer was still spoken");
+});
+
+test("the check is the desktop talk's only: a picked Claude model, a turn that tells how work ended, and the phone are not checked", async () => {
+    // (a picked Claude model speaks itself and hands over itself)
+    reset();
+    knobs.checkHands = "Open wikipedia.com in the browser";
+    let out = liveLine();
+    knobs.session = { id: "chat-d4", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "open wikipedia", language: "en-IN", speak: true, desktop: true, model: "claude-opus-5-5", sessionId: "chat-d4" } }, out.line, input());
+    assert.ok(!log.kinds.some((k) => k.mustCall), "no check for a Claude model that speaks itself");
+    assert.ok(!out.events.some((e) => e.type === "handoff"));
+    // (the phone's talk)
+    reset();
+    knobs.checkHands = "Open wikipedia.com in the browser";
+    out = liveLine();
+    knobs.session = { id: "chat-d5", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { text: "open wikipedia", language: "en-IN", speak: true, sessionId: "chat-d5" } }, out.line, input());
+    assert.ok(!log.kinds.some((k) => k.mustCall), "no check on the phone");
+    // (a turn that only tells how the work ended starts none)
+    reset();
+    knobs.checkHands = "Open wikipedia.com in the browser";
+    out = liveLine();
+    knobs.session = { id: "chat-d6", user_email: user.email, ended: false };
+    await answerVoiceTurn({ user, io, live: true, note: true, heardSeconds: 0, body: { text: "[Update from the work, not said by the user: the work you started for the user has finished.]", language: "en-IN", speak: true, desktop: true, model: "gpt-6.2-sol", sessionId: "chat-d6" } }, out.line, input());
+    assert.ok(!log.kinds.some((k) => k.mustCall), "no check in a turn that tells how work ended");
 });

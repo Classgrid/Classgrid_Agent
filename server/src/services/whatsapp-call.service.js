@@ -509,7 +509,8 @@ function stopAfter(ms, signal = null) {
 // at the end). `model` is the model to ask: a Workers AI model (the call's fallback model unless the caller names
 // another), or DeepSeek V4.1 Flash on Google Cloud by Classgrid's id (services/google-deepseek.service.js: the model
 // picked in voice mode, or the same model going on when Cloudflare's day of Neurons is used up).
-export async function fallbackVoiceAnswer({ system, tools, messages, noTools = false, onSentence = null, onText = null, signal = null, model = FALLBACK_MODEL }) {
+// `mustCall`: the model has to call one of the tools (the desktop talking lane's follow-through check).
+export async function fallbackVoiceAnswer({ system, tools, messages, noTools = false, mustCall = false, onSentence = null, onText = null, signal = null, model = FALLBACK_MODEL }) {
     const sent = toOpenAiMessages(system, messages);
     const body = {
         model,
@@ -520,7 +521,7 @@ export async function fallbackVoiceAnswer({ system, tools, messages, noTools = f
         ...noThinkingFor(model),
         messages: sent,
         tools: tools.map(toOpenAiTool),
-        tool_choice: noTools ? "none" : "auto",
+        tool_choice: noTools ? "none" : mustCall ? "required" : "auto",
     };
     const res = isGoogleDeepseekModel(model)
         ? await googleDeepseekFetch(model, body, { signal: stopAfter(45000, signal) })

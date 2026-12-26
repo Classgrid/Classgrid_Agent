@@ -134,13 +134,31 @@ export function createSpeaker({ speak, speakStream = null, send, isClosed = () =
  * Returns { text, rounds: [{ model, usage }], steps: [{ tool, args, result, error }], spoken, aborted }.
  * A turn the phone left is `aborted`: it stops the model, asks for no more voice, sends nothing more.
  */
-export async function runVoiceTurn({ messages, askModel, runTool, speak = null, speakStream = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity, audio = VOICE_AUDIO }) {
+// `followThrough({ messages })`: asked once when the answer used no tool at all in this turn; it may give
+// { model, usage, tools } and those tools are run, with nothing more said (the desktop talking lane's check that work
+// the person asked for was really handed over: voice-desktop.service.js followThroughAsk).
+export async function runVoiceTurn({ messages, askModel, runTool, speak = null, speakStream = null, send, isClosed = () => false, onRound = null, beforeDone = null, maxRounds = 4, maxSpeakChars = Infinity, audio = VOICE_AUDIO, followThrough = null }) {
     const speaker = createSpeaker({ speak, speakStream, send, isClosed, maxChars: maxSpeakChars, audio });
     const rounds = [];
     const steps = [];
     let aborted = false;
     let written = ""; // every piece of text sent so far: the answer as the phone shows it
     const result = () => ({ text: written.trim(), rounds, steps, spoken: speaker.state, aborted });
+    // Every tool the AI asked for gets its answer in one message, even when a tool fails (a request without its
+    // answer would make the next round fail).
+    const runTools = async (tools, cutOff) => {
+        const results = [];
+        for (const t of tools) {
+            if (!isClosed()) send({ type: "tool", name: t.name, status: "start" });
+            let out;
+            try { out = await runTool(t, { cutOff }); } catch (e) { out = { content: `Failed: ${e?.message || e}`, is_error: true }; }
+            const content = String(out?.content || "Done.");
+            steps.push({ tool: t.name, args: t.input || {}, result: content, error: !!out?.is_error });
+            results.push({ type: "tool_result", tool_use_id: t.id, content, ...(out?.is_error ? { is_error: true } : {}) });
+            if (!isClosed()) send({ type: "tool", name: t.name, status: out?.is_error ? "error" : "done", ...(out?.event || {}) });
+        }
+        return results;
+    };
 
     try {
         // A few rounds, so the AI can use a tool and then talk about the result; still using tools after them: one
@@ -179,20 +197,21 @@ export async function runVoiceTurn({ messages, askModel, runTool, speak = null, 
             }
             // An empty answer is not kept (the API refuses a conversation with an empty message in it)
             if (answer.content?.length) messages.push({ role: "assistant", content: answer.content });
-            if (!answer.tools?.length) break;
-            // Every tool the AI asked for gets its answer in one message, even when a tool fails (a request without
-            // its answer would make the next round fail). The voice of what it said first ("Let me check") is made
-            // and sent while the tools run.
-            const results = [];
-            for (const t of answer.tools) {
-                if (!isClosed()) send({ type: "tool", name: t.name, status: "start" });
-                let out;
-                try { out = await runTool(t, { cutOff: !!answer.cutOff }); } catch (e) { out = { content: `Failed: ${e?.message || e}`, is_error: true }; }
-                const content = String(out?.content || "Done.");
-                steps.push({ tool: t.name, args: t.input || {}, result: content, error: !!out?.is_error });
-                results.push({ type: "tool_result", tool_use_id: t.id, content, ...(out?.is_error ? { is_error: true } : {}) });
-                if (!isClosed()) send({ type: "tool", name: t.name, status: out?.is_error ? "error" : "done", ...(out?.event || {}) });
+            if (!answer.tools?.length) {
+                // An answer in words only, with no tool used in the whole turn: the follow-through check, once. What
+                // it starts is started now; nothing more is said (the words are already out).
+                if (!followThrough || steps.length || isClosed()) break;
+                let more = null;
+                try { more = await followThrough({ messages }); } catch (e) { console.warn("[voice turn] the follow-through check failed:", String(e?.message || e).slice(0, 200)); }
+                if (more?.model) {
+                    rounds.push({ model: more.model, usage: more.usage });
+                    if (onRound) { try { onRound(more.model, more.usage); } catch (e) { console.error("[voice turn] usage was not counted:", e?.message || e); } }
+                }
+                if (more?.tools?.length && !isClosed()) await runTools(more.tools, false);
+                break;
             }
+            // The voice of what it said first ("Let me check") is made and sent while the tools run.
+            const results = await runTools(answer.tools, !!answer.cutOff);
             messages.push({ role: "user", content: results });
         }
     } catch (e) {

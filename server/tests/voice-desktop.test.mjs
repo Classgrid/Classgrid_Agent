@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 
 mock.module("../src/config/redis.js", { defaultExport: { set: async () => "OK", multi: () => ({ get() { return this; }, del() { return this; }, exec: async () => [[null, null], [null, 0]] }) } });
 const { createTalk } = await import("../src/services/voice-live.service.js");
-const { desktopTools, cleanWork, noteText, desktopPromptLines, firstClauseSplitter, speakerFor, sameWork } = await import("../src/services/voice-desktop.service.js");
+const { desktopTools, cleanWork, noteText, desktopPromptLines, firstClauseSplitter, speakerFor, sameWork, DESKTOP_VOICE_TOOLS, DESKTOP_VOICE_TOOLS_PASS_FIRST, followThroughAsk, talkLines } = await import("../src/services/voice-desktop.service.js");
 const { sttLanguage } = await import("../src/utils/stt-language.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -874,4 +874,73 @@ test("a turn that only tells how work ended can stop no work", async () => {
     const out = await run({ name: "stop_chat_work", input: {} });
     assert.equal(out.is_error, true);
     assert.equal(sent.length, 0);
+});
+
+// Owner, 2026-12-26: "For DeepSeek he will first pass and then he will say." and "You need to force DeepSeek to pass
+// the work."
+test("the fast voice model hands the work over before it says so; a Claude model that speaks itself keeps its order", () => {
+    const first = desktopPromptLines({ state: "idle" }, [], Date.now(), { passFirst: true }).join("\n");
+    assert.match(first, /call hand_to_chat at once with the full request, before any words/);
+    assert.match(first, /Never say that you will open, make, check, find, look up or do something/);
+    assert.match(first, /or that you have done it/);
+    assert.doesNotMatch(first, /say one short sentence first/);
+    const usual = desktopPromptLines({ state: "idle" }).join("\n");
+    assert.match(usual, /say one short sentence first in the first person/);
+    assert.doesNotMatch(usual, /before any words/);
+    // (every other line is the same for both)
+    assert.deepEqual(desktopPromptLines({ state: "idle" }, [], 1, { passFirst: true }).filter((_, i) => i !== 1), desktopPromptLines({ state: "idle" }, [], 1).filter((_, i) => i !== 1));
+
+    const hand = (tools) => tools.find((t) => t.name === "hand_to_chat");
+    assert.match(hand(DESKTOP_VOICE_TOOLS_PASS_FIRST).description, /Call this tool at once, before you say anything/);
+    assert.match(hand(DESKTOP_VOICE_TOOLS).description, /First say one short sentence/);
+    assert.deepEqual(hand(DESKTOP_VOICE_TOOLS_PASS_FIRST).input_schema, hand(DESKTOP_VOICE_TOOLS).input_schema);
+    assert.deepEqual(DESKTOP_VOICE_TOOLS_PASS_FIRST.map((t) => t.name), DESKTOP_VOICE_TOOLS.map((t) => t.name));
+});
+
+test("handed over first: the tool's answer tells the model to say its sentence now", async () => {
+    const sent = [];
+    const first = desktopTools({ write: (e) => sent.push(e), work: () => ({ state: "idle" }), makeId: () => "p1", passFirst: true });
+    const started = await first({ name: "hand_to_chat", input: { request: "Open the page" } });
+    assert.match(started.content, /Now tell the user in one short sentence/);
+    assert.deepEqual(sent.map((e) => [e.type, e.request]), [["handoff", "Open the page"]]);
+    const joins = desktopTools({ write: () => {}, work: () => ({ state: "running" }), passFirst: true });
+    assert.match((await joins({ name: "hand_to_chat", input: { request: "Also add a footer", same_task: true } })).content, /Tell the user so in one short sentence/);
+    // (the usual order is as it was)
+    const usual = desktopTools({ write: () => {}, work: () => ({ state: "idle" }) });
+    assert.match((await usual({ name: "hand_to_chat", input: { request: "Open the page" } })).content, /You already told the user, so say nothing more/);
+});
+
+test("the follow-through check: a small request of its own, with two tools and the talk's last lines", () => {
+    const recent = [
+        { role: "user", content: "open the college website" }, { role: "assistant", content: "Okay, I'll open the college website now." },
+        { role: "user", content: "open the computer department page" }, { role: "assistant", content: "I'll open the department page from there." },
+    ];
+    const check = followThroughAsk({ work: { state: "done", result: "The site is open." }, past: [{ request: "Open the college website", at: 0, endedAt: 1000 }], recent, at: 5000 });
+    assert.deepEqual(check.tools.map((t) => t.name), ["hand_to_chat", "nothing_to_start"]);
+    assert.deepEqual(Object.keys(check.tools[0].input_schema.properties), ["request", "same_task"], "the same work is never asked for again by the check");
+    assert.match(check.system, /starts only when hand_to_chat is called/);
+    assert.match(check.system, /It does not matter what the assistant answered/);
+    assert.match(check.system, /the same work is never started twice/);
+    assert.match(check.system, /The last work has finished; what was written: The site is open\./);
+    assert.match(check.system, /Work you already started in this talk: "Open the college website" \(ended 4 seconds ago\)/);
+    assert.equal(check.messages.length, 1);
+    assert.equal(check.messages[0].role, "user");
+    assert.match(check.messages[0].content, /User: open the computer department page\nAssistant: I'll open the department page from there\./);
+    assert.ok(check.system.length < 3000, "a small request");
+    // (only the last lines of a long talk)
+    const long = Array.from({ length: 40 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `line ${i}` }));
+    const lines = followThroughAsk({ recent: long }).messages[0].content;
+    assert.match(lines, /line 39/);
+    assert.doesNotMatch(lines, /line 31\b/);
+});
+
+test("the talk as plain lines: what was said, without tool calls and their answers", () => {
+    assert.deepEqual(talkLines([
+        { role: "user", content: "open the page" },
+        { role: "assistant", content: [{ type: "text", text: "Okay." }, { type: "tool_use", id: "t1", name: "hand_to_chat", input: { request: "Open the page" } }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "Started." }] },
+        { role: "assistant", content: [{ type: "text", text: "I'm on it." }] },
+        { role: "system", content: "a note" },
+        null,
+    ]), [{ role: "user", content: "open the page" }, { role: "assistant", content: "Okay." }, { role: "assistant", content: "I'm on it." }]);
 });

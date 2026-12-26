@@ -106,7 +106,7 @@ const VOICE_MODEL = FALLBACK_MODEL; // "@cf/deepseek-ai/deepseek-v4.1-flash-1017
 import { runVoiceTurn, toVoiceMessages, VOICE_AUDIO } from "../services/voice-turn.service.js";
 import { streamAudioFor } from "../services/speak-pieces.service.js";
 import { noteVoiceCut, takeVoiceCut, voiceCutNote, AGENT_AGAIN_NOTE } from "../services/voice-cut.service.js";
-import { DESKTOP_VOICE_TOOLS, desktopPromptLines, desktopTools, cleanWork, firstClauseSplitter, speakerFor } from "../services/voice-desktop.service.js";
+import { DESKTOP_VOICE_TOOLS, DESKTOP_VOICE_TOOLS_PASS_FIRST, desktopPromptLines, desktopTools, followThroughAsk, talkLines, cleanWork, firstClauseSplitter, speakerFor } from "../services/voice-desktop.service.js";
 
 const MAX_HEARD_CHARS = 4000; // one spoken turn (the recogniser gives a sentence or two)
 // One spoken turn sent as sound: at most a minute, at least a fifth of a second (shorter is a click, not a word)
@@ -160,7 +160,7 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
     const spoken = languageName(language);
     if (desktop) {
         return [
-            ...desktopPromptLines(desktop.work, desktop.handed).slice(0, 1),
+            ...desktopPromptLines(desktop.work, desktop.handed, Date.now(), { passFirst: desktop.passFirst === true }).slice(0, 1),
             `User: ${user.name || "unknown name"} (${user.email}). Time: ${now} (India).`,
             voiceOn
                 ? "What you say is read out by a text-to-speech voice, sentence by sentence, while you are still writing. Answer like a person on a call: short, natural spoken sentences (usually one to three), no markdown, no lists, no code, no emojis, no links. Ask at most one question at a time."
@@ -170,7 +170,7 @@ function voiceSystemPrompt(user, { language = "", memory = "", voiceOn = true, v
                 : "Reply in the language the user spoke last; a mix with English is fine. Write Hindi and Marathi in Devanagari script, as plain spoken words.",
             voiceOn ? speakerGenderNote(voice) : "",
             "What you get is what a speech recogniser heard, so a word can be wrong: go by what the user most likely meant, and ask when it is unclear.",
-            ...desktopPromptLines(desktop.work, desktop.handed).slice(1),
+            ...desktopPromptLines(desktop.work, desktop.handed, Date.now(), { passFirst: desktop.passFirst === true }).slice(1),
             memory ? `Earlier in this chat (a summary of its older messages):\n${memory}` : "",
         ].filter(Boolean).join("\n");
     }
@@ -599,7 +599,10 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // model and no switch: if it fails, the turn ends with model_failed and the user says it again or picks another.
     // Nothing sent, "auto" or a model turned off: Auto's voice model (DeepSeek V4.1 Flash), alone too. ──
     const work = desktop ? cleanWork(body.work) : null;
-    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || ""), desktop: desktop ? { work, handed: turn.handed } : null });
+    // The fast voice model as the talker hands the work over before it says so (owner, 2026-12-26: told to say it
+    // first, it often said it and handed nothing over); a picked Claude model that speaks itself keeps its order
+    const passFirst = desktop && !CLAUDE_CHAT_MODELS.has(picked);
+    const system = voiceSystemPrompt(user, { language: body.language, memory: session?.long_term_memory ? memoryText(session.long_term_memory).slice(0, 6000) : "", voiceOn, voice: String(body.voice || ""), desktop: desktop ? { work, handed: turn.handed, passFirst } : null });
     // The answer before this one was cut because the user spoke over it: the AI is told that this is no request to
     // cancel, and that work which did not finish is done again without asking (services/voice-cut.service.js)
     const cut = isNew || desktop ? null : await takeVoiceCut(sessionId);
@@ -620,7 +623,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
         // (the desktop talking lane: the first sentence's opening clause is voiced as soon as it is written)
         if (desktop && firstAsk) ({ onSentence, onText } = firstClauseSplitter(onSentence, onText));
         firstAsk = false;
-        const ask = { system, tools: desktop ? DESKTOP_VOICE_TOOLS : VOICE_TOOLS, messages: conversation, noTools, onSentence, onText, signal: abort.signal };
+        const ask = { system, tools: desktop ? (passFirst ? DESKTOP_VOICE_TOOLS_PASS_FIRST : DESKTOP_VOICE_TOOLS) : VOICE_TOOLS, messages: conversation, noTools, onSentence, onText, signal: abort.signal };
         if (marks.asked === undefined) marks.asked = Date.now() - startedAt;
         try {
             try {
@@ -664,6 +667,41 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
             throw e;
         }
     };
+
+    // The follow-through check of the desktop talking lane (owner, 2026-12-26: "you need to force DeepSeek to pass the
+    // work"): the fast voice model answered in words only, so it is asked once more, in a small request where it has
+    // to call hand_to_chat or nothing_to_start (voice-desktop.service.js followThroughAsk). Not for a picked Claude
+    // model that speaks itself, not when Claude Haiku stood in (they hand over themselves), not in a turn that only
+    // tells how work ended. A check that fails or takes too long changes nothing: the turn ends as it did before.
+    const FOLLOW_THROUGH_MS = 8000;
+    const followThrough = desktop && passFirst && !isNote ? async ({ messages: talk }) => {
+        if (abort.signal.aborted || CLAUDE_CHAT_MODELS.has(answerModel) || isGeminiModel(answerModel) || isBedrockModel(answerModel)) return null;
+        const check = followThroughAsk({ work, past: Array.isArray(turn.handed) ? turn.handed : [], recent: talkLines(talk) });
+        const stop = new AbortController();
+        const onAbort = () => stop.abort();
+        abort.signal.addEventListener("abort", onAbort, { once: true });
+        const timer = setTimeout(() => stop.abort(), FOLLOW_THROUGH_MS);
+        const began = Date.now();
+        try {
+            const ask = { system: check.system, tools: check.tools, messages: check.messages, mustCall: true, signal: stop.signal };
+            let answer;
+            try {
+                answer = await fallbackVoiceAnswer({ ...ask, model: answerModel });
+            } catch (e) {
+                // (Cloudflare's cap has no room for it: the same model on Google Cloud, as for the answer itself)
+                const same = !stop.signal.aborted && isCfNeuronCapError(e) ? await import("../services/cap-fallback.service.js").then((m) => m.sameModelOnGoogle(answerModel, capSwitches || {})).catch(() => null) : null;
+                if (!same) throw e;
+                answer = await fallbackVoiceAnswer({ ...ask, model: same });
+            }
+            if (answer.aborted) return null;
+            const hand = answer.tools.filter((t) => t.name === "hand_to_chat" && String(t.input?.request || "").trim()).slice(0, 1);
+            console.log(`[voice turn] follow-through check by ${answer.model}: ${hand.length ? "the work is handed over" : "nothing to start"} (${Date.now() - began} ms)`);
+            return { model: answer.model, usage: answer.usage, tools: hand };
+        } finally {
+            clearTimeout(timer);
+            abort.signal.removeEventListener("abort", onAbort);
+        }
+    } : null;
 
     // Every model answer is charged to the user's credits the moment its real usage is known (as each answer of a
     // call is: chargeCall), and written to the usage log like a chat answer
@@ -777,7 +815,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
     // ── The tools: the full Agent, as this user, through the normal chat route (its own checks, credits and saved
     // chat), as on the call ──
     // (the desktop talking lane's own tools: the hand-off to the chat and stopping its work)
-    const desktopRun = desktop ? desktopTools({ write, work: () => work, chat: () => sessionId, past: Array.isArray(turn.handed) ? turn.handed : [], note: isNote }) : null;
+    const desktopRun = desktop ? desktopTools({ write, work: () => work, chat: () => sessionId, past: Array.isArray(turn.handed) ? turn.handed : [], note: isNote, passFirst }) : null;
     const runTool = async (tool, { cutOff }) => {
         // A tool request cut off by the answer length limit has a broken input: ask the AI to try again
         if (cutOff) return { content: "Your request was cut off before it was complete. Try again, shorter.", is_error: true };
@@ -872,7 +910,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
 
     try {
         await Promise.all([
-            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn && (compressed || !turn.pieces) ? speak : null, speakStream: voiceOn && turn.pieces && !compressed ? speakPieces : null, audio: compressed ? sound : VOICE_AUDIO, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000 }),
+            runVoiceTurn({ messages, askModel, runTool, speak: voiceOn && (compressed || !turn.pieces) ? speak : null, speakStream: voiceOn && turn.pieces && !compressed ? speakPieces : null, audio: compressed ? sound : VOICE_AUDIO, send, isClosed: () => closed, onRound, beforeDone: (turn) => finish(turn), maxSpeakChars: gate?.maxChars || 4000, followThrough }),
             setup,
         ]);
     } catch (err) {
