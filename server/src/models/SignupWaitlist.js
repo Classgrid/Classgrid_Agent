@@ -16,10 +16,15 @@ const signupWaitlistSchema = new mongoose.Schema({
     joined_at: { type: Date, default: null },
     // The let-in email's link (owner, 2026-11-30: no second email code, the name already filled in): the link holds
     // a random key, only its SHA-256 is kept here; it works while the person is "let_in" and until it runs out
-    invite_hash: { type: String, default: null, index: { unique: true, sparse: true } },
+    invite_hash: { type: String, default: null },
     invite_expires_at: { type: Date, default: null },
 }, { timestamps: true });
 
 signupWaitlistSchema.index({ status: 1, createdAt: 1 });
+// No two people share a let-in link. Only a real key is compared: a person still waiting has none (null), and a
+// plain or sparse unique index counts every null as the same key, so only ONE person could wait and every other
+// save was refused (E11000 on invite_hash_1; 15 to 26 Dec 2026 people were told they were on the waitlist and were
+// never saved).
+signupWaitlistSchema.index({ invite_hash: 1 }, { unique: true, partialFilterExpression: { invite_hash: { $type: "string" } } });
 
 export default mongoose.models.SignupWaitlist || mongoose.model("SignupWaitlist", signupWaitlistSchema);
