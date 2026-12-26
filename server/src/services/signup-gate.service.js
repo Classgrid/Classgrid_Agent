@@ -174,8 +174,8 @@ export async function declinePeople(ids) {
     
     let moved = 0;
     for (const r of rows) {
-        const done = await SignupWaitlist.updateOne({ _id: r._id, status: "waiting" }, { $set: { status: "declined" } });
-        if (!done.modifiedCount) continue;
+        const done = await SignupWaitlist.deleteOne({ _id: r._id, status: "waiting" });
+        if (!done.deletedCount) continue;
         moved++;
         declineEmail(r).catch((err) => console.error("[signup-gate] decline email:", err?.message || err));
     }

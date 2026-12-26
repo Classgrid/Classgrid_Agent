@@ -9,7 +9,7 @@ const signupWaitlistSchema = new mongoose.Schema({
     // How they tried: "email", "google", "github", "phone"
     via: { type: String, default: "" },
     // "waiting" until let in, then "let_in"; "joined" once they made their account, "declined" if rejected
-    status: { type: String, enum: ["waiting", "let_in", "joined", "declined"], default: "waiting", index: true },
+    status: { type: String, enum: ["waiting", "let_in", "joined"], default: "waiting", index: true },
     tries: { type: Number, default: 1 },
     let_in_at: { type: Date, default: null },
     emailed_at: { type: Date, default: null },
