@@ -362,9 +362,9 @@ test("the first clause is voiced as soon as it is written; the rest of the sente
 test("who speaks: Claude picked in the chat speaks itself; anything else, or a model the voice turn cannot ask, has the fast voice model speak", () => {
     assert.equal(speakerFor("claude-opus-5-6"), "claude-opus-5-6");
     assert.equal(speakerFor(" claude-haiku-5-5 "), "claude-haiku-5-5");
-    assert.equal(speakerFor("gpt-6.2-sol"), "gpt-6.2-sol", "on the strong list");
-    assert.equal(speakerFor("gpt-6.2-sol", (id) => id.startsWith("claude-")), "", "... but a model the voice turn cannot ask falls back");
-    for (const slow of ["gemini-3.8-flash", "deepseek-v4-pro", "auto", "", null, undefined, 42, "kimi-k3"]) assert.equal(speakerFor(slow), "", String(slow));
+    assert.equal(speakerFor("claude-sonnet-5-5", (id) => id !== "claude-sonnet-5-5"), "", "a Claude model the voice turn cannot ask (turned off) falls back");
+    // (only Claude speaks itself; GPT and Grok did too until 2026-12-26, and are spoken by the fast voice model now)
+    for (const other of ["gpt-6.2-sol", "gpt-6-astra", "gpt-5.5", "grok-4.7", "gemini-3.8-flash", "gemini-4-hydrogen", "deepseek-v4-pro", "auto", "", null, undefined, 42, "kimi-k3", "qwen3-vl-235b", "nova-2-lite", "ergo-1.0"]) assert.equal(speakerFor(other), "", String(other));
 });
 
 test("the language allowlist: the apps' languages as their base code; anything else is today's request", () => {

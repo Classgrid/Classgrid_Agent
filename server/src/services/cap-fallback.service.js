@@ -180,7 +180,8 @@ export async function claudeWhenCapped(job, opts = {}) {
     if (opts.claudeOff || !process.env.ANTHROPIC_API_KEY) return null;
     // Gemini first: while a Gemini model can take this job, it is not started on Claude. It starts as usual and the
     // chat loop moves it to Gemini at its first refused round, then to Claude if Gemini fails (see the top of this file)
-    if (geminiFor(job, opts)) return null;
+    // (noGemini: a job no Gemini model stands in for, the spoken answer of voice mode: Claude is its only stand-in)
+    if (!opts.noGemini && geminiFor(job, opts)) return null;
     if (!(await cloudflareCapped())) return null;
     return claudeFor(job, opts);
 }

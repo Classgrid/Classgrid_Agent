@@ -123,7 +123,10 @@ export async function readOpenAiStream(res, onSentence, onText = null) {
             if (!c) return;
             if (c.finish_reason) finishReason = c.finish_reason;
             const delta = c.delta || {};
-            if (delta.content) { message.content += delta.content; if (onText) onText(delta.content); taker.push(delta.content); }
+            // (Gemini sends its thinking as content too, marked extra_content.google.thought: it is not the answer. Taken
+            // for the answer, it was written in the chat and spoken before the real words; owner, 2026-12-26)
+            const thought = delta.extra_content?.google?.thought === true;
+            if (delta.content && !thought) { message.content += delta.content; if (onText) onText(delta.content); taker.push(delta.content); }
             for (const t of delta.tool_calls || []) {
                 const i = Number.isInteger(t.index) ? t.index : message.tool_calls.length;
                 const cur = message.tool_calls[i] || (message.tool_calls[i] = { id: "", type: "function", function: { name: "", arguments: "" } });

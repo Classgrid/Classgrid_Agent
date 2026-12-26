@@ -273,6 +273,9 @@ function turnReads({ user, userId, orgId, userEmail, sessionId, isNew, wantsVoic
 // Cloudflare"): on a used-up day a Gemini model answers the turn in place of the Cloudflare model, and Claude Haiku
 // only when Gemini can't be used (claudeWhenCapped answers null while Gemini can). A turn whose picked model is
 // a Gemini model is not moved.
+// No Gemini stand-in since 2026-12-26 (owner: "backup will be Claude Haiku", "no Grok, no GPT ... or Gemini will be
+// kept for backup. Only Claude, Haiku and DeepSeek will be there for speaking"): Gemini's thinking had been spoken as
+// the answer. The stand-in for a model that cannot speak is Claude Haiku, after the same model on Google Cloud.
 // The same model first (owner, 2026-12-05: "DeepSeek Flash: when the 10 thousand Neurons are ended, transfer it to
 // GCP DeepSeek, keep the same model"): on a used-up day a turn of Cloudflare's DeepSeek V4.1 Flash is answered by
 // that same model on Google Cloud, and by Gemini only when it can't be used there. A turn whose picked model is
@@ -285,11 +288,9 @@ async function answerRoute(model, offModels) {
     if (!CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel) && !isGoogleDeepseekModel(answerModel) && !isBedrockModel(answerModel)) {
         const capFallback = await import("../services/cap-fallback.service.js");
         const same = await capFallback.sameModelWhenCapped(answerModel, capSwitches || {}).catch(() => null);
-        const gemini = same ? null : await capFallback.geminiWhenCapped("simple", capSwitches || {}).catch(() => null);
         if (same) answerModel = same;
-        else if (gemini) answerModel = gemini;
         else {
-            const stand = await capFallback.claudeWhenCapped("simple", capSwitches).catch(() => null);
+            const stand = await capFallback.claudeWhenCapped("simple", { ...(capSwitches || {}), noGemini: true }).catch(() => null);
             if (stand) { answerModel = stand; claudeByCap = true; }
         }
     }
@@ -634,10 +635,11 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                 // Cloudflare's cap had no room for this request (or was reached in the middle of the turn), or the
                 // Cloudflare model failed (an error, a timeout): Claude Haiku answers it and the rest of the turn
                 // (owner, 2026-11-28: "whenever Cloudflare fails send it to Haiku"; before, only the cap moved it)
-                // Since 2026-12-03 a Gemini model is asked first, for this request and the rest of the turn; when it
-                // can't be used or fails too (now, or in a later request of the turn), Claude Haiku answers as before.
+                // (from 2026-12-03 to 2026-12-26 a Gemini model was asked before Claude Haiku: no more, see answerRoute)
                 // (the cap refused Cloudflare's DeepSeek V4.1 Flash in the middle of the day: the same model on Google
-                // Cloud answers this request and the rest of the turn, before any Gemini model is asked)
+                // Cloud answers this request and the rest of the turn, before Claude Haiku is asked)
+                // A picked model that speaks itself where it may (a Gemini, GPT or Grok model on the phone or the
+                // website) and cannot answer is stood in for by Claude Haiku too.
                 if (!abort.signal.aborted && isCfNeuronCapError(e)) {
                     const same = await import("../services/cap-fallback.service.js").then((m) => m.sameModelOnGoogle(answerModel, capSwitches || {})).catch(() => null);
                     if (same) {
@@ -645,18 +647,7 @@ export const answerVoiceTurn = async (turn, line, voiceInput) => {
                         try {
                             return await fallbackVoiceAnswer({ ...ask, model: answerModel });
                         } catch (sameErr) {
-                            console.warn(`[voice turn] ${same} could not answer (${String(sameErr?.message || sameErr).slice(0, 160)}); Gemini is asked`);
-                        }
-                    }
-                }
-                if (!abort.signal.aborted && !CLAUDE_CHAT_MODELS.has(answerModel) && !isGeminiModel(answerModel)) {
-                    const gemini = await import("../services/cap-fallback.service.js").then((m) => m.geminiFor("simple", capSwitches || {})).catch(() => null);
-                    if (gemini) {
-                        answerModel = gemini;
-                        try {
-                            return await geminiVoiceAnswer({ ...ask, model: answerModel });
-                        } catch (geminiErr) {
-                            console.warn(`[voice turn] ${gemini} could not answer (${String(geminiErr?.message || geminiErr).slice(0, 160)}); Claude Haiku is asked`);
+                            console.warn(`[voice turn] ${same} could not answer (${String(sameErr?.message || sameErr).slice(0, 160)}); Claude Haiku is asked`);
                         }
                     }
                 }

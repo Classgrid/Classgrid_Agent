@@ -14,11 +14,11 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], formats: [], agent: [], dailyTaken: 0 };
+const log = { saved: [], history: [], asked: [], counted: [], charged: [], settled: 0, io: [], spoken: [], formats: [], agent: [], kinds: [], dailyTaken: 0 };
 const knobs = { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [] };
 const kept = new Map(); // what the turn keeps in Redis (the mark of a cut answer)
 const reads = { tokens: 0, input: 0, plan: 0, history: 0, session: 0 }; // how many times each check was read
-const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats", "agent"]) log[k] = []; kept.clear(); log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [] }); for (const k of Object.keys(reads)) reads[k] = 0; };
+const reset = () => { for (const k of ["saved", "history", "asked", "counted", "charged", "io", "spoken", "formats", "agent", "kinds"]) log[k] = []; kept.clear(); log.settled = 0; log.dailyTaken = 0; Object.assign(knobs, { tokensOk: true, inputAllowed: true, modelDelayMs: 0, session: null, askAgent: "", agentHangs: false, chat: [], fallbackFails: false, claudeFor: null, geminiFor: null }); for (const k of Object.keys(reads)) reads[k] = 0; };
 
 const named = (path, namedExports, defaultExport) => mock.module(path, { namedExports, ...(defaultExport !== undefined ? { defaultExport } : {}) });
 const model = { updateOne: () => ({ catch() {} }), findById: () => ({ select: () => ({ lean: () => ({ catch: async () => null }) }) }), create: async () => ({}) };
@@ -66,7 +66,13 @@ const voiceAnswer = async ({ system, messages, onSentence, onText, signal }) => 
     await onSentence?.(text);
     return { model: "test-model", content: [{ type: "text", text }], text, tools: [], cutOff: false, usage: { prompt_tokens: 100, completion_tokens: 8 }, aborted: false };
 };
-named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: voiceAnswer, claudeVoiceAnswer: voiceAnswer, geminiVoiceAnswer: voiceAnswer, bedrockVoiceAnswer: voiceAnswer, runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
+// (which kind of model was asked, and with which model; the fast voice model can be made to fail)
+const asKind = (kind) => async (ask) => {
+    log.kinds.push({ kind, model: ask.model });
+    if (kind === "fallback" && knobs.fallbackFails) throw new Error("the model could not answer");
+    return voiceAnswer(ask);
+};
+named("../src/services/whatsapp-call.service.js", { fallbackVoiceAnswer: asKind("fallback"), claudeVoiceAnswer: asKind("claude"), geminiVoiceAnswer: asKind("gemini"), bedrockVoiceAnswer: asKind("bedrock"), runAgentTask: async (who, question, a, b, sessionId, c, body, signal) => {
     log.agent.push(question);
     // (work that goes on until the talk stops it)
     if (knobs.agentHangs) return new Promise((resolve) => { if (signal?.aborted) resolve({ aborted: true }); else signal?.addEventListener("abort", () => resolve({ aborted: true })); });
@@ -87,7 +93,7 @@ named("../src/services/voice-input-limit.service.js", {
 });
 named("../src/services/daily-messages.service.js", { takeDailyMessage: async () => { log.dailyTaken++; return null; } });
 named("../src/services/ai/voice.service.js", { transcribeAudioDetailed: async () => ({ text: "what is the capital of japan", by: "elevenlabs" }) });
-named("../src/services/cap-fallback.service.js", { claudeSwitches: async () => ({ claudeOff: false, disabled: [] }), sameModelWhenCapped: async () => null, geminiWhenCapped: async () => null, claudeWhenCapped: async () => null, sameModelOnGoogle: async () => null, geminiFor: async () => null, claudeFor: async () => null });
+named("../src/services/cap-fallback.service.js", { claudeSwitches: async () => ({ claudeOff: false, disabled: [] }), sameModelWhenCapped: async () => null, geminiWhenCapped: async () => null, claudeWhenCapped: async () => null, sameModelOnGoogle: async () => null, geminiFor: async () => knobs.geminiFor || null, claudeFor: async () => knobs.claudeFor || null });
 named("../src/services/user-push.service.js", { pushSharedChat: async () => {} });
 named("../src/services/socket.service.js", { getIO: () => null });
 named("../src/services/sonic-ears.service.js", { sonicHears: (c) => !String(c || "").startsWith("mr"), sonicReady: async () => true, sonicUsd: () => 0, SONIC_USAGE_MODEL: "nova-2-sonic", openEars: () => ({ audio() {}, close() {} }) });
@@ -454,4 +460,32 @@ test("an answer that was not cut, and one cut before it wrote anything, leave no
     out = liveLine();
     await answerVoiceTurn({ user, io, live: true, heardSeconds: 2, body: { ...body, text: "hello" } }, out.line, input());
     assert.doesNotMatch(log.asked.at(-1).messages.at(-1).content, /cut short/);
+});
+
+// Owner, 2026-12-26: "Only two models will speak. One is DeepSeek and one is Claude Haiku." A Gemini model is never
+// the backup, even when one could be used.
+test("the fast voice model cannot answer: Claude Haiku speaks, a Gemini model is never asked", async () => {
+    reset();
+    knobs.fallbackFails = true;
+    knobs.claudeFor = "claude-haiku-5-5";
+    knobs.geminiFor = "google/gemini-4-hydrogen";
+    const res = fakeResponse();
+    await voiceTurn(request({ text: "what is the capital of japan", language: "en-IN", voice: "classgrid" }), res);
+    assert.deepEqual(log.kinds.map((k) => k.kind), ["fallback", "claude"]);
+    assert.equal(log.kinds[1].model, "claude-haiku-5-5");
+    assert.ok(!log.kinds.some((k) => k.kind === "gemini" || /gemini/i.test(String(k.model))), "no Gemini model was asked");
+    const events = res.events();
+    assert.equal(events.find((e) => e.type === "text")?.delta, "Tokyo is the capital of Japan.");
+    assert.ok(events.some((e) => e.type === "audio"), "the answer is spoken");
+    assert.deepEqual(log.saved.map((m) => m.role), ["user", "assistant"]);
+});
+
+test("the fast voice model cannot answer and Claude Haiku is switched off: the turn fails, a Gemini model is still not asked", async () => {
+    reset();
+    knobs.fallbackFails = true;
+    knobs.geminiFor = "google/gemini-4-hydrogen";
+    const res = fakeResponse();
+    await voiceTurn(request({ text: "what is the capital of japan", language: "en-IN", voice: "classgrid" }), res);
+    assert.deepEqual(log.kinds.map((k) => k.kind), ["fallback"]);
+    assert.ok(!res.events().some((e) => e.type === "audio"), "nothing is spoken by another model");
 });

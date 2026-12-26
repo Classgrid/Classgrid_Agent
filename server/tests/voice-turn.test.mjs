@@ -129,6 +129,23 @@ test("a stream that is cut off passes on what had arrived, and voices no half se
     assert.deepEqual(sentences, ["First sentence."]);
 });
 
+test("Gemini's thinking is not the answer: it is neither written nor spoken", async () => {
+    const pieces = [], sentences = [];
+    const chunk = (delta, extra = {}) => sse({ choices: [{ delta, ...extra }] });
+    const thought = { extra_content: { google: { thought: true } } };
+    const { choice } = await readOpenAiStream(sseResponse([
+        chunk({ content: "**Clarifying the question**\n\nI am working out what was asked. ", ...thought }),
+        chunk({ content: "It is a simple sum.", ...thought }),
+        chunk({ content: "Two plus three " }),
+        chunk({ content: "More thinking in the middle.", ...thought }),
+        chunk({ content: "is five.", extra_content: { google: { thought: false } } }, { finish_reason: "stop" }),
+        "data: [DONE]\n\n",
+    ]), (s) => sentences.push(s), (p) => pieces.push(p));
+    assert.deepEqual(pieces, ["Two plus three ", "is five."]);
+    assert.deepEqual(sentences, ["Two plus three is five."]);
+    assert.equal(choice.message.content, "Two plus three is five.");
+});
+
 test("the fallback model's stream is read the same way", async () => {
     const pieces = [], sentences = [];
     const chunk = (delta, extra = {}) => sse({ choices: [{ delta, ...extra }] });

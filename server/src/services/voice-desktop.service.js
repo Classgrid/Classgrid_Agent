@@ -126,8 +126,11 @@ export function desktopPromptLines(work, past = [], at = Date.now()) {
  * strong model that starts to answer fast speaks itself (and does the work in the chat too); anything else, and a
  * picked model the voice turn cannot ask (`canSpeak`: Bedrock's models, a model turned off), has the fast voice model
  * speak ("": the voice turn's own default, DeepSeek V4.1 Flash with its stand-ins) and pass work to the picked model.
+ * Only Claude speaks itself (owner, 2026-12-26: "only keep Claude models speak their own", every other one is spoken
+ * by DeepSeek as Gemini already was). Until then GPT and Grok spoke themselves too: at the month's Amazon Bedrock
+ * limit they could not, Gemini stood in, and its thinking was spoken as the answer.
  */
-export const SPEAKS_ITSELF = [/^claude-/i, /^gpt-/i, /^grok-/i];
+export const SPEAKS_ITSELF = [/^claude-/i];
 export function speakerFor(picked, canSpeak = () => true) {
     const id = typeof picked === "string" ? picked.trim() : "";
     return id && SPEAKS_ITSELF.some((r) => r.test(id)) && canSpeak(id) ? id : "";
