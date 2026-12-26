@@ -793,18 +793,20 @@ export function createTalk({ emit, io = null, userId, issuedAtMs = null, website
     };
 }
 
-// One live talk for a person at a time on this process (a second phone's talk ends the first one's line)
-const talks = new Map();
+// A person talks live on several devices at the same time, each on its own line (owner, 2026-12-26: "support 10
+// devices": the desktop app, Classgrid Code, the extension, the phone and the website). Before, a person had one live
+// talk on this process: a second talk ended the first one's line ("replaced"), and that talk went on with the
+// read-aloud player. Only past LIVE_TALKS_MAX does the newest talk take the oldest one's line.
+export const LIVE_TALKS_MAX = 10;
+const talks = new Map(); // userId -> the person's live talks, oldest first
+const liveTalksOf = (userId) => [...(talks.get(String(userId)) || [])].filter((t) => !t.closed);
 
 /**
- * Whether this person has a live talk on another socket of this process. A talk whose line was taken over by a newer
- * talk of theirs asks for it back with `back` (voiceLiveStart): it gets it only once the newer talk is over, so two
- * open talks never take the line from each other again and again.
+ * Whether every line of this person is taken by talks on other sockets of this process. A talk whose line was taken
+ * over (the person began an eleventh) asks for one back with `back` (voiceLiveStart): it gets it only once a line is
+ * free, so open talks never take the line from each other again and again.
  */
-export const liveElsewhere = (userId, socketId) => {
-    const t = talks.get(String(userId));
-    return !!t && !t.closed && t.socketId !== socketId;
-};
+export const liveElsewhere = (userId, socketId) => liveTalksOf(userId).filter((t) => t.socketId !== socketId).length >= LIVE_TALKS_MAX;
 
 /** The socket's part of the live line (services/socket.service.js, for every connection). */
 export function registerVoiceLiveSocket(socket, { io = null, deps: given = null } = {}) {
@@ -820,14 +822,21 @@ export function registerVoiceLiveSocket(socket, { io = null, deps: given = null 
             if (!deps.sonicHears(choices.language)) return answer({ ok: false, code: "language" });
             if (talk) talk.close("stopped");
             const userId = ticket.userId;
-            talks.get(userId)?.close("replaced");
+            // (every line of the person's is taken: the oldest talk gives its line up)
+            const open = liveTalksOf(userId);
+            if (open.length >= LIVE_TALKS_MAX) open[0].close("replaced");
             const mine = createTalk({
                 emit, io, userId, issuedAtMs: ticket.issuedAtMs, website: ticket.website, choices, deps,
-                onClosed: () => { if (talks.get(userId) === mine) talks.delete(userId); if (talk === mine) talk = null; },
+                onClosed: () => {
+                    const theirs = talks.get(userId);
+                    if (theirs) { theirs.delete(mine); if (!theirs.size) talks.delete(userId); }
+                    if (talk === mine) talk = null;
+                },
             });
             mine.socketId = socket.id;
             talk = mine;
-            talks.set(userId, mine);
+            if (!talks.has(userId)) talks.set(userId, new Set());
+            talks.get(userId).add(mine);
             answer({ ok: true });
         } catch (e) {
             console.error("[voice live] could not start:", e);

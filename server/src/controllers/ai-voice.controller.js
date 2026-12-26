@@ -973,8 +973,9 @@ export const voiceLiveStart = async (req, res) => {
         ]);
         if (!gate.allowed) return no("unavailable");
         if (!ready) return no("not_ready");
-        // A talk whose line a newer talk of the same person's took over asks for it back (`back`): not while that
-        // newer talk has it ("busy": the app asks again later). A talk the person starts takes the line as before.
+        // A person has several live talks at once, each on its own line (voice-live.service.js LIVE_TALKS_MAX). A talk
+        // whose line was taken over, because the person began one more than that, asks for one back (`back`): not
+        // while every line is taken ("busy": the app asks again later). A talk the person starts always gets a line.
         if (req.body?.back === true && liveElsewhere(user._id, socketId)) return no("busy");
         const ticket = await makeLiveTicket({ userId: user._id, socketId, issuedAtMs: typeof req.authIssuedAtMs === "number" ? req.authIssuedAtMs : null, website: isWebsite(req) });
         return res.json({ live: true, ticket });

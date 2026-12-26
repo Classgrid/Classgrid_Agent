@@ -24,7 +24,7 @@ mock.module("../src/config/redis.js", {
         multi: () => { const ops = []; const m = { get: (k) => { ops.push(() => [null, store.get(k) ?? null]); return m; }, del: (k) => { ops.push(() => [null, store.delete(k) ? 1 : 0]); return m; }, exec: async () => ops.map((f) => f()) }; return m; },
     },
 });
-const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket, liveElsewhere } = await import("../src/services/voice-live.service.js");
+const { createTalk, isEcho, makeLiveTicket, registerVoiceLiveSocket, liveElsewhere, LIVE_TALKS_MAX } = await import("../src/services/voice-live.service.js");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // 100 ms of answer voice, as a voice turn sends it (24 kHz 16-bit as base64)
@@ -369,18 +369,40 @@ test("the ticket opens one talk, once, on the socket it was made for", async () 
     assert.deepEqual(await start(mine, {}), { ok: false, code: "bad_ticket" });
     assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "mr-IN" }), { ok: false, code: "language" });
 
-    // A newer talk of the same person takes the line; the older one may have it back only once the newer is over
-    assert.equal(liveElsewhere("u1", "s1"), false, "the talk on this socket is the person's own");
-    assert.equal(liveElsewhere("u1", "s9"), true, "seen from another socket, the person has a live talk");
-    const second = socketOf("s9", "u1");
-    registerVoiceLiveSocket(second, { deps });
-    assert.deepEqual(await start(second, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s9" }), language: "en-IN" }), { ok: true });
-    assert.deepEqual(mine.emitted.at(-1), ["voice:event", { type: "live_ended", reason: "replaced" }], "the older talk is told its line was taken over");
-    assert.equal(liveElsewhere("u1", "s1"), true, "the older talk asks to come back: the newer one has the line");
-    second.fire("voice:stop");
-    assert.equal(liveElsewhere("u1", "s1"), false, "the newer talk is over: the older one may have the line back");
+    // The same person talks live on ten devices at the same time: no talk takes another's line
+    assert.equal(LIVE_TALKS_MAX, 10);
+    const ended = (socket) => socket.emitted.filter(([name, e]) => name === "voice:event" && e?.type === "live_ended");
+    const more = [];
+    for (let i = 2; i <= LIVE_TALKS_MAX; i += 1) {
+        const next = socketOf(`d${i}`, "u1");
+        registerVoiceLiveSocket(next, { deps });
+        assert.deepEqual(await start(next, { ticket: await makeLiveTicket({ userId: "u1", socketId: `d${i}` }), language: "en-IN" }), { ok: true }, `talk ${i} of the same person starts`);
+        more.push(next);
+    }
+    assert.equal(ended(mine).length, 0, "the first talk keeps its line while nine more of the person's are open");
+    for (const s of more) assert.equal(ended(s).length, 0, "and so does every other one");
+    assert.equal(liveElsewhere("u1", "s1"), false, "a talk that has a line is not refused one");
+    assert.equal(liveElsewhere("u1", "new"), true, "seen from an eleventh socket, every line of the person's is taken");
     assert.equal(liveElsewhere("nobody", "s1"), false);
-    mine.fire("disconnect");
+
+    // An eleventh talk takes the oldest one's line; that one has a line back only once one is free
+    const eleventh = socketOf("d11", "u1");
+    registerVoiceLiveSocket(eleventh, { deps });
+    assert.deepEqual(await start(eleventh, { ticket: await makeLiveTicket({ userId: "u1", socketId: "d11" }), language: "en-IN" }), { ok: true });
+    assert.deepEqual(mine.emitted.at(-1), ["voice:event", { type: "live_ended", reason: "replaced" }], "the oldest talk is told its line was taken over");
+    for (const s of more) assert.equal(ended(s).length, 0, "the other nine keep theirs");
+    assert.equal(liveElsewhere("u1", "s1"), true, "the oldest talk asks to come back: every line is taken");
+    more[0].fire("voice:stop");
+    assert.equal(liveElsewhere("u1", "s1"), false, "one talk is over: the oldest one may have a line back");
+    assert.deepEqual(await start(mine, { ticket: await makeLiveTicket({ userId: "u1", socketId: "s1" }), language: "en-IN" }), { ok: true });
+    assert.equal(ended(eleventh).length, 0, "and coming back takes nobody's line");
+    // another person's talks are their own
+    const stranger = socketOf("x1", "u2");
+    registerVoiceLiveSocket(stranger, { deps });
+    assert.deepEqual(await start(stranger, { ticket: await makeLiveTicket({ userId: "u2", socketId: "x1" }), language: "en-IN" }), { ok: true });
+    assert.equal(ended(eleventh).length, 0);
+    for (const s of [mine, eleventh, stranger, ...more]) s.fire("disconnect");
+    assert.equal(liveElsewhere("u1", "new"), false, "every talk is over: no line is taken");
 });
 
 test("the turn's checks are read while the person speaks, and handed to the turn that answers those words", async () => {
