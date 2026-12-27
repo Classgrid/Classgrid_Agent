@@ -15,7 +15,7 @@ export function SettingsInputBoxCard() {
     <section className="mt-6">
       <h3 className="text-sm font-semibold text-foreground mb-2">Input box</h3>
       <div className="rounded-xl border border-border bg-card">
-        <div className="flex items-center justify-between gap-6 px-5 py-4">
+        <div className="flex flex-col items-start gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6 px-5 py-4">
           <div className="flex flex-col gap-0.5 min-w-0">
             <span className="text-sm font-medium text-foreground">Queued messages</span>
             <span className="text-xs text-muted-foreground">

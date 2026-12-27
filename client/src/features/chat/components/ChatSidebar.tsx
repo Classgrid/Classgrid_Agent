@@ -69,6 +69,7 @@ import {
 import { DEFAULT_USER_AVATAR, DEFAULT_GROUP_AVATAR } from "@/lib/constants";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/marketing_ui/tooltip";
 import { useUploadContext } from "../context/UploadContext";
+import { SidebarTrigger, useSidebar } from "@/components/marketing_ui/sidebar";
 
 interface ChatSidebarProps {
   threads: ChatThread[];
@@ -86,6 +87,15 @@ interface ChatSidebarProps {
   onBulkClear?: (threadIds: string[]) => void;
   onOpenStarredMessages?: () => void;
   onOpenBlockedContacts?: () => void;
+}
+
+// The website on a phone: the sidebar is a sheet, and Grids (/agent/chat) had nothing to open it (the layout draws its
+// own button only on the super admin's Grids), so nothing led back to the chats. It sits in the room left of "Chats",
+// on the list only: an open chat has its own back arrow there (owner, 2026-12-27)
+function PhoneSidebarButton() {
+  const { isMobile } = useSidebar();
+  if (!isMobile || import.meta.env.VITE_DESKTOP === "1") return null;
+  return <SidebarTrigger className="absolute -left-1.5 top-1/2 -translate-y-1/2" />;
 }
 
 function getInitials(name: string) {
@@ -271,7 +281,10 @@ export function ChatSidebar({
               </div>
             ) : (
               <>
-                <h2 className="text-xl font-bold text-foreground ml-8">Chats</h2>
+                <div className="relative flex items-center">
+                  {window.location.pathname.startsWith("/agent") && <PhoneSidebarButton />}
+                  <h2 className="text-xl font-bold text-foreground ml-8">Chats</h2>
+                </div>
                 <div className="flex items-center gap-2">
                   <button
                     onClick={onNewChat}

@@ -729,6 +729,19 @@
   html.studio-pane-max .studio-chat-crumb {
     display: none !important; /* (beats the crumb's own flex class) */
   }
+  /* Studio on a phone (the website under 768px, StudioModePage.tsx): no strip under a new chat's message box */
+  html.studio-phone .cg-composer-strip {
+    display: none !important; /* (beats the strip's own flex class) */
+  }
+  /* Studio on a phone: the chat's top bar keeps only the sidebar button, the chat's name, the chat's menu and the
+     pane button. The project's name before the chat's, Share Grid, Share and Overview are not shown, and the name
+     is cut short before the buttons on the right, so nothing sits on top of anything (owner, 2026-12-27) */
+  html.studio-phone .studio-phone-hide {
+    display: none !important;
+  }
+  html.studio-phone .studio-chat-crumb {
+    max-width: calc(100% - 10.5rem) !important;
+  }
   html.studio-sidebar-hidden [data-slot="sidebar-gap"] {
     width: 0 !important;
   }

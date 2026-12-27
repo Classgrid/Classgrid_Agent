@@ -153,6 +153,7 @@ import {
   SidebarMenuItem,
   SidebarMenuButton,
   SidebarTrigger,
+  useSidebar,
 } from "@/components/marketing_ui/sidebar";
 import { dashboardConfigs } from "@/config/sidebar";
 import type { DashboardRole } from "./DashboardLayout";
@@ -205,6 +206,16 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
   const isStudio = location.pathname.split("/").includes("studio") || studioEverywhere;
   // Settings (website and desktop app): its own sidebar, with its sections and a search box (SettingsNav)
   const onSettings = isSettingsPath(location.pathname) && import.meta.env.VITE_EDITOR !== "1";
+  // The website on a phone: a back row over the sections (the sidebar is a sheet over the page there, and covers the
+  // top bar's back arrow; owner, 2026-12-27). It leaves Settings the way that arrow does (DashboardLayout
+  // leaveSettings) and closes the sheet
+  const { isMobile, setOpenMobile } = useSidebar();
+  const settingsBackRow = onSettings && isMobile && !DESKTOP_APP;
+  const leaveSettings = () => {
+    setOpenMobile(false);
+    if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
+    else navigate(location.pathname.startsWith("/superadmin") ? "/superadmin" : "/agent");
+  };
   const [searchQuery, setSearchQuery] = useState("");
   // Desktop app's back and forward buttons: whether there is a place to go back or forward to (the browser's
   // Navigation API; both stay on where it is missing)
@@ -381,11 +392,11 @@ export function AppSidebar({ role, user }: AppSidebarProps) {
       <SidebarContent className="p-0">
         <SlidingSidebar
           showNested={showStorageMenu || showAgentMenu || onSettings}
-          onBack={() => { setShowStorageMenu(false); setShowAgentMenu(false); }}
+          onBack={() => { if (settingsBackRow) { leaveSettings(); return; } setShowStorageMenu(false); setShowAgentMenu(false); }}
           // (the super admin's Studio keeps its back button, the way to the main menu now that Agent mode is gone: in
           // the desktop app since 2026-11-06, on the website since 2026-12-03)
-          hideBack={location.pathname.split("/").includes("project") || !!studioPages || onSettings}
-          nestedTitle={showStorageMenu ? "Storage" : showAgentMenu ? "Studio" : ""}
+          hideBack={location.pathname.split("/").includes("project") || (settingsBackRow ? false : !!studioPages || onSettings)}
+          nestedTitle={settingsBackRow ? "Back" : showStorageMenu ? "Storage" : showAgentMenu ? "Studio" : ""}
           mainMenu={
             <>
               {sectionsWithBadges.map((section, index) => (

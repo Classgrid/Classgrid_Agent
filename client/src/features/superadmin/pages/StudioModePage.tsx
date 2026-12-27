@@ -51,7 +51,14 @@ type Tab = { id: string; kind: TabKind; path?: string; docId?: string; title?: s
 // commands that keep running on this computer. The website has no such tab ("the website has no background work at
 // all, remove it from the web"). Classgrid Code keeps the tab it had.
 const AGENTS_TAB_HERE = BACKGROUND_WORK_HERE || import.meta.env.VITE_EDITOR === "1";
-const tabHere = (kind: TabKind) => kind !== "agents" || AGENTS_TAB_HERE;
+// The website opened on a phone (under 768px wide, the same width as hooks/use-mobile.tsx; not the desktop app and not
+// Classgrid Code's panel, which are narrow in their own way). There the right pane never sits beside the chat: a phone
+// is narrower than the pane's and the chat's smallest widths together, so the chat was squeezed to one letter a line
+// (owner, 2026-12-27). The pane opens over the whole screen instead, as it does maximized, and the tabs that need a
+// computer's screen (Browser, Terminal, Project, Review) are not offered.
+const phoneWeb = () => import.meta.env.VITE_EDITOR !== "1" && !(window as { classgridDesktop?: { isDesktop?: boolean } }).classgridDesktop?.isDesktop && window.innerWidth < 768;
+const PHONE_OFF = new Set<TabKind>(["browser", "terminal", "project", "review"]);
+const tabHere = (kind: TabKind) => (kind !== "agents" || AGENTS_TAB_HERE) && !(PHONE_OFF.has(kind) && phoneWeb());
 const TAB_INFO: Record<TabKind, { label: string; Icon: typeof Globe }> = {
   browser: { label: "Browser", Icon: Globe },
   review: { label: "Review", Icon: FileDiff },
@@ -118,13 +125,15 @@ function readTabs(): { tabs: Tab[]; active: string | null } {
     const tabs = Array.isArray(saved?.tabs) ? (saved.tabs as Tab[]).filter((t) => t && typeof t.id === "string" && TAB_KINDS.has(t.kind) && tabHere(t.kind) && (t.kind !== "file" || typeof t.path === "string") && ((t.kind !== "doc" && t.kind !== "page") || /^[0-9a-f]{24}$/i.test(String(t.docId || ""))) && keptView(t)) : [];
     if (tabs.length) return { tabs, active: tabs.some((t) => t.id === saved.active) ? saved.active : tabs[0]!.id };
   } catch { /* storage blocked */ }
+  if (phoneWeb()) return { tabs: [], active: null }; // (a phone has no Browser tab: the pane starts on its "+" page)
   return { tabs: [{ id: "browser-1", kind: "browser" }], active: "browser-1" };
 }
 
 function readPane(): { open: boolean; width: number } {
   try {
     const saved = JSON.parse(localStorage.getItem(PANE_KEY) || "null");
-    if (saved && typeof saved.width === "number") return { open: !!saved.open, width: saved.width }; // a refresh keeps the pane open or closed
+    // (a phone starts on the chat: the pane would cover it)
+    if (saved && typeof saved.width === "number") return { open: !!saved.open && !phoneWeb(), width: saved.width }; // a refresh keeps the pane open or closed
   } catch { /* storage blocked */ }
   return { open: false, width: Math.round(window.innerWidth * 0.4) };
 }
@@ -139,7 +148,16 @@ export function StudioModePage() {
   const pageId = pathParts[pathParts.indexOf("studio") + 1] || "";
   const toolPage = pageId === "schedule" || pageId === "library" || pageId === "calls";
   const paneOpen = pane.open && !toolPage;
-  const [maximized, setMaximized] = useState(false);
+  // (on a phone the pane is always the whole screen, phoneWeb above; "maximized" below is true for both)
+  const [phone, setPhone] = useState(phoneWeb);
+  useEffect(() => {
+    const mql = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setPhone(phoneWeb());
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  const [maximizedByUser, setMaximized] = useState(false);
+  const maximized = maximizedByUser || phone;
   // The chat's top bar can be hidden with its own button (lib/studioTopBar.tsx): the chat then starts at the top, and
   // only that button and the right pane's stay, floating at the top right corner. A page (Schedule, Library, Calls)
   // has its own top bar, which stays.
@@ -158,6 +176,12 @@ export function StudioModePage() {
     document.documentElement.classList.toggle("studio-pane-max", maximized && pane.open);
     return () => document.documentElement.classList.remove("studio-pane-max");
   }, [maximized, pane.open]);
+  // (a phone: the strip under a new chat's message box, "Choose project", Files and Plugins, is not shown, styles/global.css;
+  // owner, 2026-12-27: "I think it is not needed")
+  useEffect(() => {
+    document.documentElement.classList.toggle("studio-phone", phone);
+    return () => document.documentElement.classList.remove("studio-phone");
+  }, [phone]);
   // A narrow pane shows its tabs as icons only (the name shows on hover)
   // The room the chat and the pane share (the row's width), once it has settled; the pane's shown width from it
   // (pane.width is the width the user chose: it is shown narrower only while there is too little room for it)
@@ -485,7 +509,10 @@ export function StudioModePage() {
       setPushing(false);
     }
   };
-  const { state: sidebarState, isMobile, toggleSidebar, setOpen: setSidebarOpen } = useSidebar();
+  const { state: sidebarState, isMobile, toggleSidebar, setOpen: setSidebarOpen, setOpenMobile } = useSidebar();
+  // A phone: the chat list is a sheet over the chat, so it closes once a chat or a page was picked in it (it stayed
+  // open over the chat that was just opened; owner, 2026-12-27: "why does it not auto hide")
+  useEffect(() => { if (isMobile) setOpenMobile(false); }, [pathname, isMobile, setOpenMobile]);
   const [sidebarW, setSidebarW] = useState<number>(() => {
     // (website: the left sidebar is not resizable, it is always its normal width; only the right pane is dragged.
     // A sidebar dragged wide left too little room for the chat beside the pane; owner, 2026-12-03)
@@ -886,10 +913,11 @@ export function StudioModePage() {
       pageContext={{ path: "/c/studio", title: "Studio" }}
       // (the project tab on top of the message box, in the desktop app and on the website: taken off the website
       // on 2026-12-01 and put back the next day, both at the owner's word)
-      inputHeader={<StudioProjectPicker />}
+      // (not on a phone: a project is code, worked on at a computer; owner, 2026-12-27)
+      inputHeader={phone ? undefined : <StudioProjectPicker />}
       studioMenu={!paneOpen}
     />
-  ), [paneOpen]);
+  ), [paneOpen, phone]);
 
   const quick = reduce ? { duration: 0 } : { duration: 0.2, ease: EASE };
   const pill = reduce ? { duration: 0 } : { type: "spring" as const, stiffness: 520, damping: 40 };
@@ -1109,9 +1137,10 @@ export function StudioModePage() {
                         {(maximized || shownPaneW >= 560) && <span>Push</span>}
                       </button>
                     )}
+                    {/* (a phone has no smaller size to go back to) */}
                     <button
                       onClick={() => setMaximized((m) => !m)}
-                      className={iconBtn}
+                      className={`${iconBtn} ${phone ? "hidden" : ""}`}
                       title={maximized ? "Restore pane" : "Maximize pane"}
                       aria-label={maximized ? "Restore pane" : "Maximize pane"}
                     >

@@ -7504,7 +7504,9 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
         "relative",
         variant === "full-page"
           // Phones: solid page colour behind the input so messages scrolling under it don't show at its sides
-          ? "absolute bottom-0 left-0 right-0 z-10 pointer-events-none max-sm:!bg-[#fafafa] max-sm:dark:!bg-black max-sm:pt-2"
+          // (not in Studio: its page is not black, so the band showed as a black block behind the box, and its chat
+          // box sits under the messages, not over them; owner, 2026-12-27)
+          ? cn("absolute bottom-0 left-0 right-0 z-10 pointer-events-none max-sm:pt-2", !studioLook && "max-sm:!bg-[#fafafa] max-sm:dark:!bg-black")
           : variant === "overlay" ? "" : "border-t border-border"
       )}>
         <AnimatePresence>
@@ -8213,7 +8215,8 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                 {/* A conversation (no project) has Agent mode's sharing, Share Grid and Share, before its menu (the menu
                     has Pin), as Studio's own buttons; Share Grid is a tab of Studio's right pane. Once the chat has a
                     project it is a project chat, as before (owner, 2026-12-03) */}
-                {studioConversation && <StudioShareButtons sessionId={sessionId} onShare={handleDirectShare} />}
+                {/* (a phone has no room for them beside the chat's name: styles/global.css, .studio-phone-hide) */}
+                {studioConversation && <span className="studio-phone-hide contents"><StudioShareButtons sessionId={sessionId} onShare={handleDirectShare} /></span>}
                 <StudioChatMenu
                   sessionId={sessionId}
                   isPinned={isPinned}
@@ -8225,7 +8228,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
                     belongs to a project. A conversation has no project to open there, so it has no such button
                     (owner, 2026-12-03); it appears the moment the chat is given a project. */}
                 {!studioConversation && <OpenInProjectButton sessionId={sessionId} />}
-                <StudioOverviewButton sessionId={sessionId} />
+                <span className="studio-phone-hide contents"><StudioOverviewButton sessionId={sessionId} /></span>
               </div>
             )}
             {/* Desktop app: Schedule and Library in Studio have the same top bar as Grids, Requests and Audit Logs

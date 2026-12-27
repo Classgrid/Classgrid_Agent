@@ -67,10 +67,12 @@ import { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbS
 import { Separator } from "@/components/marketing_ui/separator";
 import { Link } from "react-router-dom";
 import { useBreadcrumbStore } from "@/store/useBreadcrumbStore";
-import { ChevronDown, LayoutDashboard } from "lucide-react";
+import { ArrowLeft, ChevronDown, LayoutDashboard } from "lucide-react";
+import { isSettingsPath } from "@/features/shared/settings/settingsSections";
 
 import { AppSidebar } from "./AppSidebar";
 import { resolveDashboardPageTitle } from "@/config/sidebar";
+import { useIsMobile } from "@/hooks/use-mobile";
 import { useCurrentUser } from "@/features/auth/queries/useCurrentUser";
 import { getAccessibleDashboards } from "@/lib/dashboardRoleMap";
 import { getSocket } from "@/lib/socketClient";
@@ -200,8 +202,22 @@ function DashboardSwitcher({ mainRole, additionalRoles }: { mainRole: string; ad
 
 export function DashboardLayout({ children, role, user }: DashboardLayoutProps) {
   const location = useLocation();
-  const isFullBleed = location.pathname.includes("/chat") || location.pathname.includes("/website") || location.pathname.includes("/storage/files") || location.pathname.includes("/dashboard") || (location.pathname.includes("/agent") && !location.pathname.includes("agent-reviews")) || location.pathname.split("/").includes("project") || location.pathname.split("/").includes("studio");
+  // The website on a phone: Settings and the profile under /agent get the top bar that /settings has (the sidebar's
+  // button and the back arrow). Full bleed gave them no bar, and on a phone the sidebar is a sheet only that button
+  // opens, so nothing led out of them (owner, 2026-12-27)
+  const onPhone = useIsMobile() && import.meta.env.VITE_DESKTOP !== "1";
+  const phoneBarPage = onPhone && /^\/agent\/(settings|profile)\/?$/.test(location.pathname);
+  const isFullBleed = !phoneBarPage && (location.pathname.includes("/chat") || location.pathname.includes("/website") || location.pathname.includes("/storage/files") || location.pathname.includes("/dashboard") || (location.pathname.includes("/agent") && !location.pathname.includes("agent-reviews")) || location.pathname.split("/").includes("project") || location.pathname.split("/").includes("studio"));
   const isNoPadding = location.pathname.includes("/storage/notes");
+  // Settings: a back button in the top bar (its sidebar lists the sections and has no way out; owner, 2026-12-27).
+  // Moving between sections replaces the place in the history, so one step back leaves Settings; opened straight from
+  // its address there is nothing to go back to, so it goes to the chat
+  const navigate = useNavigate();
+  const onSettings = isSettingsPath(location.pathname);
+  const leaveSettings = () => {
+    if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
+    else navigate(location.pathname.startsWith("/superadmin") ? "/superadmin" : "/agent");
+  };
   const { items, showBreadcrumbs } = useBreadcrumbStore();
   const dashboardRole = normalizeDashboardRole(role, location.pathname);
   const { data: currentUser } = useCurrentUser();
@@ -242,6 +258,11 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
                 {/* Left: trigger */}
                 <div className="absolute left-4 flex items-center gap-2">
                   <SidebarTrigger whenClosed after={<Separator orientation="vertical" className="h-4" />} />
+                  {(onSettings || phoneBarPage) && (
+                    <button type="button" onClick={leaveSettings} className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground cursor-pointer" title="Back" aria-label="Back">
+                      <ArrowLeft className="size-4" />
+                    </button>
+                  )}
                 </div>
 
                 {/* Center: breadcrumb */}
@@ -270,7 +291,8 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
                       ))
                     ) : (
                       <BreadcrumbItem>
-                        <BreadcrumbPage>{resolveDashboardPageTitle(location.pathname)}</BreadcrumbPage>
+                        {/* (under /agent the menu's lookup answers with an old menu's "Work": these two name themselves) */}
+                        <BreadcrumbPage>{phoneBarPage ? (onSettings ? "Settings" : "Profile") : resolveDashboardPageTitle(location.pathname)}</BreadcrumbPage>
                       </BreadcrumbItem>
                     )}
                   </BreadcrumbList>
@@ -281,7 +303,7 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
                 </div>
               </header>
             )}
-            <main className={`flex-1 min-h-0 overflow-x-hidden bg-background relative ${isFullBleed ? "overflow-y-hidden p-0 m-0 border-none flex flex-col" : isNoPadding ? "p-0 m-0 border-none flex flex-col" : "overflow-y-auto p-4 lg:p-6"}`}>
+            <main className={`flex-1 min-h-0 overflow-x-hidden bg-background relative ${isFullBleed ? "overflow-y-hidden p-0 m-0 border-none flex flex-col" : isNoPadding ? "p-0 m-0 border-none flex flex-col" : onSettings || phoneBarPage ? "overflow-y-auto p-0 md:p-4 lg:p-6" : "overflow-y-auto p-4 lg:p-6"}`}>
               {/* Desktop app, Project Mode: the sidebar button is in the app's top bar instead (ProjectModePage) */}
               {/* Studio's Schedule, Library and Calls (desktop app and website): the sidebar button is in their own top bar
                   (AskAiPanel); a second one here sat on top of it (website, 2026-11-13) */}

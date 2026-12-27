@@ -36,7 +36,7 @@ function CopyButton({ value }: { value: string }) {
 function DnsRecordTable({ name, value, found }: { name: string; value: string; found: boolean }) {
   return (
     <div className="rounded-xl border border-border/50 overflow-x-auto">
-      <table className="w-full text-left border-collapse text-sm">
+      <table className="w-full min-w-[600px] text-left border-collapse text-sm">
         <thead>
           <tr className="bg-muted/30 border-b border-border/50 text-xs text-muted-foreground uppercase tracking-wider">
             <th className="px-4 py-3 font-medium">Type</th>

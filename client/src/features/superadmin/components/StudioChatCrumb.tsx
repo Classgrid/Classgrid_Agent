@@ -66,10 +66,10 @@ export function StudioChatCrumb() {
 
   return (
     <div className="studio-chat-crumb flex items-center gap-0.5 min-w-0 max-w-[min(32rem,calc(100%-3rem))]">
-      <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("studio:open-tab", { detail: { kind: "project" } }))} className={`${crumb} shrink-0 max-w-[12rem] text-muted-foreground hover:text-foreground`} title="Open the Project tab">
+      <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("studio:open-tab", { detail: { kind: "project" } }))} className={`${crumb} studio-phone-hide shrink-0 max-w-[12rem] text-muted-foreground hover:text-foreground`} title="Open the Project tab">
         {projectName}
       </button>
-      <span className="shrink-0 text-muted-foreground/60">/</span>
+      <span className="studio-phone-hide shrink-0 text-muted-foreground/60">/</span>
       {(
         <DropdownMenu>
           <DropdownMenuTrigger asChild>

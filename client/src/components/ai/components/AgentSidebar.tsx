@@ -657,7 +657,9 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // Schedule and Library: in Studio's sidebar, and they open inside Studio (there is no Agent mode: desktop app
   // 2026-11-06, website 2026-12-03); Project mode (which opens Classgrid Code) has neither
   const showSchedule = isStudioMode && !IN_EDITOR;
-  const showLibrary = isStudioMode && !IN_EDITOR;
+  // (not on the website opened on a phone: the Library's page is not made for a phone's screen; owner, 2026-12-27)
+  const { isMobile: onPhone } = useSidebar();
+  const showLibrary = isStudioMode && !IN_EDITOR && !(onPhone && !onDesktop());
   // Calls (owner, 2026-11-09): the user's calls with Classgrid AI and what it did after each, read-only. Same place
   // as Schedule: Studio's sidebar
   const showCalls = showSchedule;
@@ -666,7 +668,8 @@ export function AgentNestedMenu({ searchQuery = "", pages }: { searchQuery?: str
   // Project (owner, 2026-11-16): part of Studio, no longer a mode of its own. It is in Studio's sidebar under Calls (website
   // and desktop app) and opens Studio's Project page, /c/studio/project. Like the mode menu did, it keeps the open chat
   // (Project and Studio share chats).
-  const showProject = isStudioMode && !IN_EDITOR;
+  // (not on the website opened on a phone: the Project page is the code editor, which a phone can't open; owner, 2026-12-27)
+  const showProject = isStudioMode && !IN_EDITOR && !(onPhone && !onDesktop());
   const goToProjectMode = () => {
     const studioChat = pathParts[pathParts.indexOf("studio") + 1] || "";
     const chat = !onProjectPage && pathParts.includes("studio") && /^[0-9a-f-]{36}$/i.test(studioChat) ? `/${studioChat}` : "";

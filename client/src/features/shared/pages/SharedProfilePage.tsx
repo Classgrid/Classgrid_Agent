@@ -458,16 +458,19 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
       ) : (
         <>
           {/* Identity Header */}
+          {/* (a phone: the banner keeps its own 4:1 shape, the shape it is cropped to, so the whole picture shows; a
+              fixed 250px height on a narrow screen cut off both sides. The photo, name and padding are smaller there
+              too; owner, 2026-12-27) */}
           <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-lg flex flex-col">
             <div 
-              className="h-[250px] relative bg-muted" 
+              className="aspect-[4/1] sm:aspect-auto sm:h-[250px] relative bg-muted" 
               style={{ backgroundImage: `url(${form.profileBanner || DEFAULT_BANNER})`, backgroundSize: "cover", backgroundPosition: "center" }}
             >
 
               {!isReadOnly && (
                 <>
                   <div 
-                    className="absolute top-4 right-4 p-2 bg-black/40 hover:bg-black/70 rounded-full cursor-pointer text-white backdrop-blur-md transition-all z-10 group" 
+                    className="absolute top-2 right-2 sm:top-4 sm:right-4 p-2 bg-black/40 hover:bg-black/70 rounded-full cursor-pointer text-white backdrop-blur-md transition-all z-10 group" 
                     onClick={() => bannerInputRef.current?.click()}
                   >
                     <Camera size={16} />
@@ -480,12 +483,12 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
               )}
             </div>
             
-            <div className="px-8 pb-8 flex flex-col items-start gap-4">
+            <div className="px-5 pb-6 sm:px-8 sm:pb-8 flex flex-col items-start gap-4">
               <div 
-                className={`relative -mt-[100px] mb-2 ${!isReadOnly ? 'cursor-pointer group' : ''} rounded-full overflow-hidden`} 
+                className={`relative -mt-10 sm:-mt-[100px] mb-2 ${!isReadOnly ? 'cursor-pointer group' : ''} rounded-full overflow-hidden`} 
                 onClick={() => !isReadOnly && fileInputRef.current?.click()}
               >
-                <Avatar className="w-[160px] h-[160px] border-4 border-background shadow-xl bg-background">
+                <Avatar className="w-24 h-24 sm:w-[160px] sm:h-[160px] border-4 border-background shadow-xl bg-background">
                   <AvatarImage src={form.profilePicture} alt={form.name} className="object-cover" />
                   <AvatarFallback className="text-5xl font-bold bg-muted text-muted-foreground">
                     {form.name?.charAt(0)?.toUpperCase() || "U"}
@@ -503,7 +506,7 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
               
               <div className="flex flex-col w-full gap-3">
                 <div className="flex items-center gap-3">
-                  <h1 className="text-3xl font-bold tracking-tight text-foreground dark:text-white flex items-center gap-2">
+                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground dark:text-white flex items-center gap-2">
                     {isGroup ? (
                       isEditingName ? (
                         <div className="flex items-center gap-2">
