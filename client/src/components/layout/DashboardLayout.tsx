@@ -213,7 +213,8 @@ export function DashboardLayout({ children, role, user }: DashboardLayoutProps) 
   // Moving between sections replaces the place in the history, so one step back leaves Settings; opened straight from
   // its address there is nothing to go back to, so it goes to the chat
   const navigate = useNavigate();
-  const onSettings = isSettingsPath(location.pathname);
+  // (the website only: the desktop app's Settings stays as it was; owner, 2026-12-27: "I never told you to touch the desktop app")
+  const onSettings = isSettingsPath(location.pathname) && import.meta.env.VITE_DESKTOP !== "1";
   const leaveSettings = () => {
     if ((window.history.state?.idx ?? 0) > 0) navigate(-1);
     else navigate(location.pathname.startsWith("/superadmin") ? "/superadmin" : "/agent");

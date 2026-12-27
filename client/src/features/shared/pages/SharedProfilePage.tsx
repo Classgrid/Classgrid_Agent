@@ -65,6 +65,10 @@ import { X, Save, Shield, Camera, Loader, Mail, Phone, Heart,
 import { apiClient } from "@/lib/apiClient";
 import { Textarea } from "@/components/marketing_ui/textarea";
 import { DEFAULT_BANNER, DEFAULT_USER_AVATAR, DEFAULT_GROUP_AVATAR } from "@/lib/constants";
+
+// The phone sizes of the profile's header are for the website only: the desktop app and Classgrid Code keep the sizes
+// they had at every window width (owner, 2026-12-27: "I never told you to touch the desktop app")
+const WEBSITE_ONLY = import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1";
 import { Button } from "@/components/marketing_ui/button";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/marketing_ui/avatar";
 import { Spinner } from "@/components/marketing_ui/spinner";
@@ -463,14 +467,14 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
               too; owner, 2026-12-27) */}
           <div className="bg-card border border-border rounded-2xl overflow-hidden shadow-lg flex flex-col">
             <div 
-              className="aspect-[4/1] sm:aspect-auto sm:h-[250px] relative bg-muted" 
+              className={`${WEBSITE_ONLY ? "aspect-[4/1] sm:aspect-auto sm:h-[250px]" : "h-[250px]"} relative bg-muted`} 
               style={{ backgroundImage: `url(${form.profileBanner || DEFAULT_BANNER})`, backgroundSize: "cover", backgroundPosition: "center" }}
             >
 
               {!isReadOnly && (
                 <>
                   <div 
-                    className="absolute top-2 right-2 sm:top-4 sm:right-4 p-2 bg-black/40 hover:bg-black/70 rounded-full cursor-pointer text-white backdrop-blur-md transition-all z-10 group" 
+                    className={`absolute ${WEBSITE_ONLY ? "top-2 right-2 sm:top-4 sm:right-4" : "top-4 right-4"} p-2 bg-black/40 hover:bg-black/70 rounded-full cursor-pointer text-white backdrop-blur-md transition-all z-10 group`} 
                     onClick={() => bannerInputRef.current?.click()}
                   >
                     <Camera size={16} />
@@ -483,12 +487,12 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
               )}
             </div>
             
-            <div className="px-5 pb-6 sm:px-8 sm:pb-8 flex flex-col items-start gap-4">
+            <div className={`${WEBSITE_ONLY ? "px-5 pb-6 sm:px-8 sm:pb-8" : "px-8 pb-8"} flex flex-col items-start gap-4`}>
               <div 
-                className={`relative -mt-10 sm:-mt-[100px] mb-2 ${!isReadOnly ? 'cursor-pointer group' : ''} rounded-full overflow-hidden`} 
+                className={`relative ${WEBSITE_ONLY ? "-mt-10 sm:-mt-[100px]" : "-mt-[100px]"} mb-2 ${!isReadOnly ? 'cursor-pointer group' : ''} rounded-full overflow-hidden`} 
                 onClick={() => !isReadOnly && fileInputRef.current?.click()}
               >
-                <Avatar className="w-24 h-24 sm:w-[160px] sm:h-[160px] border-4 border-background shadow-xl bg-background">
+                <Avatar className={`${WEBSITE_ONLY ? "w-24 h-24 sm:w-[160px] sm:h-[160px]" : "w-[160px] h-[160px]"} border-4 border-background shadow-xl bg-background`}>
                   <AvatarImage src={form.profilePicture} alt={form.name} className="object-cover" />
                   <AvatarFallback className="text-5xl font-bold bg-muted text-muted-foreground">
                     {form.name?.charAt(0)?.toUpperCase() || "U"}
@@ -506,7 +510,7 @@ export function SharedProfilePage({ publicUser, groupData, mode = "user", onClos
               
               <div className="flex flex-col w-full gap-3">
                 <div className="flex items-center gap-3">
-                  <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-foreground dark:text-white flex items-center gap-2">
+                  <h1 className={`${WEBSITE_ONLY ? "text-2xl sm:text-3xl" : "text-3xl"} font-bold tracking-tight text-foreground dark:text-white flex items-center gap-2`}>
                     {isGroup ? (
                       isEditingName ? (
                         <div className="flex items-center gap-2">

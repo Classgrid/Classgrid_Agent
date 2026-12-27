@@ -7506,7 +7506,7 @@ export function AskAiPanel({ open, onOpenChange, pageContext, variant = "in-flow
           // Phones: solid page colour behind the input so messages scrolling under it don't show at its sides
           // (not in Studio: its page is not black, so the band showed as a black block behind the box, and its chat
           // box sits under the messages, not over them; owner, 2026-12-27)
-          ? cn("absolute bottom-0 left-0 right-0 z-10 pointer-events-none max-sm:pt-2", !studioLook && "max-sm:!bg-[#fafafa] max-sm:dark:!bg-black")
+          ? cn("absolute bottom-0 left-0 right-0 z-10 pointer-events-none max-sm:pt-2", !(studioLook && import.meta.env.VITE_DESKTOP !== "1" && import.meta.env.VITE_EDITOR !== "1") && "max-sm:!bg-[#fafafa] max-sm:dark:!bg-black") // (the website only: the desktop app and Classgrid Code keep the band)
           : variant === "overlay" ? "" : "border-t border-border"
       )}>
         <AnimatePresence>

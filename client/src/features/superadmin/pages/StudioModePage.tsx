@@ -513,7 +513,8 @@ export function StudioModePage() {
   const { state: sidebarState, isMobile, toggleSidebar, setOpen: setSidebarOpen, setOpenMobile } = useSidebar();
   // A phone: the chat list is a sheet over the chat, so it closes once a chat or a page was picked in it (it stayed
   // open over the chat that was just opened; owner, 2026-12-27: "why does it not auto hide")
-  useEffect(() => { if (isMobile) setOpenMobile(false); }, [pathname, isMobile, setOpenMobile]);
+  // (the website only, phoneWeb: the desktop app's narrow window is as it was)
+  useEffect(() => { if (isMobile && phoneWeb()) setOpenMobile(false); }, [pathname, isMobile, setOpenMobile]);
   const [sidebarW, setSidebarW] = useState<number>(() => {
     // (website: the left sidebar is not resizable, it is always its normal width; only the right pane is dragged.
     // A sidebar dragged wide left too little room for the chat beside the pane; owner, 2026-12-03)
