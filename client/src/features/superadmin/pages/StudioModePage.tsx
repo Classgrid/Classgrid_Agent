@@ -3,6 +3,7 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import { OpenInAppBar } from "@/components/layout/OpenInAppBar";
 import { AppWindow, Bot, FileDiff, FileText, FolderGit2, FolderOpen, Globe, Images, Maximize2, Minimize2, PanelRightClose, PanelRightOpen, Plus, Search, SquareActivity, Terminal, Upload, Users, X } from "lucide-react";
 import { BACKGROUND_WORK_HERE } from "@/lib/backgroundJobs";
 import { StudioBackgroundWorkView } from "../components/StudioBackgroundWork";
@@ -963,6 +964,8 @@ export function StudioModePage() {
         {sidebarResizing && createPortal(<div className="fixed inset-0 z-[200] cursor-col-resize select-none" />, document.body)}
         {/* (a picture opened from the chat: the image viewer over the page) */}
         <ChatImageViewer />
+        {/* (a phone that already has the Classgrid app: one small bar that opens this chat in the app; owner, 2026-12-27) */}
+        {phone && <OpenInAppBar />}
         <AnimatePresence>
           {!pane.open && !toolPage && (
             // Hidden pane: only one button in the top right corner brings it back
