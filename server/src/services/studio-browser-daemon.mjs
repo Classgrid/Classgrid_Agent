@@ -74,7 +74,27 @@ let pointer = null; // where the agent last pointed: { x, y }
 const send = (ws, msg) => { try { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); } catch { /* gone */ } };
 const navInfo = async () => ({ type: "nav", url: page.url(), title: await page.title().catch(() => ""), canGoBack: true });
 const broadcast = async (msg) => { for (const ws of watchers) send(ws, msg); };
-const shot = async () => (await page.screenshot({ type: "jpeg", quality: 70 })).toString("base64");
+// One picture of the page as it is now: Chrome's own screenshot, in one request. Playwright's page.screenshot asks the
+// page several questions before and after the picture, and a page busy drawing (a heavy 3D scene: this browser has
+// one CPU and no graphics card) answers each only after many seconds, so the picture never came in time (measured on
+// such a page: 90 s that way, 36 s this way).
+const shotSessions = new WeakMap(); // page -> its CDP session for pictures
+const SHOT_MS = 60000;
+async function shot() {
+  const p = page;
+  let cdp = shotSessions.get(p);
+  if (!cdp) { cdp = await context.newCDPSession(p); shotSessions.set(p, cdp); }
+  let timer;
+  try {
+    const r = await Promise.race([
+      cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 70 }),
+      new Promise((_, no) => { timer = setTimeout(() => no(new Error("the page is too busy drawing to give a picture")), SHOT_MS); }),
+    ]);
+    return r.data;
+  } finally { clearTimeout(timer); }
+}
+// The page's title, without waiting long for a page that is busy drawing
+const titleNow = async () => Promise.race([page.title().catch(() => ""), new Promise((r) => setTimeout(() => r(""), 3000))]);
 const frameNow = async (ws) => { const data = await shot().catch(() => null); if (data) send(ws, { type: "frame", data, w: view.width, h: view.height }); };
 
 // A new tab (a link with target=_blank, a popup) becomes the page everyone sees, at the same size. Only it and the
@@ -354,7 +374,7 @@ async function act(a, byAgent = false) {
     await page.waitForTimeout(900);
   }
   if (a.action === "scroll") await page.waitForTimeout(1000);
-  const out = { ok: true, url: page.url(), title: await page.title().catch(() => ""), w: view.width, h: view.height };
+  const out = { ok: true, url: page.url(), title: await titleNow(), w: view.width, h: view.height };
   if (note) out.note = note;
   if (result !== null) out.result = String(result).slice(0, MAX_TEXT);
   if (a.action === "read") {
@@ -364,10 +384,12 @@ async function act(a, byAgent = false) {
   if (a.action === "tabs") out.tabs = context.pages().map((p, i) => ({ i, url: p.url(), active: p === page }));
   // full: one tall picture of the whole page, top to bottom (the user's "Full page" button)
   if (a.full) out.screenshot = (await page.screenshot({ type: "jpeg", quality: 70, fullPage: true }).catch(() => null))?.toString("base64") || null;
-  else if (a.screenshot !== false && a.action !== "tabs") out.screenshot = await shot().catch(() => null);
-  // The viewers see the same picture the agent got, even when the screencast has no new frame
+  const pictured = !a.full && a.screenshot !== false && a.action !== "tabs";
+  if (pictured) out.screenshot = await shot().catch(() => null);
+  // The viewers see the same picture the agent got, even when the screencast has no new frame (a picture that did
+  // not come is not asked for a second time: the step would wait twice)
   if (byAgent && !a.full) {
-    const data = out.screenshot || (a.action === "read" ? null : await shot().catch(() => null));
+    const data = out.screenshot || (pictured || a.action === "read" ? null : await shot().catch(() => null));
     if (data) broadcast({ type: "frame", step: true, data, w: view.width, h: view.height });
   }
   return out;
