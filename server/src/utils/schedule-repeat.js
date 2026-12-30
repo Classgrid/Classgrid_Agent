@@ -31,7 +31,7 @@
 // One schedule document is reused: after each send the worker moves scheduled_at to the next run.
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const MAX_REPEAT_DAYS = 90; // a repeat can't run longer than this
+export const MAX_REPEAT_DAYS = 370; // a repeat can't run longer than this
 export const DEFAULT_REPEAT_DAYS = 30; // when the AI gives no end date
 const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
@@ -76,7 +76,7 @@ function parseDays(days) {
 export function normalizeRepeat(args, firstRun) {
     const repeat = String(args.repeat || "once").toLowerCase();
     if (repeat === "once" || repeat === "none" || repeat === "") return { repeat: "once" };
-    if (!["daily", "weekly", "custom"].includes(repeat)) return { error: `repeat must be once, daily, weekly or custom (got "${args.repeat}")` };
+    if (!["daily", "weekly", "monthly", "custom"].includes(repeat)) return { error: `repeat must be once, daily, weekly, monthly or custom (got "${args.repeat}")` };
 
     const tz = args.repeat_timezone && validTimeZone(args.repeat_timezone) ? args.repeat_timezone : "Asia/Kolkata";
     const days = repeat === "custom" ? parseDays(args.repeat_days) : [];
@@ -111,7 +111,11 @@ export function nextRun(schedule, from) {
     let t = new Date(from.getTime());
     if (repeat === "daily") t = new Date(t.getTime() + DAY_MS);
     else if (repeat === "weekly") t = new Date(t.getTime() + 7 * DAY_MS);
-    else {
+    else if (repeat === "monthly") {
+        const d = new Date(t.getTime());
+        d.setMonth(d.getMonth() + 1);
+        t = d;
+    } else {
         const days = schedule.repeat_days || [];
         if (days.length === 0) return null;
         do { t = new Date(t.getTime() + DAY_MS); } while (!days.includes(weekdayIn(t, tz)));
