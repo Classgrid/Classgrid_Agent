@@ -12,7 +12,7 @@
  */
 // Label for a repeating AI schedule (server: utils/schedule-repeat.js), e.g. "Repeats daily · until 16 Oct"
 export type ScheduleRepeat = {
-  repeat?: "once" | "daily" | "weekly" | "custom";
+  repeat?: "once" | "daily" | "weekly" | "monthly" | "custom";
   repeat_days?: number[];
   repeat_until?: string;
   run_count?: number;
